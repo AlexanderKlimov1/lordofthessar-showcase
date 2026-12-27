@@ -119,6 +119,11 @@ public record GameSnapshot(
         /** Тихая галактика (пункт 186); {@code null} в старых слепках — «нет». */
         Boolean peacefulAi,
         /** Набор справочников основателя (пункт 42); {@code null} — справочники игры или старый слепок. */
-        GameModSnapshot mod
+        GameModSnapshot mod,
+        /**
+         * Действующие галактические события (журнал, пункт 45); {@code null} в слепках, снятых до этого поля, —
+         * тогда событий у поднятой партии нет, как и было.
+         */
+        java.util.List<GalacticEffectSnapshot> galacticEffects
 ) {
 }

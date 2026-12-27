@@ -1,10 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { BuyCoin } from '../colonies/BuyCoin';
 import type { Colony, ColonyProject } from '../../api/types';
-import { queueEta, queueStalled, turnsLeft } from './colonyRules';
+import { queueEta, queueStalled, STORAGE, switchKeptPoints, turnsLeft } from './colonyRules';
 import { t, tf } from '../../i18n';
 import { Figure, TurnsFigure } from '../Figure';
-import { figureLabelClass } from '../accent';
+import { ACCENTS, figureLabelClass } from '../accent';
 import { justTouched } from '../touch';
 
 /**
@@ -142,7 +142,10 @@ export function ColonyQueue({
     Оплаченная стройка — выкупом или с избытком вложенного — с места не сдвигается: вложенное
     принадлежит колонии и ушло бы в новый проект, а купленное снова стало бы недостроенным.
   */
-  const paid = colony.projectCost !== undefined && colony.projectPoints >= colony.projectCost;
+  // «Оплачено» честно лишь о запасе, переживающем конец хода (27.12.2026, жалоба хозяина):
+  // начатая в этот ход смена концом хода режет запас долей — прежняя проверка по голому
+  // projectPoints обещала достройку, которой штраф не давал свершиться.
+  const paid = colony.projectCost !== undefined && switchKeptPoints(colony) >= colony.projectCost;
   const PROJECT = 'application/x-sddnw-project';
 
   /**
@@ -206,9 +209,10 @@ export function ColonyQueue({
     setDragging(null);
     setOver(null);
   };
-  // Снимать нечего, когда колония и так на товарах без очереди: туда снятие и привело бы.
+  // Снимать нечего, когда колония и так копит без очереди: туда снятие и привело бы (21.10.2026;
+  // прежде — товары).
   const canDropCurrent = own && onDropCurrent !== undefined && Boolean(colony.projectCode)
-    && !(colony.projectCode === 'TRADE_GOODS' && queue.length === 0);
+    && !(colony.projectCode === STORAGE && queue.length === 0);
   const stalled = queueStalled(colony) && queue.length > 0;
   const runs = collapse(queue);
   /*
@@ -424,8 +428,16 @@ export function ColonyQueue({
             }
           >
             <span className="w-4 shrink-0 text-right text-18 text-ink-faint">{run.first + 1}</span>
-            {/* Название строки — кеглем ступени её чисел: «Фрегат ×3» и срок рядом читаются одной строкой. */}
-            <span className={'min-w-0 flex-1 break-words ' + figureLabelClass('value')}>
+            {/*
+              Название строки — кеглем ступени её чисел: «Фрегат ×3» и срок рядом читаются одной
+              строкой. БЕЗ ЭФФЕКТА на этой колонии (п. 19) — фиолетовым: в список доступного
+              такое больше не попадает, а стоять в очереди из прежних времён может, и игроку
+              надо ВИДЕТЬ, за что платит производство. Смысл — и в подсказке строки: цвет не
+              единственный вестник (пункт 169).
+            */}
+            <span className={'min-w-0 flex-1 break-words '
+                    + (run.project.useless ? `${ACCENTS.value.type} text-violet` : figureLabelClass('value'))}
+                  title={run.project.useless ? t('build.queue.useless.title') : undefined}>
               {run.project.name}
               {run.count > 1 ? <>{' '}<Figure accent="value">×{run.count}</Figure></> : null}
             </span>

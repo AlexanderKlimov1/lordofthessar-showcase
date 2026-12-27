@@ -29,11 +29,15 @@ export function BattleBar({
   weaponRows,
   onToggleWeapon,
   onPass,
+  onAuto,
+  auto,
+  onQuick,
   onRetreat,
   onSelfDestruct,
   boarding,
   onBoard,
   onScan,
+  scanMode,
   onOptions,
   onClose,
 }: {
@@ -49,6 +53,12 @@ export function BattleBar({
   /** Включить или выключить строку оружия — только в свой ход. */
   onToggleWeapon: (row: number) => void;
   onPass: () => void;
+  /** Кнопка AUTO оригинала — переключатель (22.10.2026): компьютер ходит за игрока, бой виден по шагам. */
+  onAuto: () => void;
+  /** Режим AUTO включён. */
+  auto: boolean;
+  /** Быстрый бой (Quick Combat): компьютер досчитывает бой до конца разом и показывает итог. */
+  onQuick: () => void;
   onRetreat: () => void;
   /** Самоподрыв — п. 8: гарантированный взрыв своего корабля по воле игрока. */
   onSelfDestruct: () => void;
@@ -56,6 +66,8 @@ export function BattleBar({
   boarding: 'BOARD' | 'RAID' | null;
   onBoard: (mode: 'BOARD' | 'RAID') => void;
   onScan: () => void;
+  /** Режим осмотра включён (п. 13): кнопка подсвечена и ждёт клика по кораблю на поле. */
+  scanMode: boolean;
   onOptions: () => void;
   onClose: () => void;
 }) {
@@ -76,7 +88,11 @@ export function BattleBar({
         demo={demo}
         over={battle.state !== 'IN_PROGRESS'}
         canScan={ship !== null}
+        scanMode={scanMode}
         onPass={onPass}
+        onAuto={onAuto}
+        auto={auto}
+        onQuick={onQuick}
         onRetreat={onRetreat}
         canRetreat={ship !== null && !ship.platform && !ship.immobile && !ship.engineWrecked}
         onSelfDestruct={onSelfDestruct}
@@ -303,10 +319,10 @@ function Tab({
  * Кнопки хода — средний сегмент. В оригинале их шесть сеткой два на три
  * (`AUTO`, `SCAN`, `BOARD`, `RETREAT`, `WAIT`, `DONE`) и `OPTIONS` под ними.
  *
- * У нас пять: осмотр, отход, самоподрыв, «готов» и настройки. `AUTO` (досчитать бой
- * формулой), `BOARD` (абордаж) и `WAIT` (пропустить очередь и вернуться в конце круга) —
- * механик этих в игре нет вовсе, и кнопка, которая ничего не делает, хуже её отсутствия:
- * она обещает то, чего нет. Место под них в сетке остаётся.
+ * У нас: осмотр, отход, «готов», настройки, абордаж и рейд, `AUTO` — переключатель, при котором
+ * компьютер ходит за игрока и бой рисуется по шагам (22.10.2026), — «быстрый бой» (Quick Combat:
+ * досчитать бой разом и показать итог) и самоподрыв. `WAIT` (пропустить очередь и вернуться в конце
+ * круга) механики в игре нет, и кнопки, которая ничего не делает, тоже нет.
  *
  * **Самоподрыв спрашивает подтверждения** (п. 8): это единственная кнопка боя, которая
  * уничтожает свой корабль наверняка, и промах по ней стоил бы дредноута. Второе нажатие
@@ -318,7 +334,11 @@ function Actions({
   demo,
   over,
   canScan,
+  scanMode,
   onPass,
+  onAuto,
+  auto,
+  onQuick,
   onRetreat,
   canRetreat,
   onSelfDestruct,
@@ -334,7 +354,12 @@ function Actions({
   demo: boolean;
   over: boolean;
   canScan: boolean;
+  /** Режим осмотра включён (п. 13): кнопка подсвечена, ждёт клика по кораблю на поле. */
+  scanMode: boolean;
   onPass: () => void;
+  onAuto: () => void;
+  auto: boolean;
+  onQuick: () => void;
   onRetreat: () => void;
   /** Кораблю есть чем уйти: не платформа и не обездвижен. */
   canRetreat: boolean;
@@ -347,19 +372,20 @@ function Actions({
   onClose: () => void;
 }) {
   const [arming, setArming] = useState(false);
-  const busyNow = demo || !mine || busy || over;
+  // Пока включён AUTO, ходит компьютер: свои кнопки хода гаснут, остаётся сам переключатель.
+  const busyNow = demo || !mine || busy || over || auto;
   return (
     <Segment className="w-56 flex-none">
       <div className="grid grid-cols-2 gap-1 p-1">
-        <Action onClick={onScan} disabled={!canScan}>
-          {t('battle.action.scan')}
+        <Action onClick={onScan} danger={scanMode} disabled={!canScan && !scanMode}>
+          {scanMode ? t('battle.action.scanPick') : t('battle.action.scan')}
         </Action>
         {/*
           Отход — приказ ЭТОМУ кораблю (п. 8): он разворачивается и уйдёт в свой следующий ход.
           Неподвижному и платформе уходить нечем — кнопка гаснет, а не отказывает после нажатия.
         */}
         <Action onClick={onRetreat}
-                disabled={demo || !mine || busy || over || !canRetreat}>
+                disabled={busyNow || !canRetreat}>
           {t('battle.action.retreat')}
         </Action>
         <Action onClick={onPass} disabled={busyNow}>
@@ -376,6 +402,17 @@ function Actions({
         </Action>
         <Action danger={boarding === 'RAID'} disabled={busyNow || !canBoard} onClick={() => onBoard('RAID')}>
           {boarding === 'RAID' ? t('battle.action.raidPick') : t('battle.action.raid')}
+        </Action>
+        {/*
+          AUTO оригинала — переключатель (решение хозяина проекта 22.10.2026): компьютер ходит за игрока,
+          и бой рисуется по шагам, не дожидаясь нажатий; второе нажатие возвращает управление. Включить
+          можно и не в свой ход — компьютер подхватит со следующего. Быстрый бой досчитывает всё разом.
+        */}
+        <Action danger={auto} onClick={onAuto} disabled={demo || over}>
+          {auto ? t('battle.action.autoOn') : t('battle.action.auto')}
+        </Action>
+        <Action onClick={onQuick} disabled={busyNow}>
+          {t('battle.action.quick')}
         </Action>
         <span className="col-span-2">
           <Action

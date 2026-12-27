@@ -99,8 +99,8 @@ public class StewardRecorder {
         for (UUID playerId : snapshot.away()) {
             for (PlanetEntity colony : context.coloniesOf(playerId)) {
                 String code = colony.getProjectCode();
-                // Товары — то, на что колония встаёт сама, когда строить нечего: это не решение.
-                if (code == null || ColonyProject.TRADE_GOODS.equals(code)
+                // Товары и накопление — то, на что колония встаёт сама, когда строить нечего: это не решение.
+                if (code == null || ColonyProject.TRADE_GOODS.equals(code) || ColonyProject.STORAGE.equals(code)
                         || code.equals(snapshot.projects().get(colony.getId()))) {
                     continue;
                 }

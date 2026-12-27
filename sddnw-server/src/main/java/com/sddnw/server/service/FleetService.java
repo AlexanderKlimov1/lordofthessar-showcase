@@ -74,6 +74,18 @@ public class FleetService {
     private static final Logger log = LoggerFactory.getLogger(FleetService.class);
 
     private final FleetRepository fleetRepository;
+
+    /** Действующие галактические события — шторм задерживает вылет (п. 11.1, 22.10.2026). */
+    private GalacticEffects galacticEffects;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setGalacticEffects(GalacticEffects galacticEffects) {
+        this.galacticEffects = galacticEffects;
+    }
+
+    private int fluxDelay(com.sddnw.server.domain.entity.GameEntity game) {
+        return galacticEffects == null ? 0 : galacticEffects.fluxDelay(game.getId(), game.getTurn());
+    }
     private final EmpireActivityService activity;
     private final FleetShipRepository fleetShipRepository;
     private final StarSystemRepository starSystemRepository;
@@ -202,7 +214,8 @@ public class FleetService {
                 fleet.getName(),
                 fleet.getBattlesWon(),
                 fleet.getBattlesLost(),
-                Boolean.TRUE.equals(fleet.isInFlight()) ? reach.orderable(fleet) : null);
+                Boolean.TRUE.equals(fleet.isInFlight()) ? reach.orderable(fleet) : null,
+                Boolean.TRUE.equals(fleet.isInFlight()) ? reach.cancelable(fleet) : null);
     }
 
     /**
@@ -215,6 +228,7 @@ public class FleetService {
         private final UUID playerId;
         private final Set<String> technologies;
         private List<StarSystemEntity> bases;
+        private List<StarSystemEntity> homes;
         private Map<UUID, StarSystemEntity> systems;
         private Integer turn;
 
@@ -229,18 +243,46 @@ public class FleetService {
                 return Boolean.TRUE;
             }
             load();
+            /*
+              Отправленный на этом ходу ещё не улетел (21.10.2026): курс ему меняют свободно, без правил
+              связи — приказ ещё не исполнялся (23.10.2026, решение хозяина проекта; прежде, с 22.10.2026,
+              для этого требовалась своя база у звезды вылета).
+             */
+            if (fleet.getDepartureTurn() != null && fleet.getDepartureTurn() >= turn) {
+                return Boolean.TRUE;
+            }
             StarSystemEntity from = systems.get(fleet.getOriginSystemId());
             StarSystemEntity to = systems.get(fleet.getTargetSystemId());
-            if (from == null || to == null || bases.isEmpty()) {
+            if (from == null || to == null) {
                 return Boolean.FALSE;
             }
             double[] at = FlightRules.point(from.getXParsec(), from.getYParsec(), to.getXParsec(), to.getYParsec(),
                     fleet.getDepartureTurn(), fleet.getArrivalTurn(), turn);
+            /*
+              ДОМ СЛЫШИТ СВОИХ (23.10.2026, решение хозяина проекта): флот в пути, пока он в пределах дальности
+              базовых баков (лучший изученный топливный элемент, без дополнительных баков) от своего родного
+              мира, принимает приказ и без технологий связи. Отступление от MOO II, где без связи приказ
+              слышат только у базы.
+             */
+            int homeReach = com.sddnw.server.domain.enums.FuelTech.baseRangeParsecs(technologies);
+            if (homes.stream().anyMatch(home -> Math.hypot(home.getXParsec() - at[0], home.getYParsec() - at[1])
+                    <= homeReach)) {
+                return Boolean.TRUE;
+            }
+            if (bases.isEmpty()) {
+                return Boolean.FALSE;
+            }
             double nearest = bases.stream()
                     .mapToDouble(base -> Math.hypot(base.getXParsec() - at[0], base.getYParsec() - at[1]))
                     .min()
                     .orElse(Double.MAX_VALUE);
             return flightRules.canOrder(technologies, nearest);
+        }
+
+        /** Полёт отдан на этом ходу — его ещё можно отменить, где бы ни была база (22.10.2026). */
+        Boolean cancelable(FleetEntity fleet) {
+            load();
+            return fleet.getDepartureTurn() != null && fleet.getDepartureTurn() >= turn;
         }
 
         private void load() {
@@ -250,13 +292,18 @@ public class FleetService {
             List<StarSystemEntity> all = starSystemRepository.findAllByGameIdWithPlanets(gameId);
             systems = all.stream().collect(Collectors.toMap(StarSystemEntity::getId, system -> system));
             Map<UUID, StarSystemEntity> byPlanet = new java.util.HashMap<>();
+            List<StarSystemEntity> ownHomes = new ArrayList<>();
             for (StarSystemEntity system : all) {
                 for (com.sddnw.server.domain.entity.PlanetEntity planet : system.getPlanets()) {
                     if (playerId.equals(planet.getOwnerPlayerId())) {
                         byPlanet.put(planet.getId(), system);
+                        if (Boolean.TRUE.equals(planet.getHomeworld())) {
+                            ownHomes.add(system);
+                        }
                     }
                 }
             }
+            homes = ownHomes;
             bases = byPlanet.isEmpty() ? List.of() : planetBuildingRepository.findAllByPlanetIdIn(byPlanet.keySet()).stream()
                     .filter(building -> Boolean.TRUE.equals(OrbitalDefenceRules.orbital(building.getBuildingCode())))
                     .map(building -> byPlanet.get(building.getPlanetId()))
@@ -401,10 +448,10 @@ public class FleetService {
             return value == null ? 1 : rules.power(value);
         }
 
+        /** Имя проекта; {@code null} — проекта среди проектов хозяина нет (см. {@link #strays}). */
         String designName(UUID designId) {
             ShipDesignEntity design = designs.get(designId);
-            // Строки флота без проекта не бывает; запасное имя — код, а не слово на одном языке.
-            return design == null ? String.valueOf(designId) : design.getName();
+            return design == null ? null : design.getName();
         }
 
         Boolean obsolete(UUID designId) {
@@ -469,16 +516,28 @@ public class FleetService {
         }
     }
 
+    /**
+     * Проекты кораблей флота, которых нет среди проектов его хозяина (05.11.2026, ошибка с хостинга): такой
+     * корабль в окне флота подписывался UUID проекта, а разведку ему сервер не давал, хотя окно кнопку показывало.
+     * Проект ищется по всей базе; не нашёлся вовсе — корабль боевой и подписан словами «проект утерян»
+     * (у партий, начатых до проектов кораблей, чертежа под кораблём нет совсем, см. {@link Combat#hull}).
+     */
+    private Map<UUID, ShipDesignEntity> strays(List<FleetShipEntity> rows, Combat combat) {
+        return shipDesignService.byIds(rows.stream().map(FleetShipEntity::getDesignId)
+                .filter(id -> !combat.designs().containsKey(id)).collect(Collectors.toCollection(java.util.LinkedHashSet::new)));
+    }
+
     /** Состав флота для экрана: какие корабли и сколько их. */
     private List<FleetShipDto> ships(List<FleetShipEntity> rows, Combat combat) {
         List<FleetShipDto> ships = new ArrayList<>(rows.size());
+        Map<UUID, ShipDesignEntity> strays = strays(rows, combat);
         for (FleetShipEntity row : rows) {
             ShipStats stats = combat.stats().get(row.getDesignId());
-            ShipDesignEntity design = combat.designs().get(row.getDesignId());
-            ShipHull hull = combat.hull(row.getDesignId());
+            ShipDesignEntity design = combat.designs().getOrDefault(row.getDesignId(), strays.get(row.getDesignId()));
+            ShipHull hull = design == null ? null : shipCatalog.hull(design.getHullCode());
             ships.add(new FleetShipDto(
                     row.getDesignId(),
-                    messages.shown(combat.designName(row.getDesignId())),
+                    design == null ? messages.get("fleet.unknownDesign") : messages.shown(design.getName()),
                     design == null ? null : design.getHullCode(),
                     hull == null ? null : hull.name(),
                     hull == null ? null : hull.sortOrder(),
@@ -591,7 +650,9 @@ public class FleetService {
      * покинутой системы не должно оставаться пустого флота.
      * <p>
      * <b>Флоту в пути приказ отдать нельзя</b>, пока империя не изучит Hyperspace
-     * Communications: связи с кораблями в подпространстве нет — п. 8.
+     * Communications: связи с кораблями в подпространстве нет — п. 8. Кроме флота, отправленного в этот
+     * ход, флота в пределах дальности базовых баков от родного мира (23.10.2026, решение хозяина
+     * проекта) и флота у своей базы ({@code FlightRules.canOrder}).
      *
      * @param order сколько кораблей какого проекта уходит; пусто — весь флот
      */
@@ -614,6 +675,15 @@ public class FleetService {
         }
         if (!Boolean.TRUE.equals(fleet.isInFlight()) && fleet.getStarSystemId().equals(targetSystemId)) {
             throw new ConflictException("fleet.alreadyThere");
+        }
+        /*
+          Приказ этого хода ещё не исполнен (21.10.2026, баг хозяина проекта): флот, отправленный
+          на текущем ходу, никуда не улетел — он стоит у звезды вылета, пока ход не передан. Указать
+          ему звезду вылета значит отменить полёт: флот снова стоит там и сливается со своими.
+        */
+        if (sentThisTurn(game, fleet) && targetSystemId.equals(fleet.getOriginSystemId())) {
+            fleet.setAutoExplore(Boolean.FALSE);
+            return stayHome(game, fleet, technologies(player), combat(player));
         }
 
         // Свой приказ игрока снимает «разведывать самим» (backlog-promo, пункт 24): игрок
@@ -772,6 +842,45 @@ public class FleetService {
     }
 
     /**
+     * Флот отправлен на ЭТОМ ходу — 21.10.2026: ход не передан, и корабли ещё у звезды вылета.
+     * Такому флоту курс меняют и отменяют свободно, без правил связи: приказ ещё не исполнялся.
+     */
+    private boolean sentThisTurn(GameEntity game, FleetEntity fleet) {
+        return Boolean.TRUE.equals(fleet.isInFlight()) && fleet.getDepartureTurn() != null
+                && fleet.getDepartureTurn() >= game.getTurn();
+    }
+
+    /**
+     * Отмена полёта, отданного на этом ходу: флот снова стоит у звезды вылета и, если там
+     * остались свои корабли, вливается в них — в системе у игрока один флот (п. 8).
+     */
+    private FleetGroupDto stayHome(GameEntity game, FleetEntity fleet, Set<String> technologies, Combat combat) {
+        UUID home = fleet.getOriginSystemId();
+        FleetEntity standing = fleetRepository
+                .findByOwnerPlayerIdAndStarSystemIdAndTargetSystemIdIsNull(fleet.getOwnerPlayerId(), home)
+                .orElse(null);
+        fleet.land(home);
+        FleetEntity result = fleet;
+        if (standing != null && !standing.getId().equals(fleet.getId())) {
+            merge(fleet, standing);
+            standing.setShips(standing.getShips() + fleet.getShips());
+            // Имя — по тому же правилу, что при прилёте к своим (пункт 141).
+            if (standing.getName() == null && fleet.getName() != null) {
+                standing.setName(fleet.getName());
+                standing.setBattlesWon(fleet.getBattlesWon());
+                standing.setBattlesLost(fleet.getBattlesLost());
+            }
+            fleetRepository.delete(fleet);
+            result = fleetRepository.saveAndFlush(standing);
+        } else {
+            result = fleetRepository.saveAndFlush(fleet);
+        }
+        log.info("Флот {} остался в системе вылета: полёт этого хода отменён", result.getId());
+        return toDto(result, fleetShipRepository.findAllByFleetIdOrderByIdAsc(result.getId()), combat,
+                systemNames(game.getId()), technologies);
+    }
+
+    /**
      * Задаёт курс всему флоту — п. 8.
      * <p>
      * Система вылета остаётся в {@code starSystemId}: по ней рисуется линия полёта, и по
@@ -910,7 +1019,8 @@ public class FleetService {
         fleet.setOriginSystemId(origin.getId());
         fleet.setTargetSystemId(target.getId());
         fleet.setDepartureTurn(game.getTurn());
-        fleet.setArrivalTurn(game.getTurn() + turns);
+        // Гиперпространственный шторм (п. 11.1, событие MOO II): в прыжок уходят, когда он стихнет.
+        fleet.setArrivalTurn(game.getTurn() + turns + fluxDelay(game));
     }
 
     /**
@@ -1008,7 +1118,8 @@ public class FleetService {
         fleet.setOriginSystemId(origin.getId());
         fleet.setTargetSystemId(target.getId());
         fleet.setDepartureTurn(game.getTurn());
-        fleet.setArrivalTurn(game.getTurn() + turns);
+        // Гиперпространственный шторм (п. 11.1, событие MOO II): в прыжок уходят, когда он стихнет.
+        fleet.setArrivalTurn(game.getTurn() + turns + fluxDelay(game));
         fleetRepository.save(fleet);
         activity.record(game.getId(), fleet.getOwnerPlayerId(), EmpireActivityService.FLIGHT);
     }
@@ -1254,10 +1365,14 @@ public class FleetService {
           разведчики стоят вместе с колониальным кораблём, — поэтому из смешанного флота
           приказ отделяет боевые корабли сам, как это сделал бы игрок, отобрав их вручную.
         */
+        // Правило то же, что у состава флота для экрана (ships): проект ищется и вне проектов хозяина, а
+        // корабль без проекта вовсе — боевой. Иначе окно показывало кнопку, а сервер отказывал (05.11.2026).
+        List<FleetShipEntity> rows = fleetShipRepository.findAllByFleetIdOrderByIdAsc(fleet.getId());
+        Map<UUID, ShipDesignEntity> strays = strays(rows, combat);
         Map<UUID, Integer> warships = new java.util.LinkedHashMap<>();
-        for (FleetShipEntity row : fleetShipRepository.findAllByFleetIdOrderByIdAsc(fleet.getId())) {
-            ShipDesignEntity design = combat.designs().get(row.getDesignId());
-            if (design != null && design.getRole() == ShipRole.WARSHIP && row.getShips() > 0) {
+        for (FleetShipEntity row : rows) {
+            ShipDesignEntity design = combat.designs().getOrDefault(row.getDesignId(), strays.get(row.getDesignId()));
+            if ((design == null || design.getRole() == ShipRole.WARSHIP) && row.getShips() > 0) {
                 warships.merge(row.getDesignId(), row.getShips(), Integer::sum);
             }
         }
@@ -2121,6 +2236,33 @@ public class FleetService {
         }
         applyBattleLosses(fleet, Map.of(weakest.getDesignId(), 1));
         return 1;
+    }
+
+    /**
+     * ОРБИТА ЗА ВРАГОМ — десант не садится (19.10.2026, журнал задач, пункт 40, решение хозяина проекта): в системе
+     * стоит флот с боевыми кораблями империи, с которой у высаживающегося война. Так и в оригинале: транспорт садится,
+     * лишь выиграв бой в системе, — а у нас он садился мимо чужого флота, и флот, державший орбиту взятой колонии, не
+     * значил ничего (прежний хозяин отбивал половину захватов за 4–12 ходов). Правило одно на человека и ИИ.
+     */
+    @Transactional(readOnly = true)
+    public Boolean orbitHeldAgainst(UUID invaderId, UUID systemId) {
+        Map<UUID, ShipDesignEntity> designs = null;
+        for (FleetEntity fleet : fleetRepository.findAllByStarSystemIdAndTargetSystemIdIsNull(systemId)) {
+            if (fleet.getOwnerPlayerId().equals(invaderId) || fleet.getShips() <= 0
+                    || !Boolean.TRUE.equals(diplomacyService.atWar(invaderId, fleet.getOwnerPlayerId()))) {
+                continue;
+            }
+            if (designs == null) {
+                designs = shipDesignService.designsOfGame(fleet.getGameId());
+            }
+            for (FleetShipEntity row : fleetShipRepository.findAllByFleetIdOrderByIdAsc(fleet.getId())) {
+                ShipDesignEntity design = designs.get(row.getDesignId());
+                if (row.getShips() > 0 && design != null && design.getRole() == ShipRole.WARSHIP) {
+                    return Boolean.TRUE;
+                }
+            }
+        }
+        return Boolean.FALSE;
     }
 
     /**

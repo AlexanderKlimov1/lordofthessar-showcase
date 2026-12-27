@@ -9,11 +9,14 @@ import java.util.UUID;
  * @param tier     стадия развития, назначенная игроком (1, 2, 3…). Игра её не толкует —
  *                 это ярлык, по которому шаблоны разложены в списке
  * @param projects коды проектов ПО ПОРЯДКУ: те же, что в списке стройки колонии
+ * @param defaultFor для каких новых колоний шаблон — порядок по умолчанию: SHIP, BASE, CAPTURED
+ *                 ({@code ColonyAcquisition}); пусто — ни для каких
  */
 public record BuildTemplateDto(
         UUID id,
         String name,
         Integer tier,
-        List<String> projects
+        List<String> projects,
+        List<String> defaultFor
 ) {
 }

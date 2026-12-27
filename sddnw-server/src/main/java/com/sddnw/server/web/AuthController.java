@@ -241,6 +241,25 @@ public class AuthController {
         return accountService.changeRoleByAdmin(accountToken, accountId, role);
     }
 
+    /** Назначить ступень доступа руками — ролевая модель (25.10.2026), администратором. */
+    @org.springframework.web.bind.annotation.PutMapping("/accounts/{accountId}/tier")
+    public AccountSummaryDto changeTier(@PathVariable UUID accountId, @AccountToken String accountToken,
+                                        @RequestBody java.util.Map<String, String> request) {
+        com.sddnw.server.domain.enums.AccessTier tier;
+        try {
+            tier = com.sddnw.server.domain.enums.AccessTier.valueOf(request.getOrDefault("tier", ""));
+        } catch (IllegalArgumentException unknown) {
+            throw new com.sddnw.server.web.error.ConflictException("entitlement.tierNotAssignable");
+        }
+        return entitlementService.setTier(accountToken, accountId, tier);
+    }
+
+    /** Места ступеней — занято и всего (сто сооснователей, десять альфа-тестеров), администратору. */
+    @GetMapping("/tiers")
+    public java.util.List<com.sddnw.server.dto.TierSeatsDto> tierSeats(@AccountToken String accountToken) {
+        return entitlementService.seats(accountToken);
+    }
+
     @DeleteMapping("/accounts/{accountId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteAccount(@PathVariable UUID accountId, @AccountToken String accountToken) {

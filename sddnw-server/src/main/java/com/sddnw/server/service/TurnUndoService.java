@@ -133,16 +133,13 @@ public class TurnUndoService {
         if (player.getCredits() < sold.paid()) {
             throw new ConflictException("undo.creditsSpent", sold.paid(), player.getCredits());
         }
-        if (planet.getProjectPoints() < sold.paid()) {
-            throw new ConflictException("undo.pointsSpent", planet.getName(), sold.paid());
-        }
+        // Продажа даёт только деньги (22.10.2026) — возвращать в стройку при отмене нечего.
         PlanetBuildingEntity back = new PlanetBuildingEntity();
         back.setPlanetId(planet.getId());
         back.setBuildingCode(sold.buildingCode());
         back.setBuiltTurn(sold.builtTurn());
         buildings.save(back);
         player.setCredits(player.getCredits() - sold.paid());
-        planet.setProjectPoints(planet.getProjectPoints() - sold.paid());
         // Продажа этого хода отменена — колония снова вправе продать одно здание.
         if (turn.equals(planet.getSoldTurn())) {
             planet.setSoldTurn(null);

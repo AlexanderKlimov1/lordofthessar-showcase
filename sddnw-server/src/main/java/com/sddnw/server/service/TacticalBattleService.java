@@ -305,6 +305,61 @@ public class TacticalBattleService {
         return new BattleView(context.battle(), order(context.ships()), events);
     }
 
+    /**
+     * Кнопка {@code AUTO} оригинала — п. 8 (15.10.2026): компьютер ведёт корабли нажавшего тем же разумом, что и
+     * корабли ИИ ({@link #playAi}), подряд с ходами ИИ и чудищ, пока бой не кончится или очередь не дойдёт до
+     * другого живого игрока. Тактический бой стал умолчанием при нападении, и без этой кнопки мелкий бой позднего
+     * хода пришлось бы доигрывать вручную до последнего круга. Бой конечен сам ({@code MAX_ROUNDS}), предел
+     * шагов — страховка.
+     */
+    @Transactional
+    public BattleView autoPlay(PlayerEntity player, UUID battleId, Map<UUID, PlayerEntity> players) {
+        SpaceBattleEntity battle = require(battleId);
+        if (battle.getState() != BattleState.IN_PROGRESS) {
+            return new BattleView(battle, order(ships(battleId)), List.of());
+        }
+        List<BattleEventDto> events = new ArrayList<>();
+        Context context = context(battle, order(ships(battleId)), players);
+        int guard = 0;
+        while (context.battle().getState() == BattleState.IN_PROGRESS
+                && guard++ < (MAX_ROUNDS + 1) * MAX_SHIPS_PER_SIDE * 4) {
+            BattleShipEntity current = context.current();
+            if (current == null
+                    || !(player.getId().equals(current.getOwnerPlayerId()) || isAi(context, current))) {
+                break;
+            }
+            playAi(context, current, events);
+            advance(context, events);
+        }
+        save(context);
+        return new BattleView(context.battle(), order(context.ships()), events);
+    }
+
+    /**
+     * Один шаг режима {@code AUTO} — п. 8 (решение хозяина проекта 22.10.2026): компьютер делает ход ОДНИМ
+     * кораблём нажавшего тем же разумом, что и корабли ИИ, а следом ходят ИИ и чудища. Экран зовёт шаг
+     * за шагом и рисует каждый, не дожидаясь игрока, пока тот не выключит режим; весь бой разом считает
+     * {@link #autoPlay} — быстрый бой (Quick Combat). Не его очередь — ходят только ИИ и чудища, если их
+     * очередь; очередь другого живого игрока — ничего.
+     */
+    @Transactional
+    public BattleView autoTurn(PlayerEntity player, UUID battleId, Map<UUID, PlayerEntity> players) {
+        SpaceBattleEntity battle = require(battleId);
+        if (battle.getState() != BattleState.IN_PROGRESS) {
+            return new BattleView(battle, order(ships(battleId)), List.of());
+        }
+        List<BattleEventDto> events = new ArrayList<>();
+        Context context = context(battle, order(ships(battleId)), players);
+        BattleShipEntity current = context.current();
+        if (current != null && player.getId().equals(current.getOwnerPlayerId())) {
+            playAi(context, current, events);
+            advance(context, events);
+        }
+        playOthers(context, events);
+        save(context);
+        return new BattleView(context.battle(), order(context.ships()), events);
+    }
+
     /** Состояние боя без событий: экран открылся и спрашивает поле. */
     @Transactional(readOnly = true)
     public BattleView view(UUID battleId) {
@@ -423,9 +478,15 @@ public class TacticalBattleService {
                                           BattleSide side) {
         Map<UUID, ShipStats> stats = shipDesignService.statsOf(owner);
 
+        // Гражданские корабли — колониальные, заставы, транспорты — на поле не выходят (ShipRole,
+        // решение хозяина проекта 22.10.2026): оружия у них нет, и строй с ними только занимал места и
+        // тянул бой. Их судьбу решает исход: разбитая сторона теряет их вместе с флотом (applyLosses).
+        Map<UUID, ShipDesignEntity> ownDesigns = shipDesignService.allDesignsOf(owner);
         List<FleetShipEntity> rows = fleet == null
                 ? List.of()
-                : fleetService.composition(List.of(fleet)).getOrDefault(fleet.getId(), List.of());
+                : fleetService.composition(List.of(fleet)).getOrDefault(fleet.getId(), List.of()).stream()
+                        .filter(row -> combat(ownDesigns, row.getDesignId()))
+                        .toList();
 
         // Сперва самые сильные: если весь флот на поле не помещается, в бой идут лучшие.
         List<ShipCount> sorted = rows.stream()
@@ -445,6 +506,12 @@ public class TacticalBattleService {
                 .forEach((designId, count) -> composition.add(new ShipCount(designId, count.intValue())));
         composition.addAll(sorted);
         return deploy(battle, owner, composition, side);
+    }
+
+    /** Боевой ли проект; проекта нет (старый слепок) — боевой, как в {@code FleetService.combatShip}. */
+    private static boolean combat(Map<UUID, ShipDesignEntity> designs, UUID designId) {
+        ShipDesignEntity design = designs.get(designId);
+        return design == null || design.getRole() == null || Boolean.TRUE.equals(design.getRole().isCombat());
     }
 
     /**
@@ -635,10 +702,12 @@ public class TacticalBattleService {
             }
             int dealt = strike(context, ship, target, reaching, attackRating,
                     model.officers().damage(), distance, volley);
+            // Дыхание гидры и дракона не промахивается (п. 11.1) — журнал не должен звать его шансом залпа.
+            Integer shown = reaching.stream().allMatch(shot -> Boolean.TRUE.equals(shot.alwaysHits())) ? 100 : chance;
             events.add(new BattleEventDto("FIRE", ship.getId(), target.getId(),
                     target.getX(), target.getY(), dealt, group.getKey(),
                     messages.get("battle.log.fire", name(context, ship), name(context, target),
-                            messages.label(group.getKey()), dealt, chance), reaching.size()));
+                            messages.label(group.getKey()), dealt, shown), reaching.size()));
         }
         tractor(context, ship, target, distance, events);
         if (shuttles > 0) {
@@ -708,7 +777,9 @@ public class TacticalBattleService {
         if (reach <= 0 || distance > reach || !target.alive()) {
             return;
         }
-        int strength = BattleRules.PLASMA_WEB_MIN
+        // Паутина амёбы жжёт своим уроном (п. 11.1), сеть игрока — числами сети.
+        int own = rules.deviceDamage(context.random(), parts(context, ship), ShipEffectType.PLASMA_WEB);
+        int strength = own > 0 ? own : BattleRules.PLASMA_WEB_MIN
                 + context.random().nextInt(BattleRules.PLASMA_WEB_MAX - BattleRules.PLASMA_WEB_MIN + 1);
         target.setPlasmaWeb(Math.max(target.getPlasmaWeb(), strength));
         int dealt = deviceHit(context, ship.getId(), target, strength, false, events);
@@ -731,7 +802,9 @@ public class TacticalBattleService {
                     || rules.distance(ship.getX(), ship.getY(), other.getX(), other.getY()) > radius) {
                 continue;
             }
-            int damage = rules.sizedDamage(context.random(), BattleRules.PULSAR_DAMAGE_PER_CLASS,
+            // Вспышка угря бьёт своим уроном (п. 11.1), пульсар игрока — по размеру цели.
+            int own = rules.deviceDamage(context.random(), parts(context, ship), ShipEffectType.PULSAR);
+            int damage = own > 0 ? own : rules.sizedDamage(context.random(), BattleRules.PULSAR_DAMAGE_PER_CLASS,
                     rules.sizeClass(context.model(other).hull()));
             total += deviceHit(context, ship.getId(), other, damage, false, events);
         }
@@ -982,20 +1055,17 @@ public class TacticalBattleService {
             Integer reached = rules.focused(shot,
                     rules.damageAtRange(shot, distance / rangeDivisor), beamPercent);
             Integer damaged = reached * (100 + damagePercent) / 100;
-            // Обволакивающий удар (ENV) приходится на все стороны корабля разом, и щит гасит
-            // его на каждой по отдельности — п. 8. Щит оригинала (13.10.2026): класс срезает с
-            // каждого удара, запас поглощает остаток и падает, когда кончится.
-            int sides = rules.envelopingFactor(shot);
-            int through = 0;
-            for (int side = 0; side < sides; side++) {
-                if (Boolean.TRUE.equals(shot.piercesShield()) && hard == 0) {
-                    through += damaged;
-                    continue;
-                }
-                BattleRules.ShieldHit hit = rules.shieldHit(damaged, shieldClass(context, target) + hard,
-                        target.getShield());
+            // Щит оригинала (13.10.2026): класс срезает с каждого удара, запас поглощает остаток и падает, когда
+            // кончится. Обволакивающий удар (ENV) щит гасит вдвое слабее, а урон его не множится (15.10.2026).
+            int through;
+            if (Boolean.TRUE.equals(shot.piercesShield()) && hard == 0) {
+                through = damaged;
+            } else {
+                BattleRules.ShieldHit hit = Boolean.TRUE.equals(shot.envelops())
+                        ? rules.envelopingShieldHit(damaged, shieldClass(context, target) + hard, target.getShield())
+                        : rules.shieldHit(damaged, shieldClass(context, target) + hard, target.getShield());
                 target.setShield(hit.pool());
-                through += hit.through();
+                through = hit.through();
             }
             dealt += through;
             // Нейтронный бластер выжигает пехоту — п. 8: пехотинец за каждые N очков сквозь щит.
@@ -1011,6 +1081,12 @@ public class TacticalBattleService {
             // Наведение по излучению (EMG): пробившись сквозь щит, ракета выбивает
             // двигатель — корабль до конца боя ползёт.
             if (through > 0 && Boolean.TRUE.equals(shot.hitsEngine())) {
+                volley.engineHit = true;
+            }
+            // Торпеда (15.10.2026, решение хозяина проекта): пробившись сквозь щит, выбивает двигатель
+            // с шансом своего ствола; бросок — только у пробившей, жребий партии не сдвигается зря.
+            if (through > 0 && shot.engineHitPercent() != null && shot.engineHitPercent() > 0
+                    && Boolean.TRUE.equals(rules.rollHit(context.random(), shot.engineHitPercent()))) {
                 volley.engineHit = true;
             }
         }
@@ -1835,6 +1911,14 @@ public class TacticalBattleService {
         target.setStructure(Math.max(0, target.getStructure() - throughArmour));
 
         if (target.getStructure() <= 0) {
+            // Гибель с разбитым двигателем — большой взрыв, бьющий соседей; обычная гибель — корабль
+            // разваливается на куски, соседей не задевая (решение хозяина проекта 22.10.2026). У чудища
+            // двигателя-реактора нет: оно гибнет своей смертью, а не взрывом.
+            if (Boolean.TRUE.equals(target.systemDamaged(BattleRules.ENGINE_SYSTEM))
+                    && !Boolean.TRUE.equals(context.model(target).hull().monster())) {
+                explode(context, target, events, "battle.log.blast");
+                return;
+            }
             destroy(context, target, events, "SHOT", shooterId);
             return;
         }
@@ -2390,6 +2474,22 @@ public class TacticalBattleService {
         events.add(new BattleEventDto("REPAIR", ship.getId(), ship.getId(),
                 ship.getX(), ship.getY(), healed, null,
                 messages.get("battle.log.repaired", name(context, ship), healed)));
+
+        // Бортовые системы — 27.12.2026, MOO II: «ships' systems are repaired by 5% per
+        // turn during combat». Система здесь цела или выбита, и доля починки стала шансом
+        // возврата за круг; жребий — от зерна боя, как и всё в нём.
+        if (cybernetic) {
+            for (String system : ship.getDamagedSystems()) {
+                if (context.random().nextInt(100) >= BattleRules.CYBERNETIC_SYSTEM_REPAIR_PERCENT) {
+                    continue;
+                }
+                ship.repairSystem(system);
+                events.add(new BattleEventDto("REPAIR", ship.getId(), ship.getId(),
+                        ship.getX(), ship.getY(), null, null,
+                        messages.get("battle.log.systemRepaired",
+                                name(context, ship), systemName(context, ship, system))));
+            }
+        }
     }
 
     /** Кончился ли бой: у одной из сторон не осталось живых кораблей. */
@@ -2485,6 +2585,21 @@ public class TacticalBattleService {
             if (taken || killed) {
                 lostByDesign.merge(ship.getDesignId(), 1, Integer::sum);
             }
+        }
+        // Сторона разбита наголову (на поле не осталось никого и никто не ушёл отходом) — гражданские
+        // корабли её флота, в бой не выходившие, гибнут вместе с ним (ShipRole: «проигранный бой
+        // уносит его вместе с флотом»). Отступивший флот уводит их с собой.
+        boolean wiped = context.ships().stream().noneMatch(ship -> ship.getSide() == side
+                && (ship.alive() || Boolean.TRUE.equals(ship.getRetreated())));
+        FleetEntity civilFleet = wiped && ownerId != null
+                ? fleetService.fleetAt(ownerId, context.battle().getStarSystemId()) : null;
+        if (civilFleet != null) {
+            PlayerEntity civilOwner = context.player(ownerId);
+            Map<UUID, ShipDesignEntity> designs = civilOwner == null ? Map.of()
+                    : shipDesignService.allDesignsOf(civilOwner);
+            fleetService.composition(List.of(civilFleet)).getOrDefault(civilFleet.getId(), List.of()).stream()
+                    .filter(row -> !combat(designs, row.getDesignId()))
+                    .forEach(row -> lostByDesign.merge(row.getDesignId(), row.getShips(), Integer::sum));
         }
         if (lostByDesign.isEmpty()) {
             return;

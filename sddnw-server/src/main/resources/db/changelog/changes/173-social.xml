@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Соцблок входной сцены (22.12.2026, требование хозяина проекта): список игроков
+        с онлайн-статусами, друзья, мьют и чат — до партии, чтобы каждый онлайн видел
+        каждого онлайн. Всё лежит рядом с учётными записями: соцблок живёт между
+        партиями, как и сами записи.
+
+        ДРУЗЬЯ — ОДНОСТОРОННИЕ, как подписка: «добавить в друзья» одним движением, без
+        подтверждения другой стороной, — подтверждение хозяин проекта не описывал, а
+        без него список не теряет ни одной из названных им вещей (друзья сверху во
+        вкладках, статусы, чат).
+
+        МЬЮТ — что игрок НЕ хочет видеть сообщений другого; снимается тем же движением.
+
+        ЧАТ живёт сутки: это голос входной сцены, а не архив — старое убирает
+        SocialRetentionService, как журнал убирает LogRetentionService.
+    -->
+    <changeSet id="173-01-account-last-seen" author="sddnw">
+        <addColumn tableName="account">
+            <!-- Когда запись в последний раз была онлайн в меню: живой пульс пишется
+                 фоновым тиком, и после рестарта сервера «был онлайн N назад» честен. -->
+            <column name="last_seen" type="TIMESTAMP WITH TIME ZONE"/>
+        </addColumn>
+    </changeSet>
+
+    <changeSet id="173-02-friend" author="sddnw">
+        <createTable tableName="friend">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_friend" nullable="false"/>
+            </column>
+            <!-- Чей это список друзей. -->
+            <column name="owner_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <!-- Кого добавили: запись-цель. Односторонняя подписка, см. шапку. -->
+            <column name="friend_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addUniqueConstraint tableName="friend" columnNames="owner_id, friend_id"
+                             constraintName="uq_friend"/>
+        <!-- Свои друзья не пропадают при удалении записи: строки убирает AccountService
+             вместе с прочей историей записи (deleteByAccountId). -->
+    </changeSet>
+
+    <changeSet id="173-03-chat-mute" author="sddnw">
+        <createTable tableName="chat_mute">
+            <column name="id" type="UUID">
+                <constraints primaryKey="true" primaryKeyName="pk_chat_mute" nullable="false"/>
+            </column>
+            <column name="owner_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="muted_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addUniqueConstraint tableName="chat_mute" columnNames="owner_id, muted_id"
+                             constraintName="uq_chat_mute"/>
+    </changeSet>
+
+    <changeSet id="173-04-chat-message" author="sddnw">
+        <createTable tableName="chat_message">
+            <column name="id" type="BIGINT" autoIncrement="true">
+                <constraints primaryKey="true" primaryKeyName="pk_chat_message" nullable="false"/>
+            </column>
+            <column name="account_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <!-- Имя автора — снапшотом: запись можно удалить, а реплика в чате не должна
+                 терять говорящего. Роль тоже: «Гость 4821» собирает клиент по ней. -->
+            <column name="author_name" type="VARCHAR(32)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="author_role" type="VARCHAR(16)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="text" type="VARCHAR(300)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createIndex tableName="chat_message" indexName="ix_chat_message_id">
+            <column name="id"/>
+        </createIndex>
+    </changeSet>
+
+</databaseChangeLog>

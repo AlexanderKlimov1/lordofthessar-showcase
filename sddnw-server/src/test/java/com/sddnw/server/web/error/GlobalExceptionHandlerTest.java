@@ -134,8 +134,34 @@ class GlobalExceptionHandlerTest {
         String notFound() {
             throw new NotFoundException("game.notFound", 42);
         }
+
+        @PostMapping("/probe/validate")
+        String validate(@jakarta.validation.Valid @RequestBody Credentials credentials) {
+            return "ok";
+        }
     }
 
     record Payload(String name) {
+    }
+
+    record Credentials(@jakarta.validation.constraints.NotBlank String email,
+                       @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(min = 8, max = 100)
+                       String password) {
+    }
+
+    /**
+     * Неверное поле называется словами, а не «запрос не прошёл валидацию» (26.10.2026): игрок с коротким паролем
+     * видел при регистрации только общую фразу.
+     */
+    @Test
+    void validationNamesTheFieldAndTheRule() throws Exception {
+        mockMvc.perform(post("/probe/validate").contentType("application/json").header("Accept-Language", "ru")
+                        .content("{\"email\":\"a@b.c\",\"password\":\"123\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Пароль — от 8 до 100 символов"));
+        mockMvc.perform(post("/probe/validate").contentType("application/json")
+                        .content("{\"password\":\"123456789\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("The e-mail: please fill this in"));
     }
 }

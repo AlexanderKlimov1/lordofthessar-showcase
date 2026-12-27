@@ -15,15 +15,19 @@ import java.util.Optional;
  */
 public enum PlanetClimate {
 
-    TOXIC("Toxic", 10, true, 1, 0, null),
-    RADIATED("Radiated", 20, true, 2, 0, "radiation-shield"),
-    BARREN("Barren", 30, true, 3, 0, "terraforming"),
-    DESERT("Desert", 40, true, 4, 1, "terraforming"),
-    TUNDRA("Tundra", 50, true, 5, 1, "terraforming"),
+    // Доля вместимости райского мира — MOO II, патч 1.50, pop_climate (config.json, «classic values»): токсичный,
+    // облучённый, бесплодный, пустыня, тундра и океан — по 25 %, болото 40, засушливый 60, земной 80, Гайя 100
+    // (сверено 25.10.2026; прежде здесь стояла лесенка 10…90, не оригинала). Океан и тундра тесны для обычной расы
+    // нарочно: это миры водных (PopulationCalculator.AQUATIC_HABITABILITY).
+    TOXIC("Toxic", 25, true, 1, 0, null),
+    RADIATED("Radiated", 25, true, 2, 0, "radiation-shield"),
+    BARREN("Barren", 25, true, 3, 0, "terraforming"),
+    DESERT("Desert", 25, true, 4, 1, "terraforming"),
+    TUNDRA("Tundra", 25, true, 5, 1, "terraforming"),
     ARID("Arid", 60, true, 6, 1, "terraforming"),
-    SWAMP("Swamp", 70, true, 7, 2, "terraforming"),
-    OCEAN("Ocean", 80, true, 8, 2, "terraforming"),
-    TERRAN("Terran", 90, true, 9, 2, "gaia-transformation"),
+    SWAMP("Swamp", 40, true, 7, 2, "terraforming"),
+    OCEAN("Ocean", 25, true, 8, 2, "terraforming"),
+    TERRAN("Terran", 80, true, 9, 2, "gaia-transformation"),
     GAIA("Gaya", 100, true, 10, 3, null),
     ASTEROID_BELT("Asteroid belt", 0, false, 0, 0, null),
     GAS_GIANT("Gas giant", 0, false, 0, 0, null);

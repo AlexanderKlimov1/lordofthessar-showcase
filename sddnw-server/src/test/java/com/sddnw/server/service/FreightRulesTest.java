@@ -18,20 +18,39 @@ class FreightRulesTest {
     private final PopulationCalculator calculator = new PopulationCalculator();
 
     @Test
-    @DisplayName("Каждый грузовик увозит пять единиц еды за ход")
+    @DisplayName("Каждый грузовик увозит одну единицу еды за ход — правило MOO II")
     void capacityPerFreighter() {
         assertEquals(0, calculator.freightCapacity(0));
-        assertEquals(5, calculator.freightCapacity(1));
-        assertEquals(15, calculator.freightCapacity(3));
+        assertEquals(1, calculator.freightCapacity(1));
+        assertEquals(3, calculator.freightCapacity(3));
     }
 
     @Test
-    @DisplayName("Перевозка жителей занимает грузовик на единицу населения")
+    @DisplayName("Перевозка жителя занимает пять грузовиков — правило MOO II")
     void freightersPerPopulation() {
         assertEquals(0, calculator.freightersForTransfer(0));
-        assertEquals(1, calculator.freightersForTransfer(1));
-        assertEquals(7, calculator.freightersForTransfer(7),
-                "один к одному: столько жителей везём, столько грузовиков и занято");
+        assertEquals(5, calculator.freightersForTransfer(1));
+        assertEquals(35, calculator.freightersForTransfer(7),
+                "житель — заказ грузового флота целиком");
+    }
+
+    @Test
+    @DisplayName("Занятый грузовик стоит полкредита в ход, сумма вниз — правило MOO II")
+    void upkeepOfBusyFreighters() {
+        assertEquals(0, calculator.freighterUpkeep(0));
+        assertEquals(0, calculator.freighterUpkeep(1), "один грузовик — полкредита, вниз до нуля");
+        assertEquals(2, calculator.freighterUpkeep(5));
+        assertEquals(5, calculator.freighterUpkeep(10));
+    }
+
+    @Test
+    @DisplayName("Репликаторы: единица еды за два производства, не больше, чем оплатит производство — классика MOO II")
+    void replicatorsByClassicRule() {
+        assertEquals(4, calculator.replicatedFood(4, 9), "производства хватает на всю нехватку");
+        assertEquals(4, calculator.replicatedFood(6, 9), "девять производства оплачивают четыре еды");
+        assertEquals(0, calculator.replicatedFood(3, 1), "одной единицы мало даже на одну еду");
+        assertEquals(0, calculator.replicatedFood(0, 20), "сытой колонии репликаторы ничего не делают");
+        assertEquals(0, calculator.replicatedFood(5, -3), "отрицательного производства репликаторы не дают");
     }
 
     @Test

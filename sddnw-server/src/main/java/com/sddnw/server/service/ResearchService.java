@@ -118,10 +118,12 @@ public class ResearchService {
         // Изобретательность отдаётся экрану, а не выводится им из особенностей расы:
         // правило «уровень целиком» живёт здесь же, в grant, и разъехаться им нельзя.
         Boolean creative = raceService.effects(player).creative();
+        String government = governmentService.governmentCode(player);
 
         if (player.getResearchOptionCode() == null) {
             return new PlayerResearchDto(null, null, null, null, null,
-                    player.getResearchPoints(), perTurn, null, null, creative, acquired, null);
+                    player.getResearchPoints(), perTurn, null, null, creative, acquired, null,
+                    player.getResearchLastCategoryCode(), government);
         }
 
         ResearchLevelDto level = researchCatalog.level(
@@ -143,7 +145,9 @@ public class ResearchService {
                         : researchRules.breakthroughPercent(level.cost(), player.getResearchPoints()),
                 creative,
                 acquired,
-                instant(player, level) ? level.cost() : researchRules.certainPoints(level.cost()));
+                instant(player, level) ? level.cost() : researchRules.certainPoints(level.cost()),
+                player.getResearchLastCategoryCode(),
+                government);
     }
 
     /**
@@ -190,12 +194,13 @@ public class ResearchService {
      * Обычно это та, которую выбрал игрок. Неизобретательной расе (п. 7) выбирать не
      * дают: за неё выбирает случай, и присланный код на уровне игнорируется. Уровень
      * при этом остаётся её собственным — MOO II отнимает у таких рас выбор технологии,
-     * а не право решать, что изучать дальше.
+     * а не право решать, что изучать дальше. Чужой апгрейд строя не достанется и ей:
+     * случай выбирает из тех же строк, что видит игрок (27.12.2026).
      */
     private ResearchOptionDto requestedOption(PlayerEntity player, ChooseResearchRequest request) {
-        List<ResearchOptionDto> options = researchCatalog
-                .level(request.categoryCode(), request.levelOrder())
-                .options();
+        ResearchLevelDto level = researchCatalog
+                .level(request.categoryCode(), request.levelOrder());
+        List<ResearchOptionDto> options = visibleOptions(player, level);
         if (Boolean.TRUE.equals(raceService.effects(player).uncreative()) && options.size() > 1) {
             // Случай привязан к игроку и уровню, а не к часам: иначе повторный выбор того
             // же уровня каждый раз давал бы другую технологию, и обнулял бы вложенное.
@@ -206,6 +211,19 @@ public class ResearchService {
         }
         return researchCatalog.option(
                 request.categoryCode(), request.levelOrder(), request.optionCode());
+    }
+
+    /**
+     * Строки уровня, которые эта империя вправе видеть и брать, — 27.12.2026, как в
+     * MOO II: у уровня «Развитое правление» чужие апгрейды строя не показываются вовсе
+     * («не должно быть лишних пунктов»), свой — один. У прочих уровней опции не
+     * помечены строем и проходят все.
+     */
+    private List<ResearchOptionDto> visibleOptions(PlayerEntity player, ResearchLevelDto level) {
+        String government = governmentService.governmentCode(player);
+        return level.options().stream()
+                .filter(option -> option.replaces() == null || option.replaces().equals(government))
+                .toList();
     }
 
     /**
@@ -244,9 +262,8 @@ public class ResearchService {
         Integer fromColonies = colonies.stream()
                 .filter(planet -> player.getId().equals(planet.getOwnerPlayerId()))
                 // Учёный («Science Leader») поднимает выработку учёных своей системы — п. 6.
-                .mapToInt(planet -> context.withLeader(populationCalculator.research(
-                        colonyService.jobs(planet).scientists(),
-                        context.effects(planet)), planet, "SCIENCE"))
+                .mapToInt(planet -> populationCalculator.research(
+                        colonyService.jobs(planet).scientists(), context.effects(planet)))
                 .sum();
         // «Исследователь» даёт твёрдую прибавку всей империи, где бы он ни находился, —
         // в оригинале она работает и из офицерского резерва.
@@ -428,10 +445,12 @@ public class ResearchService {
             }
 
             // Общий уровень выдаётся целиком всегда — выбора там нет ни у кого (п. 9).
+            // Чужой апгрейд строя в подарок не заворачивается (27.12.2026): и целиком,
+            // и жребием империя получает только то, что могла бы выбрать сама.
             List<ResearchOptionDto> options = Boolean.TRUE.equals(wholeLevel)
                     || Boolean.TRUE.equals(level.general())
-                    ? level.options()
-                    : List.of(level.options().get(random.nextInt(level.options().size())));
+                    ? visibleOptions(player, level)
+                    : List.of(pickOption(player, level, Boolean.TRUE, random));
             return store(player, category.code(), level.order(), options, turn);
         }
         return List.of();
@@ -457,12 +476,12 @@ public class ResearchService {
             ResearchLevelDto level = category.levels().stream()
                     .filter(candidate -> candidate.order().equals(order))
                     .findFirst().orElse(null);
-            if (level == null || level.options().isEmpty()
+            if (level == null || visibleOptions(player, level).isEmpty()
                     || (category.code().equals(player.getResearchCategoryCode())
                     && level.order().equals(player.getResearchLevelOrder()))) {
                 continue;
             }
-            ResearchOptionDto option = level.options().get(random.nextInt(level.options().size()));
+            ResearchOptionDto option = pickOption(player, level, Boolean.TRUE, random);
             picked.add(researchCatalog.place(option.code()));
         }
         return picked;
@@ -486,7 +505,8 @@ public class ResearchService {
         if (level == null) {
             return List.of();
         }
-        List<ResearchOptionDto> options = Boolean.TRUE.equals(level.general()) ? level.options()
+        List<ResearchOptionDto> options = Boolean.TRUE.equals(level.general())
+                ? visibleOptions(player, level)
                 : List.of(place.option());
         return store(player, place.categoryCode(), place.levelOrder(), options, turn);
     }
@@ -498,10 +518,11 @@ public class ResearchService {
     private List<AcquiredTechnologyDto> grant(PlayerEntity player, ResearchLevelDto level, Integer turn) {
         // Изобретательная раса (п. 7) забирает уровень целиком — ровно так же, как это
         // делает общий уровень дерева, где выбора нет ни у кого. В MOO II это и есть
-        // Creative: одна цена — все технологии уровня.
+        // Creative: одна цена — все технологии уровня. Чужой апгрейд строя не достаётся
+        // и ей (27.12.2026): империя вырастает в свой, как все.
         List<ResearchOptionDto> options = Boolean.TRUE.equals(level.general())
                 || Boolean.TRUE.equals(raceService.effects(player).creative())
-                ? level.options()
+                ? visibleOptions(player, level)
                 : List.of(researchCatalog.option(
                         player.getResearchCategoryCode(),
                         player.getResearchLevelOrder(),
@@ -681,8 +702,9 @@ public class ResearchService {
                 : preferred.get(random.nextInt(preferred.size()));
         ResearchLevelDto level = available.get(pick);
         // Рекомендованная технология уровня — только у тех, кто знает дерево (пункт 9): лёгкие
-        // уровни берут любую, как неизобретательная раса.
-        ResearchOptionDto option = pickOption(level, raceService.effects(player).uncreative()
+        // уровни берут любую, как неизобретательная раса. Чужой апгрейд строя не берёт и ИИ
+        // (27.12.2026): как и игроку, ему на «Развитом правлении» светит только свой.
+        ResearchOptionDto option = pickOption(player, level, raceService.effects(player).uncreative()
                 || !Boolean.TRUE.equals(skill.getRecommendedResearch()), random);
 
         player.setResearchCategoryCode(categories.get(pick));
@@ -745,7 +767,7 @@ public class ResearchService {
         if (level == null) {
             return Boolean.FALSE;
         }
-        ResearchOptionDto option = pickOption(level, raceService.effects(player).uncreative(), random);
+        ResearchOptionDto option = pickOption(player, level, raceService.effects(player).uncreative(), random);
         player.setResearchCategoryCode(category);
         player.setResearchLevelOrder(level.order());
         player.setResearchOptionCode(option.code());
@@ -767,13 +789,13 @@ public class ResearchService {
             return Boolean.FALSE;
         }
         Boolean uncreative = raceService.effects(player).uncreative();
-        WantedStep step = wantedStep(knownCodes(player), wanted, next);
+        WantedStep step = wantedStep(knownCodes(player), wanted, next, governmentService.governmentCode(player));
         if (step == null) {
             return Boolean.FALSE;
         }
         ResearchOptionDto option = step.exact() != null && !Boolean.TRUE.equals(uncreative)
                 ? step.exact()
-                : pickOption(step.level(), uncreative, random);
+                : pickOption(player, step.level(), uncreative, random);
 
         player.setResearchCategoryCode(step.categoryCode());
         player.setResearchLevelOrder(step.level().order());
@@ -791,10 +813,12 @@ public class ResearchService {
      * <p>
      * Технология ищется по справочнику: её раздел и уровень известны, и если раздел ещё не
      * дошёл до неё, изучается очередной его уровень — дорога к нужному и есть нужда.
+     * Чужой апгрейд строя нуждой не бывает (27.12.2026): он этой империи не достанется.
      *
      * @return {@code null} — нужного нет
      */
-    private WantedStep wantedStep(Set<String> known, List<String> wanted, Map<String, Integer> next) {
+    private WantedStep wantedStep(Set<String> known, List<String> wanted, Map<String, Integer> next,
+                                  String government) {
         for (String code : wanted) {
             if (known.contains(code)) {
                 continue;
@@ -805,6 +829,9 @@ public class ResearchService {
             } catch (NotFoundException absent) {
                 // Справочник живёт своей жизнью: кода может не оказаться вовсе, и это не
                 // повод ронять ход — просто идём к следующей нужде.
+                continue;
+            }
+            if (place.option().replaces() != null && !place.option().replaces().equals(government)) {
                 continue;
             }
 
@@ -837,9 +864,9 @@ public class ResearchService {
     @Transactional(readOnly = true)
     public ResearchAdvice advise(PlayerEntity player, List<String> wanted) {
         Map<String, Integer> next = nextLevelOrders(player);
-        WantedStep step = wantedStep(knownCodes(player), wanted, next);
+        WantedStep step = wantedStep(knownCodes(player), wanted, next, governmentService.governmentCode(player));
         if (step != null) {
-            ResearchOptionDto option = step.exact() != null ? step.exact() : recommendedOf(step.level());
+            ResearchOptionDto option = step.exact() != null ? step.exact() : recommendedOf(player, step.level());
             return new ResearchAdvice(step.categoryCode(), step.level().order(), option.code(), step.wantedCode());
         }
         ResearchLevelDto cheapest = null;
@@ -855,7 +882,7 @@ public class ResearchService {
             }
         }
         return cheapest == null ? null
-                : new ResearchAdvice(category, cheapest.order(), recommendedOf(cheapest).code(), null);
+                : new ResearchAdvice(category, cheapest.order(), recommendedOf(player, cheapest).code(), null);
     }
 
     /**
@@ -864,11 +891,17 @@ public class ResearchService {
     public record ResearchAdvice(String categoryCode, Integer levelOrder, String optionCode, String wantedCode) {
     }
 
-    private static ResearchOptionDto recommendedOf(ResearchLevelDto level) {
-        return level.options().stream()
+    /**
+     * Рекомендованная строка уровня, которую видит ЭТА империя: чужие апгрейды строя в
+     * рекомендацию не попадают (27.12.2026) — на «Развитом правлении» совет называет
+     * империи её собственный апгрейд.
+     */
+    private ResearchOptionDto recommendedOf(PlayerEntity player, ResearchLevelDto level) {
+        List<ResearchOptionDto> options = visibleOptions(player, level);
+        return options.stream()
                 .filter(option -> Boolean.TRUE.equals(option.recommended()))
                 .findFirst()
-                .orElse(level.options().get(0));
+                .orElse(options.get(0));
     }
 
     private Set<String> knownCodes(PlayerEntity player) {
@@ -898,9 +931,9 @@ public class ResearchService {
      * Если рекомендованного на уровне нет (такого в дереве не осталось, но справочник
      * живёт своей жизнью), выбор снова случаен — ронять ход из-за данных нельзя.
      */
-    private ResearchOptionDto pickOption(ResearchLevelDto level, Boolean uncreative,
+    private ResearchOptionDto pickOption(PlayerEntity player, ResearchLevelDto level, Boolean uncreative,
                                          RandomGenerator random) {
-        List<ResearchOptionDto> options = level.options();
+        List<ResearchOptionDto> options = visibleOptions(player, level);
         if (!Boolean.TRUE.equals(uncreative)) {
             List<ResearchOptionDto> best = options.stream()
                     .filter(option -> Boolean.TRUE.equals(option.recommended()))

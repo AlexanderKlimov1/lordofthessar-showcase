@@ -141,7 +141,9 @@ public class AiEmpireService {
      * раньше нового корабля: корабль уйдёт, а станция останется.
      */
     private static final List<String> DEFENCE = List.of(
-            "marine-barracks", "star-base", "battle-station", "star-fortress",
+            // Бронеказармы — +100 % к обороне колонии на земле (п. 12): стоя только в общем списке развития, они за
+            // 500 ходов не строились ни разу (замер tools/ai_unused.py, 14.10.2026), хотя по делу это оборона.
+            "marine-barracks", "armor-barracks", "star-base", "battle-station", "star-fortress",
             "missile-base", "ground-batteries", "fighter-garrison",
             // Щиты и мины — последними: они дороже всего и приходят поздними технологиями.
             // Барьер при этом стоит того: пока он цел, колонию не взять десантом вовсе.
@@ -164,7 +166,10 @@ public class AiEmpireService {
 
     /** Что строит колония голодающей империи в первую очередь. */
     private static final List<String> FOOD = List.of(
-            "hydroponic-farm", "soil-enrichment", "subterranean-farms", "weather-controller");
+            "hydroponic-farm", "soil-enrichment", "subterranean-farms", "weather-controller",
+            // Пищевые репликаторы — последними (15.10.2026): еда из производства, когда фермы уже стоят, а колонии
+            // всё равно не хватает. Прежде их в списке еды не было, и голодная колония ими не пользовалась.
+            "food-replicators");
 
     /**
      * С чего начинается любая колония — до всякого расселения.
@@ -379,6 +384,21 @@ public class AiEmpireService {
     private static final Integer WARDEN_STRIKE_PERCENT = 120;
 
     /**
+     * Перевес похода на крепость, в процентах силы видимых защитников, — 15.10.2026, решение хозяина
+     * проекта (журнал, пункт 32). <i>Реконструкция</i> по походу на Стража ({@link #WARDEN_STRIKE_PERCENT}):
+     * там запас 20 % на одного сторожа, а у крепости бьют и платформы, и флот, и запас взят вдвое шире.
+     * Правится вдвое.
+     */
+    private static final Integer SIEGE_STRIKE_PERCENT = 140;
+
+    /**
+     * Поход на защищённую цель войны: где собирается флот ({@code rally}), куда идёт ({@code front}) и
+     * сколько силы нужно, чтобы выйти ({@code needed}).
+     */
+    private record Siege(StarSystemEntity rally, StarSystemEntity front, long needed) {
+    }
+
+    /**
      * Какая доля свободных жителей идёт в науку — реконструкция.
      * <p>
      * В MOO II устремление правителя видно по тому, куда он вкладывается: технолог живёт
@@ -386,6 +406,9 @@ public class AiEmpireService {
      * ставить к еде; остальные идут в рабочие. Без этого правила наука ИИ стояла на месте
      * всю партию: новые жители по умолчанию становятся рабочими, а переставлять их было
      * некому — первый прогон это и показал.
+     * <p>
+     * С 24.10.2026 это не доля, а ВЕС науки в расчёте вариантов ({@link AiJobsRules}): сколько
+     * учёных где стоять, решает выгода каждой колонии, а устремление лишь кренит итог империи.
      */
     private static final Map<AiObjective, Integer> SCIENCE_PERCENT = Map.of(
             AiObjective.TECHNOLOGIST, 60,
@@ -447,15 +470,19 @@ public class AiEmpireService {
      * содержание зданий и рушит колонии. Сотня — цена самой дешёвой особой постройки,
      * ниже которой опускаться незачем.
      * <p>
-     * Сверх этого запаса империя оставляет ещё одну цену найма: жалованье — двадцатая
-     * доля цены за ход (см. {@code LeaderRules}), то есть отложенное равно двадцати ходам
-     * службы. Без такой оглядки ИИ нанимал бы на всё, что есть, и разорялся жалованьем:
-     * казна уходит в минус молча, а лидеры службу не бросают.
+     * Жалованье — двадцатая доля цены за ход (см. {@code LeaderRules}). Прежде сверх запаса
+     * империя откладывала ещё одну цену найма — двадцать ходов жалованья. С 24.10.2026 лидеры
+     * приходят только такие, на кого хватит казны и дохода за двадцать ходов
+     * ({@code LeaderRules.affordable}), то есть жалованье и так укладывается в доход; а вторую
+     * цену ИИ не копил никогда — за 120 ходов прогона не нанял ни одного лидера. Поэтому теперь
+     * в казне после найма должен остаться только запас.
      */
     private static final Integer LEADER_TREASURY_RESERVE = 100;
 
     private final ColonyService colonyService;
     private final ShipCatalog shipCatalog;
+    private final GalacticEffects galacticEffects;
+    private final GalacticEventService galacticEventService;
     private final TechSightService techSight;
     private final SalvageService salvageService;
     private final IntelService intelService;
@@ -516,7 +543,11 @@ public class AiEmpireService {
                            IntelService intelService,
                            SalvageService salvageService,
                            TechSightService techSight,
-                           ShipCatalog shipCatalog) {
+                           ShipCatalog shipCatalog,
+                           GalacticEffects galacticEffects,
+                           @org.springframework.context.annotation.Lazy GalacticEventService galacticEventService) {
+        this.galacticEffects = galacticEffects;
+        this.galacticEventService = galacticEventService;
         this.shipCatalog = shipCatalog;
         this.techSight = techSight;
         this.salvageService = salvageService;
@@ -555,7 +586,7 @@ public class AiEmpireService {
         }
 
         Galaxy galaxy = load(context, empires);
-        resolveEncounters(context, galaxy);
+        Set<UUID> outmatched = resolveEncounters(context, galaxy);
         Map<UUID, List<PlayerLeaderEntity>> officers = leaderService.ofAll(
                 empires.stream().map(PlayerEntity::getId).toList());
 
@@ -568,9 +599,17 @@ public class AiEmpireService {
             distribute(context, empire);
             leaders(context, galaxy, empire, officers.getOrDefault(empire.getId(), List.of()));
             missions(context, galaxy, empire);
+            // ПРОЕКТЫ ПОД НОВУЮ УГРОЗУ (23.10.2026, журнал, пункт 44): проекты ИИ меряют стволы увиденными у врагов
+            // щитами и противоракетами (ShipDesignService.Threats), но пересобирались только при изучении — новая
+            // увиденная угроза ждала прорыва науки. Теперь сверка и раз в REDESIGN_EVERY ходов; сдвиг по месту
+            // разносит империи по разным ходам, а ход и место — от партии, и она повторяется.
+            if ((context.turn() + empire.getSlot()) % REDESIGN_EVERY == 0) {
+                shipDesignService.ensureAutoDesigns(context.game().getId(), empire, context.turn());
+            }
             projects(context, galaxy, empire);
             salvage(context, galaxy, empire);
-            orders(context, galaxy, empire);
+            retire(context, galaxy, empire);
+            orders(context, galaxy, empire, outmatched);
         }
     }
 
@@ -603,6 +642,48 @@ public class AiEmpireService {
                 return;
             }
         }
+    }
+
+    /**
+     * ОБНОВЛЕНИЕ ФЛОТА (16.10.2026, журнал, пункт 31): норма флота считает корабли числом, и, заполненная однажды,
+     * она держала в строю корабли первых проектов до конца партии — новые закладывались только взамен погибших.
+     * След партии на 450-м ходу: почти весь флот сильнейшего на вытесненных проектах, а дисраптор, вставший в
+     * проекты, не попал в строй ни разу. Когда норма полна, империя списывает по кораблю вытесненного проекта за
+     * ход — старейшего, — и освободившееся место занимает корабль нового. Так в MOO II игрок и обновляет флот.
+     * <p>
+     * Только из стоящих флотов в два корабля и больше: опустевший флот удаляется, а приказы этого же хода
+     * ({@link #orders}) пошли бы ему по карте хода, где он ещё числится. Трофеи и платформы не трогаются.
+     */
+    private void retire(TurnContext context, Galaxy galaxy, PlayerEntity empire) {
+        Integer quota = Boolean.TRUE.equals(atWar(galaxy, empire)) ? WARSHIPS_PER_COLONY_AT_WAR : WARSHIPS_PER_COLONY_IN_PEACE;
+        if (warshipsAndYards(context, galaxy, empire) < galaxy.coloniesOf(empire.getId()) * quota) {
+            return;
+        }
+        FleetEntity from = null;
+        ShipDesignEntity oldest = null;
+        for (FleetEntity fleet : galaxy.standing(empire.getId())) {
+            if (fleet.getShips() < 2) {
+                continue;
+            }
+            for (FleetShipEntity row : galaxy.composition().getOrDefault(fleet.getId(), List.of())) {
+                ShipDesignEntity design = galaxy.designs().get(row.getDesignId());
+                if (design == null || row.getShips() <= 0 || galaxy.role(row) != ShipRole.WARSHIP
+                        || !Boolean.TRUE.equals(design.getObsolete()) || Boolean.TRUE.equals(design.getTrophy())) {
+                    continue;
+                }
+                if (oldest == null || Comparator.comparing(ShipDesignEntity::getCreatedTurn)
+                        .thenComparing(GameOrder.DESIGNS).compare(design, oldest) < 0) {
+                    oldest = design;
+                    from = fleet;
+                }
+            }
+        }
+        if (oldest == null) {
+            return;
+        }
+        fleetService.scrap(empire, from.getId(), List.of(new FleetShipOrder(oldest.getId(), 1)));
+        log.debug("ИИ {} списал устаревший «{}» (ход {}) — место новому проекту",
+                empire.getName(), oldest.getName(), oldest.getCreatedTurn());
     }
 
     /**
@@ -706,6 +787,17 @@ public class AiEmpireService {
                                 }
                             }));
             return found;
+        }
+
+        /** Держит ли орбиту системы видимый боевой флот врага — тогда десант не сядет (журнал задач, пункт 40). */
+        Boolean orbitHeld(UUID invaderId, UUID systemId) {
+            return fleets.stream()
+                    .filter(fleet -> !Boolean.TRUE.equals(fleet.isInFlight()))
+                    .filter(fleet -> systemId.equals(fleet.getStarSystemId()))
+                    .filter(fleet -> !fleet.getOwnerPlayerId().equals(invaderId))
+                    .filter(fleet -> stanceOf(invaderId, fleet.getOwnerPlayerId()) == DiplomacyStance.WAR)
+                    .filter(fleet -> count(fleet, ShipRole.WARSHIP) > 0)
+                    .anyMatch(fleet -> Boolean.TRUE.equals(sees(invaderId, fleet)));
         }
 
         /** Пустит ли колония десант — по ВИДИМОЙ обороне (п. 12, п. 15). */
@@ -989,11 +1081,18 @@ public class AiEmpireService {
      * принимается ходом позже — так же, как у человека: он тоже видит встречу в итогах
      * хода и решает на следующем.
      * <p>
-     * Бой считается «авто»: тактическое поле — это ход за ходом двух живых сторон, и
-     * ставить туда две империи ИИ незачем. Само решение — от характера: беспощадный
-     * нападает почти всегда, миролюбивый расходится, остальные смотрят на силу флотов.
+     * Бой двух империй ИИ считается «авто»: ставить их на тактическое поле незачем. Против живого
+     * игрока ИИ открывает ТАКТИЧЕСКИЙ бой (22.10.2026, решение хозяина проекта): прежде и тут шёл
+     * «авто», и игрок терял флот без поля и без обороны колонии на нём. Сторону ИИ на поле ведёт
+     * сервер ({@code TacticalBattleService.isAi}), игрок узнаёт о бое в начале хода. Пока в системе
+     * идёт другой бой, встреча ждёт. Само решение — от характера и от сил (см. {@link #attacks}).
      */
-    private void resolveEncounters(TurnContext context, Galaxy galaxy) {
+    private Set<UUID> resolveEncounters(TurnContext context, Galaxy galaxy) {
+        // Флоты, которым на встрече не хватило сил напасть: они отходят к своим колониям (см. orders).
+        Set<UUID> outmatched = new java.util.HashSet<>();
+        Map<UUID, PlayerEntity> players = context.players().stream()
+                .collect(Collectors.toMap(PlayerEntity::getId, java.util.function.Function.identity()));
+        Set<UUID> busy = new java.util.HashSet<>(encounterService.battleSystems(context.game().getId()));
         for (FleetEncounterEntity encounter : encounterService.pendingOf(context)) {
             // Одна встреча может дойти до обеих сторон: первый разошёлся — решает второй.
             for (int step = 0; step < 2; step++) {
@@ -1008,16 +1107,130 @@ public class AiEmpireService {
                     break;
                 }
                 UUID opponentId = encounter.opponentOf(deciderId);
+                PlayerEntity opponent = opponentId == null ? null : players.get(opponentId);
+                boolean human = opponent != null && !Boolean.TRUE.equals(presence.aiDriven(opponent));
+                if (human && busy.contains(encounter.getStarSystemId())) {
+                    break;
+                }
                 EncounterDecision decision = Boolean.TRUE.equals(encounter.getBombard())
                         ? (Boolean.TRUE.equals(encounterService.bombardable(encounter, decider))
                                 ? bombs(context, galaxy, decider, opponentId, encounter.getStarSystemId())
                                 : notBombardable(decider))
                         : attacks(decider, opponentId, galaxy)
-                                ? EncounterDecision.ATTACK
+                                ? (strongEnough(encounter, decider, players)
+                                        ? EncounterDecision.ATTACK
+                                        : outmatched(galaxy, decider, encounter, outmatched))
                                 : EncounterDecision.IGNORE;
-                encounterService.decide(decider, context.turn(), encounter.getId(), decision, Boolean.TRUE);
+                boolean tactical = human && decision == EncounterDecision.ATTACK;
+                encounterService.decide(decider, context.turn(), encounter.getId(), decision, !tactical);
+                if (tactical) {
+                    busy.add(encounter.getStarSystemId());
+                }
             }
         }
+        return outmatched;
+    }
+
+    /** Раз в сколько ходов ИИ сверяет проекты кораблей с увиденными угрозами. <i>Реконструкция</i>, правится вдвое. */
+    static final int REDESIGN_EVERY = 10;
+
+    /**
+     * Беды на подлёте к колониям империи — журнал, пункт 45: система → какая сила нужна стоящему там флоту, чтобы
+     * беду отвести. Комету разбивает любой боевой флот (нужна сила больше нуля), чудище налёта — флот сильнее него.
+     * Систему, где своего флота уже хватает, угроза не числит. От дракона, которого отвести нечем, ИИ откупается,
+     * если казна держит откуп дважды (второй — на чёрный день): иначе дракон рушит колонию.
+     */
+    private Map<UUID, Integer> perils(TurnContext context, Galaxy galaxy, PlayerEntity empire) {
+        Map<UUID, Integer> needed = new LinkedHashMap<>();
+        List<com.sddnw.server.domain.entity.GalacticEffectEntity> mine = galacticEffects.active(context).stream()
+                .filter(effect -> empire.getId().equals(effect.getPlayerId()) && effect.getStarSystemId() != null)
+                .filter(effect -> effect.getKind() == com.sddnw.server.domain.enums.GalacticEvent.COMET
+                        || (effect.getKind() == com.sddnw.server.domain.enums.GalacticEvent.MONSTER_RAID
+                        && effect.getMonster() != null))
+                .sorted(Comparator.comparing(com.sddnw.server.domain.entity.GalacticEffectEntity::getEndTurn))
+                .toList();
+        if (mine.isEmpty()) {
+            return needed;
+        }
+        Map<UUID, Integer> powers = fleetService.powers(empire, galaxy.standing(empire.getId()), galaxy.composition());
+        Map<UUID, Integer> present = new HashMap<>();
+        for (FleetEntity fleet : galaxy.standing(empire.getId())) {
+            present.merge(fleet.getStarSystemId(), powers.getOrDefault(fleet.getId(), 0), Integer::sum);
+        }
+        int strongest = powers.values().stream().mapToInt(Integer::intValue).max().orElse(0);
+        for (com.sddnw.server.domain.entity.GalacticEffectEntity effect : mine) {
+            int need = effect.getKind() == com.sddnw.server.domain.enums.GalacticEvent.COMET
+                    ? 0 : effect.getMonster().getStrength();
+            if (present.getOrDefault(effect.getStarSystemId(), 0) > need) {
+                continue;
+            }
+            if (effect.getMonster() == com.sddnw.server.domain.enums.SpaceMonster.DRAGON && strongest <= need
+                    && empire.getCredits() >= 2 * GalacticEventService.DRAGON_BRIBE) {
+                galacticEventService.bribe(empire, effect.getId());
+                galacticEffects.active(context).remove(effect);
+                log.info("ИИ {} откупился от дракона", empire.getName());
+                continue;
+            }
+            needed.merge(effect.getStarSystemId(), need, Math::max);
+        }
+        return needed;
+    }
+
+    /**
+     * Боевые корабли флота числом до {@code limit} — часть, которую можно увести, оставив гарнизон. Порядок —
+     * по названию проекта: идентификаторы строк случайны, а партия обязана повторяться (см. «Грабли»).
+     */
+    private Map<UUID, Integer> warshipsUpTo(Galaxy galaxy, FleetEntity fleet, int limit) {
+        Map<UUID, Integer> part = new LinkedHashMap<>();
+        int left = limit;
+        List<FleetShipEntity> rows = galaxy.composition().getOrDefault(fleet.getId(), List.of()).stream()
+                .filter(row -> galaxy.role(row) == ShipRole.WARSHIP && row.getShips() > 0)
+                .sorted(Comparator.comparing((FleetShipEntity row) -> {
+                    ShipDesignEntity design = galaxy.designs.get(row.getDesignId());
+                    return design == null ? "" : design.getName();
+                }))
+                .toList();
+        for (FleetShipEntity row : rows) {
+            if (left <= 0) {
+                break;
+            }
+            int take = Math.min(left, row.getShips());
+            part.merge(row.getDesignId(), take, Integer::sum);
+            left -= take;
+        }
+        return part;
+    }
+
+    /**
+     * Сил напасть не хватило — флот ИИ запоминается для отступления (22.10.2026, журнал, пункт 46): прежде он
+     * оставался стоять под сильнейшим врагом и гиб, как только тот нападал сам.
+     */
+    private EncounterDecision outmatched(Galaxy galaxy, PlayerEntity decider, FleetEncounterEntity encounter,
+                                         Set<UUID> outmatched) {
+        galaxy.standing(decider.getId()).stream()
+                .filter(fleet -> encounter.getStarSystemId().equals(fleet.getStarSystemId()))
+                .forEach(fleet -> outmatched.add(fleet.getId()));
+        return EncounterDecision.IGNORE;
+    }
+
+    /**
+     * Перевес, без которого ИИ на встреченный флот не нападает, — в процентах от силы защиты (флот и оборона
+     * колоний соперника). <i>Реконструкция</i> по осаде ({@code SIEGE_STRIKE_PERCENT} = 140): там ИИ идёт на
+     * подготовленную оборону, здесь бой уже навязан встречей, и запас меньше.
+     */
+    static final int ATTACK_ADVANTAGE_PERCENT = 120;
+
+    /**
+     * Хватает ли сил напасть — п. 8, 22.10.2026 (решение хозяина проекта: «самоубийственные нападения на
+     * заведомо более сильный флот и оборону ИИ допускать не должен»). Мера — та же, что у быстрого боя.
+     */
+    private boolean strongEnough(FleetEncounterEntity encounter, PlayerEntity decider, Map<UUID, PlayerEntity> players) {
+        int[] forces = encounterService.strengths(encounter, decider, players);
+        boolean enough = forces[0] * 100L >= (long) forces[1] * ATTACK_ADVANTAGE_PERCENT;
+        if (!enough) {
+            log.debug("ИИ {}: не нападает — сила {} против {}", decider.getName(), forces[0], forces[1]);
+        }
+        return enough;
     }
 
     /**
@@ -1135,6 +1348,7 @@ public class AiEmpireService {
             }
             PlanetEntity planet = target.get();
             planet.setOwnerPlayerId(empire.getId());
+            planet.setCapturedTurn(null);
             planet.setPopulation(1);
             planet.setJobs(populationCalculator.defaultJobs(planet.getClimate(), 1));
             planet.setProjectCode(ColonyProject.TRADE_GOODS);
@@ -1189,7 +1403,8 @@ public class AiEmpireService {
      * Кем работают жители колоний империи — п. 4.1.
      * <p>
      * Расстановка пересчитывается каждый ход: сперва столько фермеров, чтобы колония
-     * себя кормила, остальные делятся между рабочими и учёными по устремлению правителя.
+     * себя кормила, остальные делятся между рабочими и учёными расчётом вариантов
+     * ({@link AiJobsRules}, 24.10.2026) с весами по устремлению правителя.
      * Игроку так не делают — у него есть экран, — а у ИИ иначе новые жители навсегда
      * оставались бы рабочими, и наука империи стояла бы на месте.
      * <p>
@@ -1221,23 +1436,38 @@ public class AiEmpireService {
                 lands.tables(), lands.needs(),
                 populationCalculator.freightCapacity(empire.getFreighters()));
 
+        // Рабочие и учёные — расчётом вариантов (AiJobsRules, 24.10.2026): у каждой колонии таблица чистого
+        // производства и науки при 0, 1, 2… учёных, посчитанная правилами самой колонии, и империя выбирает лучшее
+        // сочетание под устремление правителя. Прежде — постоянная доля, слепая к недрам, лабораториям и грязи;
+        // прежнее правило «хотя бы один учёный» (журнал, п. 3.73) расчёт покрывает сам: наука без единого учёного
+        // для него ничего не стоит, и он её не бросает.
+        ColonyService.ColonyContext colonies = context.colonyContext();
+        List<List<AiJobsRules.Output>> tables = new ArrayList<>(own.size());
+        List<Integer> start = new ArrayList<>(own.size());
         for (int index = 0; index < own.size(); index++) {
             PlanetEntity colony = own.get(index);
-            Integer free = colony.getPopulation() - farmers.get(index);
-            // ХОТЯ БЫ ОДИН УЧЁНЫЙ, пока есть свободные руки — п. 4.1 (журнал, п. 3.73).
-            // Доля считается целыми, и на малой колонии она обращалась в НОЛЬ: при 35 % у
-            // правителя-militarist колония из пяти жителей кормит себя тремя фермерами, из
-            // двух оставшихся 2 * 35 / 100 = 0 — и колония не давала науке ничего. Колоний
-            // такого размера у империи ИИ большинство, отсюда и наука, за полтораста ходов
-            // выросшая с шести очков до двенадцати (летопись сильнейшей империи).
-            //
-            // Единица, а не округление вверх: округление отдало бы науке половину маленькой
-            // колонии, а она и кормится-то еле-еле. Один учёный — это ровно «наука не стоит
-            // на месте», и ни очком больше.
-            Integer scientists = Math.min(free, Math.max(free > 0 ? 1 : 0,
-                    free * sciencePercent / 100));
+            int farming = farmers.get(index);
+            int free = Math.max(0, colony.getPopulation() - farming);
+            PopulationJobs before = colony.getJobs();
+            List<AiJobsRules.Output> table = new ArrayList<>(free + 1);
+            for (int scientists = 0; scientists <= free; scientists++) {
+                // Колония считается при этой расстановке теми же правилами, что и в ходе: уборка, прокорм,
+                // проценты строя и лидера. Расстановка ставится на время счёта и возвращается.
+                colony.setJobs(new PopulationJobs(farming, free - scientists, scientists));
+                table.add(new AiJobsRules.Output(colonyService.production(colony, colonies),
+                        populationCalculator.research(scientists, colonies.effects(colony))));
+            }
+            colony.setJobs(before);
+            tables.add(table);
+            start.add(Math.min(free, Math.max(free > 0 ? 1 : 0, free * sciencePercent / 100)));
+        }
+        List<Integer> scientists = AiJobsRules.scientists(tables, start, sciencePercent);
+
+        for (int index = 0; index < own.size(); index++) {
+            PlanetEntity colony = own.get(index);
+            int free = Math.max(0, colony.getPopulation() - farmers.get(index));
             PopulationJobs wanted = new PopulationJobs(
-                    farmers.get(index), free - scientists, scientists);
+                    farmers.get(index), free - scientists.get(index), scientists.get(index));
             if (!wanted.equals(colony.getJobs())) {
                 colony.setJobs(wanted);
             }
@@ -1450,7 +1680,9 @@ public class AiEmpireService {
         if (colonyService.foodLack(colony, colonies) > 0) {
             wanted = ColonyProject.ANDROID_FARMER;
         } else if (colony.getMinerals().getProductionPerWorker() + colonies.effects(colony).productionPerWorker()
-                < ColonyProject.ANDROID_OUTPUT) {
+                >= populationCalculator.researchPerScientist() + colonies.effects(colony).researchPerScientist()) {
+            // Андроид работает как житель своего дела и ещё на 3 лучше (25.10.2026) — значит, к станку там, где рабочий
+            // даёт не меньше учёного.
             wanted = ColonyProject.ANDROID_WORKER;
         } else {
             wanted = ColonyProject.ANDROID_SCIENTIST;
@@ -1565,7 +1797,7 @@ public class AiEmpireService {
             own.stream()
                     .filter(row -> row.getKind() == kind)
                     .filter(row -> row.getState() == LeaderState.OFFERED)
-                    .filter(row -> empire.getCredits() - 2 * row.getHireCost()
+                    .filter(row -> empire.getCredits() - row.getHireCost()
                             >= LEADER_TREASURY_RESERVE)
                     .max(Comparator.comparing(PlayerLeaderEntity::getHireCost))
                     .ifPresent(row -> {
@@ -1630,9 +1862,10 @@ public class AiEmpireService {
     /**
      * Задания агентам — п. 13.
      * <p>
-     * Первый агент остаётся дома: очки разведки дома и есть контрразведка империи, и без
-     * неё соседи обкрадывали бы её безнаказанно. Остальные уходят к самой сильной знакомой
-     * империи — красть технологии, а во время войны срывать ей стройку.
+     * Первый агент встаёт на защиту (COUNTER): без контрразведки соседи обкрадывали бы империю
+     * безнаказанно. Прежде он стоял «дома», а защиту считают только агенты на защите — у ИИ её
+     * не было вовсе (22.10.2026). Остальные уходят к самой сильной знакомой империи — красть
+     * технологии, а во время войны срывать ей стройку.
      * <p>
      * Задание ставится тем же {@link EspionageService#assign}, которым его ставит игрок:
      * второго свода правил разведки для ИИ нет. Выборка при этом одна на партию — агенты
@@ -1642,6 +1875,13 @@ public class AiEmpireService {
      */
     private void missions(TurnContext context, Galaxy galaxy, PlayerEntity empire) {
         List<SpyEntity> spies = galaxy.spiesOf(empire.getId());
+        if (spies.isEmpty()) {
+            return;
+        }
+        if (spies.getFirst().getMission() == SpyMission.HOME) {
+            espionageService.assign(empire,
+                    new AssignSpyRequest("ai", spies.getFirst().getId(), SpyMission.COUNTER, null), context.turn());
+        }
         if (spies.size() < 2) {
             return;
         }
@@ -1662,7 +1902,7 @@ public class AiEmpireService {
                 ? SpyMission.SABOTAGE
                 : SpyMission.STEAL_TECH;
 
-        // Первый агент — дома, остальные в деле. Без дела считается только тот, кто стоит
+        // Первый агент — на защите, остальные в деле. Без дела считается только тот, кто стоит
         // дома: отзывать работающего ради другой цели значило бы каждый ход обнулять его
         // подготовку.
         for (SpyEntity spy : spies.subList(1, spies.size())) {
@@ -1747,6 +1987,11 @@ public class AiEmpireService {
             log.debug("ИИ {}: высадка на {} отложена — оборона цела", empire.getName(), planet.getName());
             return;
         }
+        // Орбита за врагом — отказ изнутри хода уронил бы его целиком, поэтому спрашиваем заранее (пункт 40).
+        if (Boolean.TRUE.equals(fleetService.orbitHeldAgainst(empire.getId(), planet.getStarSystem().getId()))) {
+            log.debug("ИИ {}: высадка на {} отложена — орбиту держит враг", empire.getName(), planet.getName());
+            return;
+        }
         GroundCombatService.Outcome outcome = expeditionService.invade(
                 empire, fleet.getId(), planet.getId(), context.turn(), context.game().getId());
         context.report().add(empire.getId(), "INVASION",
@@ -1786,6 +2031,8 @@ public class AiEmpireService {
                 // местом, которое отказывает.
                 .filter(planet -> Boolean.TRUE.equals(
                         groundCombatService.landable(planet, context.colonyContext())))
+                // Орбиту держит видимый боевой флот врага — сесть нельзя, пока он там (пункт 40).
+                .filter(planet -> !Boolean.TRUE.equals(galaxy.orbitHeld(empire.getId(), context.systemOf(planet))))
                 .filter(planet -> worthLanding(context, galaxy, empire, planet, troops))
                 .max(Comparator.comparing(PlanetEntity::getPopulation));
     }
@@ -1921,8 +2168,9 @@ public class AiEmpireService {
                 if (Boolean.TRUE.equals(roomToGrow(context, colony))) {
                     continue;
                 }
-            } else if (colony.getProjectCode() != null
+            } else if (!Boolean.TRUE.equals(ColonyProject.idle(colony.getProjectCode()))
                     && !ColonyProject.TRADE_GOODS.equals(colony.getProjectCode())) {
+                // Накопление (21.10.2026) — тоже «без дела»: на нём колония стоит, пока ей ничего не выбрали.
                 continue;
             }
             // Эта колония уже смотрела список при том же числе технологий и не нашла
@@ -1933,6 +2181,16 @@ public class AiEmpireService {
             // от числа технологий оно не зависит.
             boolean forging = forge != null && forge.getId().equals(colony.getId());
             if (Objects.equals(colony.getAiIdleTech(), known) && !forging) {
+                // Смотрела и не нашла — дело у неё прежнее: товары. Накоплением ИИ «ничего» не
+                // заменяет (21.10.2026): его казна и цены сторон рас меряны на товарах, и запас,
+                // накопленный до этого хода, всё равно уйдёт в следующую стройку.
+                if (ColonyProject.STORAGE.equals(colony.getProjectCode())) {
+                    // Уход из накопления стоит запаса и у ИИ — правило одно (22.10.2026).
+                    colonyService.applySwitch(colony, ColonyProject.STORAGE, ColonyProject.TRADE_GOODS,
+                            context.colonyContext());
+                    colony.setProjectCode(ColonyProject.TRADE_GOODS);
+                    colony.setProjectDesignId(null);
+                }
                 continue;
             }
             Map<String, ColonyProjectDto> available = colonyService
@@ -1955,6 +2213,8 @@ public class AiEmpireService {
                 colony.setAiIdleTech(known);
                 continue;
             }
+            // Смена стройки стоит запаса и у ИИ — то же правило, что у игрока (22.10.2026).
+            colonyService.applySwitch(colony, colony.getProjectCode(), choice, context.colonyContext());
             UUID designId = ColonyProject.shipDesign(choice);
             colony.setProjectCode(designId == null ? choice : ColonyProject.SHIP);
             colony.setProjectDesignId(designId);
@@ -2219,6 +2479,19 @@ public class AiEmpireService {
         if (foundation != null) {
             return foundation;
         }
+        // ПЕРВЫЙ КОРАБЛЬ — РАЗВЕДЧИК, и он идёт сразу за основанием (19.10.2026). Колонизировать ИИ может
+        // только разведанное, а разведывают боевые корабли; прежде первый строился лишь после колониальных
+        // баз и окупаемых зданий родного мира — к пятидесятому ходу. Пока соседей было много в четырёх
+        // парсеках, это сходило; с окрестностью дома одной на всех (galaxy.HomeNeighbourhood) пять империй из
+        // восьми не сделали к 80-му ходу ни одного перелёта и не основали ни одной колонии вне дома.
+        if (Boolean.TRUE.equals(colony.getHomeworld())
+                && warshipsAndYards(context, galaxy, empire) == 0
+                && !unexplored(context, galaxy, empire, reachable(context, empire)).isEmpty()) {
+            String scout = scout(available);
+            if (scout != null) {
+                return scout;
+            }
+        }
         // Окупаемость на месте — только у тех, кто умеет считать (пункт 9): лёгкие уровни строят
         // по списку развития, не спрашивая, что ЭТОЙ колонии выгоднее.
         String obvious = skill.getBuild() == AiSkill.BuildChoice.PAYBACK
@@ -2287,7 +2560,7 @@ public class AiEmpireService {
         // боевой корабль поэтому строится раньше колониального: тот стоит впятеро дороже
         // и оставил бы колонию беззащитной на десятки ходов. Остальной гарнизон — потом,
         // когда строить больше нечего.
-        if (galaxy.owned(empire.getId(), ShipRole.WARSHIP) == 0) {
+        if (warshipsAndYards(context, galaxy, empire) == 0) {
             String first = warship(context, galaxy, empire, available);
             if (first != null) {
                 return first;
@@ -2309,7 +2582,8 @@ public class AiEmpireService {
             return ColonyProject.OUTPOST_SHIP;
         }
         if (Boolean.TRUE.equals(atWar)) {
-            String military = military(context, galaxy, empire, available);
+            String military = Boolean.TRUE.equals(warYard(context, empire, colony))
+                    ? military(context, galaxy, empire, available) : null;
             if (military != null) {
                 return military;
             }
@@ -2410,7 +2684,7 @@ public class AiEmpireService {
      */
     private String garrison(TurnContext context, Galaxy galaxy, PlayerEntity empire,
                             Map<String, ColonyProjectDto> available, Boolean atWar) {
-        Integer warships = galaxy.owned(empire.getId(), ShipRole.WARSHIP);
+        Integer warships = warshipsAndYards(context, galaxy, empire);
         Integer colonies = galaxy.coloniesOf(empire.getId());
         Integer quota = Boolean.TRUE.equals(atWar)
                 ? WARSHIPS_PER_COLONY_AT_WAR
@@ -2449,7 +2723,7 @@ public class AiEmpireService {
             return null;
         }
         if (Boolean.TRUE.equals(guarded(context, galaxy, empire, target))
-                && galaxy.owned(empire.getId(), ShipRole.WARSHIP) < WARSHIPS_BEFORE_TRANSPORTS) {
+                && warshipsAndYards(context, galaxy, empire) < WARSHIPS_BEFORE_TRANSPORTS) {
             return warship(context, galaxy, empire, available);
         }
 
@@ -2488,6 +2762,7 @@ public class AiEmpireService {
     private PlanetEntity invasionChance(TurnContext context, Galaxy galaxy, PlayerEntity empire,
                                         Integer mostTroops) {
         Set<UUID> reachable = reachable(context, empire);
+        Set<UUID> committed = committedSystems(galaxy, empire);
         // Только колонии, которые империя ВИДИТ или помнит (п. 15, туман войны): хозяин и
         // население — глазами, без них — какими их застали в последний раз.
         return galaxy.sightings(empire.getId()).stream()
@@ -2500,12 +2775,80 @@ public class AiEmpireService {
                 .filter(seen -> mostTroops == Integer.MAX_VALUE
                         || troopsFor(context, galaxy, empire, seen.planet()) <= mostTroops)
                 // Колония, которой враг держит Wardenhold, — первая цель (backlog-promo,
-                // пункт 3): её захват обрывает его счёт к победе. Дальше — слабейшая.
+                // пункт 3): её захват обрывает его счёт к победе. Дальше — колонии СЛАБЕЙШЕГО
+                // врага (15.10.2026, журнал, пункт 32), а среди них — малолюднейшая. Прежде
+                // выбиралась малолюднейшая колония любого врага, то есть только что отбитая у
+                // соседа-гиганта: колонии ходили туда-обратно, а до крепости умирающего не
+                // доходил никто, и за 500 ходов не добивали ни одной империи. Мощь врага видна на
+                // графике «Инфо» (EmpireMightRules) — как и человеку.
                 .min(Comparator.comparing((Sighting seen) ->
                                 Boolean.TRUE.equals(heldWardenAgainst(context, empire, seen.planet())) ? 0 : 1)
-                        .thenComparing(seen -> seen.known().population()))
+                        // ЦЕЛЬ НЕ СКАЧЕТ (17.10.2026, журнал, пункт 38): где свой боевой флот уже стоит или куда уже
+                        // летит, там война и продолжается. Прежде цель выбиралась заново каждый ход по мощи врага, а
+                        // мощь двух соседей близка и гуляет: в следе флот через ход летал Bellatrix — Vega и обратно.
+                        .thenComparing(seen -> committed.contains(seen.system().getId()) ? 0 : 1)
+                        .thenComparing(seen -> galaxy.might().getOrDefault(seen.known().ownerId(), 0))
+                        .thenComparing(seen -> seen.known().population())
+                        .thenComparing(seen -> seen.planet().getName()))
                 .map(Sighting::planet)
                 .orElse(null);
+    }
+
+    /**
+     * Сколько ходов колония считается свежевзятой — пункт 40. <i>Реконструкция</i> по следу партии: прежний хозяин
+     * отбивал колонию за 2–15 ходов; двадцать — с запасом, и дальше флот свободен.
+     */
+    static final int HOLD_TURNS = 20;
+
+    /**
+     * Системы свежевзятых колоний, которые надо держать флотом, — пункт 40: колония захвачена не раньше {@link #HOLD_TURNS}
+     * ходов назад (ход захвата помнит сама планета), и у врага, с которым идёт война, видимый боевой флот или транспорты
+     * ближе {@link #THREAT_PARSECS} парсеков или летят прямо к ней. Нет угрозы — флот свободен идти дальше.
+     */
+    private Set<UUID> heldConquests(TurnContext context, Galaxy galaxy, PlayerEntity empire) {
+        Set<UUID> fresh = new HashSet<>();
+        for (PlanetEntity colony : context.coloniesOf(empire.getId())) {
+            if (colony.getCapturedTurn() != null && context.turn() - colony.getCapturedTurn() <= HOLD_TURNS) {
+                fresh.add(context.systemOf(colony));
+            }
+        }
+        if (fresh.isEmpty()) {
+            return Set.of();
+        }
+        double limit = (double) THREAT_PARSECS * THREAT_PARSECS;
+        Set<UUID> held = new HashSet<>();
+        for (FleetEntity fleet : galaxy.fleets()) {
+            if (fleet.getOwnerPlayerId().equals(empire.getId()) || fleet.getShips() <= 0
+                    || galaxy.stanceOf(empire.getId(), fleet.getOwnerPlayerId()) != DiplomacyStance.WAR
+                    || (galaxy.count(fleet, ShipRole.WARSHIP) <= 0 && galaxy.count(fleet, ShipRole.TRANSPORT) <= 0)
+                    || !Boolean.TRUE.equals(galaxy.sees(empire.getId(), fleet))) {
+                continue;
+            }
+            StarSystemEntity at = Boolean.TRUE.equals(fleet.isInFlight())
+                    ? null : galaxy.systemById().get(fleet.getStarSystemId());
+            for (UUID seatId : fresh) {
+                StarSystemEntity seat = galaxy.systemById().get(seatId);
+                if (seatId.equals(fleet.getTargetSystemId())
+                        || (seat != null && at != null && distanceSquared(seat, at) <= limit)) {
+                    held.add(seatId);
+                }
+            }
+        }
+        return held;
+    }
+
+    /**
+     * Системы, где свой боевой флот стоит или куда он летит, — фронт, на который империя уже потратилась (пункт 38).
+     */
+    private Set<UUID> committedSystems(Galaxy galaxy, PlayerEntity empire) {
+        Set<UUID> systems = new java.util.HashSet<>();
+        for (FleetEntity fleet : galaxy.fleets()) {
+            if (fleet.getOwnerPlayerId().equals(empire.getId()) && fleet.getShips() > 0
+                    && galaxy.count(fleet, ShipRole.WARSHIP) > 0) {
+                systems.add(Boolean.TRUE.equals(fleet.isInFlight()) ? fleet.getTargetSystemId() : fleet.getStarSystemId());
+            }
+        }
+        return systems;
     }
 
     /** Бомбардировщиков рядом с десантом не больше одного на столько боевых кораблей — реконструкция. */
@@ -2589,14 +2932,21 @@ public class AiEmpireService {
     /**
      * Лестница оружия ИИ на войне — п. 8 (14.10.2026). <i>Реконструкция</i> по удару на 10 клеток места
      * (`ship-components.json`): ядерная ракета 8 → нейтронный бластер 12 (1350 ОИ) → фазеры 20 (6000) →
-     * плазменная пушка (9500, обволакивает) → Копьё новы (35000). Промежуточное (меркулит 9, ионная
-     * пушка 5, гравитон 10) прибавляет меньше, чем стоит, и ступенью не считается.
+     * плазменная пушка (9500, обволакивает) → дисраптор (25 на 10 клеток, без ослабления) → Дробитель (40) → Копьё
+     * новы (35000). Дисраптор и Дробитель встали в лестницу 15.10.2026, когда им дали свои свойства (журнал, пункт 31).
+     * Промежуточное (меркулит 9, ионная пушка 5, гравитон 10) прибавляет меньше, чем стоит, и ступенью не считается.
      */
     static final List<String> WEAPON_LADDER =
-            List.of("neutron-blaster", "phasors", "plasma-cannon", "stellar-converter");
+            List.of("neutron-blaster", "phasors", "plasma-cannon", "disruptor-cannon", "mauler-device", "stellar-converter");
 
     /** Андроиды-рабочие — Biology (перенос MOO II, п. 4.1): место жителя, +3 производства. */
     static final String ANDROID_TECH = "android-workers";
+
+    /**
+     * Андроиды-фермеры — тот же уровень дерева, что и рабочие: обычная раса берёт ОДНУ технологию уровня, поэтому
+     * фермеры — выбор вместо рабочих, а не довесок (п. 7, 14.10.2026).
+     */
+    static final String ANDROID_FARMER_TECH = "android-farmers";
 
     /**
      * С какой доли колоний империи, упёршихся в потолок или живущих на неласковом климате, ИИ ищет андроидов и
@@ -2629,15 +2979,77 @@ public class AiEmpireService {
                 .filter(colony -> colony.getClimate() != com.sddnw.server.domain.enums.PlanetClimate.TERRAN
                         && colony.getClimate() != com.sddnw.server.domain.enums.PlanetClimate.GAIA)
                 .count();
+        // Колонии, где климат еды не даёт, — бесплодные, токсичные, облучённые: им андроид-фермер даёт то, чего не
+        // дадут жители. Таких половина — империя берёт фермеров вместо рабочих (одна технология уровня, см. выше).
+        long foodless = colonies.stream()
+                .filter(colony -> !colonyService.canFarm(colony, context.colonyContext()))
+                .count();
         List<String> wanted = new ArrayList<>(2);
-        if (!known.contains(ANDROID_TECH) && crowded * 100 >= (long) colonies.size() * COLONY_NEED_PERCENT) {
-            wanted.add(ANDROID_TECH);
+        if (!known.contains(ANDROID_TECH) && !known.contains(ANDROID_FARMER_TECH)
+                && crowded * 100 >= (long) colonies.size() * COLONY_NEED_PERCENT) {
+            wanted.add(foodless * 100 >= (long) colonies.size() * COLONY_NEED_PERCENT
+                    ? ANDROID_FARMER_TECH : ANDROID_TECH);
         }
         if (!known.contains(TerraformRules.TERRAFORMING_TECH)
                 && harsh * 100 >= (long) colonies.size() * COLONY_NEED_PERCENT) {
             wanted.add(TerraformRules.TERRAFORMING_TECH);
         }
         return wanted;
+    }
+
+    /** Гаусс — ствол, который сам сбивает ракеты и истребители (16.10.2026, журнал, пункт 31). */
+    static final String GAUSS_TECH = "gauss-cannon";
+
+    /**
+     * Плазменные торпеды — сильнейший удар на клетку места в игре (240 на 60 клеток), и тяжёлый одиночный выстрел
+     * щит срезает меньше всего (класс щита вычитается с каждого выстрела, п. 8). Младшие торпеды на клетку слабее
+     * плазменной пушки и ступенью против щитов не считаются.
+     */
+    static final String TORPEDO_TECH = "plasma-torpedo";
+
+    /** С какого щита врага ИИ идёт к торпедам: класс V и выше (щит срезает с выстрела не меньше пяти). */
+    static final Set<String> HEAVY_SHIELDS = Set.of("class-v-shields", "class-vii-shield", "class-x-shield");
+
+    /**
+     * ОТВЕТ НА ОРУЖИЕ ВРАГА — наука войны по увиденному (16.10.2026, журнал, пункт 31). Лестница оружия ведёт ИИ
+     * к удару вообще, а гаусс и торпеды — ответы на то, ЧЕМ воюет враг, и без своей дороги их не изучал никто
+     * (`tools/ai_unused.py`). Враг замечен с ракетами или истребителями — гаусс: он сбивает их сам, без
+     * модификации ближней обороны, и на клетку бьёт сильнее фазеров. Замечены тяжёлые щиты — плазменные торпеды.
+     * Видит ИИ только увиденное (п. 15): бой и сканеры флота, как и для эскорта.
+     *
+     * @param enemiesSeen увиденные технологии каждого врага, с которым идёт война
+     */
+    public List<String> counterTechnologies(Set<String> known, java.util.Collection<Set<String>> enemiesSeen) {
+        List<String> wanted = new ArrayList<>(2);
+        boolean missiles = false;
+        boolean shields = false;
+        for (Set<String> seen : enemiesSeen) {
+            for (ShipComponent part : shipCatalog.components(ShipComponentSlot.WEAPON)) {
+                if (part.weaponKind() == WeaponKind.MISSILE && part.requiredTechCode() != null
+                        && seen.contains(part.requiredTechCode())) {
+                    missiles = true;
+                }
+            }
+            for (ShipComponent part : shipCatalog.components(ShipComponentSlot.SPECIAL)) {
+                if (part.amount(com.sddnw.server.domain.enums.ShipEffectType.FIGHTER_BAY) > 0
+                        && part.requiredTechCode() != null && seen.contains(part.requiredTechCode())) {
+                    missiles = true;
+                }
+            }
+            shields |= seen.stream().anyMatch(HEAVY_SHIELDS::contains);
+        }
+        if (missiles && !known.contains(GAUSS_TECH)) {
+            wanted.add(GAUSS_TECH);
+        }
+        if (shields && !known.contains(TORPEDO_TECH)) {
+            wanted.add(TORPEDO_TECH);
+        }
+        return wanted;
+    }
+
+    /** Увиденные технологии в партии — одной выборкой на ход (п. 15): зритель → чужая империя → коды. */
+    public Map<UUID, Map<UUID, Set<String>>> observedInGame(UUID gameId) {
+        return techSight.observedInGame(gameId);
     }
 
     /** Космическая академия — здание с действием {@code SPACE_ACADEMY} (п. 8). */
@@ -2728,13 +3140,20 @@ public class AiEmpireService {
         if (Boolean.TRUE.equals(atWar) && !known.contains(ColonyProject.TRANSPORT_TECH)) {
             wanted.add(ColonyProject.TRANSPORT_TECH);
         }
-        if (Boolean.TRUE.equals(wardenhold)) {
-            for (String technology : List.of(FuelTech.DEUTERIUM_FUEL_CELLS.getCode(),
-                    FuelTech.EXTENDED_TANKS_CODE, FuelTech.IRIDIUM_FUEL_CELLS.getCode())) {
-                if (!known.contains(technology)) {
-                    wanted.add(technology);
-                }
+        /*
+          Дальность — сразу за кораблями расселения, у ВСЕХ (19.10.2026). Окрестность родного мира
+          теперь одна на всех (galaxy.HomeNeighbourhood): стартовое топливо достаёт до одной соседней
+          звезды, а с её колонии до следующей уже пять с лишним парсеков. Без баков и дейтерия ИИ
+          застревал на четырёх колониях: замер на огромной галактике — половина империй с четырьмя
+          колониями к 150-му ходу и ни одного знакомства. Иридий — по-прежнему только ради Тессара.
+         */
+        for (String technology : List.of(FuelTech.EXTENDED_TANKS_CODE, FuelTech.DEUTERIUM_FUEL_CELLS.getCode())) {
+            if (!known.contains(technology)) {
+                wanted.add(technology);
             }
+        }
+        if (Boolean.TRUE.equals(wardenhold) && !known.contains(FuelTech.IRIDIUM_FUEL_CELLS.getCode())) {
+            wanted.add(FuelTech.IRIDIUM_FUEL_CELLS.getCode());
         }
         // Ствол для истребителей (п. 8, 14.10.2026): звено бьёт лучом или снарядом империи с ближней
         // обороной, и изученный отсек без такого ствола ИИ не ставил ни разу — партия на 250 ходов,
@@ -2781,7 +3200,7 @@ public class AiEmpireService {
     private String military(TurnContext context, Galaxy galaxy, PlayerEntity empire,
                             Map<String, ColonyProjectDto> available) {
         Integer transports = galaxy.owned(empire.getId(), ShipRole.TRANSPORT);
-        Integer warships = galaxy.owned(empire.getId(), ShipRole.WARSHIP);
+        Integer warships = warshipsAndYards(context, galaxy, empire);
 
         if (warships < WARSHIPS_BEFORE_TRANSPORTS) {
             return warship(context, galaxy, empire, available);
@@ -2793,6 +3212,46 @@ public class AiEmpireService {
             return ColonyProject.TRANSPORT;
         }
         return warship(context, galaxy, empire, available);
+    }
+
+    /**
+     * Боевые корабли империи вместе с заложенными на стапелях — для военных правил стройки (п. 8, 14.10.2026).
+     * Колонии решают по очереди внутри одного хода, а флот галактики снят до решений: пока у воюющей империи меньше
+     * двух кораблей ({@link #WARSHIPS_BEFORE_TRANSPORTS}), каждая освободившаяся колония видела одно и то же «меньше
+     * двух» и закладывала корабль — на позднем ходу, где флот тает в бою, так стояли почти все колонии. Заложенный
+     * проект колонии ставится тут же ({@code setProjectCode} в цикле), поэтому следующая колония его уже видит.
+     */
+    private Integer warshipsAndYards(TurnContext context, Galaxy galaxy, PlayerEntity empire) {
+        long building = context.coloniesOf(empire.getId()).stream()
+                .filter(colony -> ColonyProject.SHIP.equals(colony.getProjectCode()))
+                .count();
+        return galaxy.owned(empire.getId(), ShipRole.WARSHIP) + (int) building;
+    }
+
+    /**
+     * Доля колоний, которые на войне строят флот раньше хозяйства, — п. 8, п. 15 (14.10.2026). <i>Реконструкция</i>:
+     * прежде военная стройка стояла выше хозяйства у КАЖДОЙ колонии воюющей империи, и, пока шла война (к позднему
+     * ходу она идёт всегда), всякая освободившаяся колония брала корабль: к 500-му ходу так стояли 85 % колоний ИИ,
+     * а биржа, роботизированный завод, космопорт и астроуниверситет не строились, хотя доход и казна позволяли
+     * (замер tools/ai_unused.py с временным журналом выбора). Норма флота числом кораблей тут не помогала: на войне
+     * корабли гибнут так же быстро, как строятся. Половина — шаг «вдвое или пополам».
+     */
+    static final int WAR_YARD_PERCENT = 50;
+
+    /**
+     * Строит ли эта колония флот на войне раньше хозяйства: она в производительной половине империи
+     * ({@link #WAR_YARD_PERCENT}) — у неё и корабль выйдет быстрее. Прочие колонии воюющей империи растят хозяйство,
+     * а корабль строят, только когда больше нечего (гарнизон в конце выбора). Ничья — по названию колонии.
+     */
+    private Boolean warYard(TurnContext context, PlayerEntity empire, PlanetEntity colony) {
+        List<PlanetEntity> colonies = context.coloniesOf(empire.getId()).stream()
+                .filter(one -> one.getPopulation() > 0)
+                .sorted(Comparator.comparing((PlanetEntity one) ->
+                                -colonyService.production(one, context.colonyContext()))
+                        .thenComparing(PlanetEntity::getName))
+                .toList();
+        int yards = Math.max(1, (colonies.size() * WAR_YARD_PERCENT + 99) / 100);
+        return colonies.stream().limit(yards).anyMatch(one -> one.getId().equals(colony.getId()));
     }
 
     /**
@@ -2848,6 +3307,20 @@ public class AiEmpireService {
                 .orElse(null);
     }
 
+    /**
+     * Разведчик — САМЫЙ ДЕШЁВЫЙ боевой проект (19.10.2026): его дело долететь и посмотреть, а не драться.
+     * Обычный выбор ({@link #warship}) берёт самый дорогой проект задачи, и первый корабль родного мира
+     * строился по тридцать ходов — замер: 319 единиц на стапеле к 60-му ходу, а соседняя звезда не разведана.
+     */
+    private String scout(Map<String, ColonyProjectDto> available) {
+        return available.values().stream()
+                .filter(project -> ColonyProject.isShip(project.code()))
+                .min(Comparator.comparing((ColonyProjectDto project) -> project.cost() == null ? 0 : project.cost())
+                        .thenComparing(ColonyProjectDto::code))
+                .map(ColonyProjectDto::code)
+                .orElse(null);
+    }
+
     /** Задача проекта из кода стройки {@code SHIP:<проект>}; проект игрока считается линейным. */
     private ShipMission missionOf(ColonyProjectDto project, Map<UUID, ShipMission> missions) {
         UUID design = ColonyProject.shipDesign(project.code());
@@ -2893,6 +3366,12 @@ public class AiEmpireService {
                 && !Boolean.TRUE.equals(galaxy.landable(empire.getId(), target))
                 && ownedOf(galaxy, empire, missions, ShipMission.ASSAULT) * SHIPS_PER_ASSAULT <= warships) {
             return ShipMission.ASSAULT;
+        }
+        // Крепость слабейшего врага не по силам десанту (16.10.2026, журнал, пункт 32) — её жгут, пока жителей
+        // не станет столько, сколько десант возьмёт: бомбардировщики идут долей строя.
+        if (fortress(context, galaxy, empire) != null && warships >= BOMBER_SHARE
+                && ownedOf(galaxy, empire, missions, ShipMission.BOMBER) * BOMBER_SHARE <= warships) {
+            return ShipMission.BOMBER;
         }
         // Бомбардировщик — пункт 25: война идёт, а взять десантом нечего (invasionChance
         // пуст) — колонии врага остаётся только жечь. Не больше трети строя.
@@ -3035,6 +3514,10 @@ public class AiEmpireService {
         int gain = amount(building, BuildingEffectType.PRODUCTION_FLAT)
                 + amount(building, BuildingEffectType.RESEARCH_FLAT)
                 + amount(building, BuildingEffectType.PRODUCTION_PER_WORKER) * at.workers()
+                // С каждого жителя, а не с рабочего (переработчик, 15.10.2026): прежде эта прибавка в окупаемость
+                // не входила вовсе, и переработчик не окупался для ИИ никогда.
+                + amount(building, BuildingEffectType.PRODUCTION_PER_COLONIST)
+                        * (at.farmers() + at.workers() + at.scientists())
                 + amount(building, BuildingEffectType.RESEARCH_PER_SCIENTIST) * at.scientists()
                 // Мораль — процент к выработке рабочих и учёных (п. 10.1); их выработка здесь
                 // берётся базовой, по три единицы: правило статическое и колонии не знает.
@@ -3238,11 +3721,23 @@ public class AiEmpireService {
      * {@link #WARSHIPS_PER_COLONY_IN_PEACE} кораблю на колонию, и в поход уходит только
      * излишек. Пустой дом — это приглашение соседу, и менять одну беду на другую незачем.
      */
-    private void orders(TurnContext context, Galaxy galaxy, PlayerEntity empire) {
+    private void orders(TurnContext context, Galaxy galaxy, PlayerEntity empire, Set<UUID> outmatched) {
         Set<UUID> reachable = reachable(context, empire);
         if (reachable.isEmpty()) {
             return;
         }
+        // ШТОРМ (23.10.2026, журнал, пункт 45): пока гиперпространство бурлит, прыжок ждёт его конца, и приказ, отданный
+        // сейчас, держал бы флот в пути лишние ходы. Новых вылетов ИИ не отдаёт — решает заново, когда шторм стихнет.
+        if (galacticEffects.fluxDelay(context.game().getId(), context.turn()) > 0) {
+            return;
+        }
+        // БЕДЫ НА ПОДЛЁТЕ (23.10.2026, журнал, пункт 45): комета и чудище налёта объявляются за несколько ходов, и
+        // ответ на них — флот в системе колонии. Прежде ИИ событий не видел вовсе, и угроза, у которой у человека было
+        // время на ответ, била ИИ всегда.
+        Map<UUID, Integer> perils = perils(context, galaxy, empire);
+        Map<UUID, Integer> perilPowers = perils.isEmpty()
+                ? Map.of()
+                : fleetService.powers(empire, galaxy.standing(empire.getId()), galaxy.composition());
 
         // Куда идёт война этой империи: та же цель, что выбрана под десант, — прикрытие и
         // транспорты обязаны сходиться в одной системе, иначе прикрытие бесполезно.
@@ -3267,11 +3762,25 @@ public class AiEmpireService {
             prize = invasionChance(context, galaxy, empire, Integer.MAX_VALUE);
         }
         UUID front = prize == null ? null : context.systemOf(prize);
+        // ПОХОД НА КРЕПОСТЬ (15.10.2026, журнал, пункт 32): защищённая цель берётся не по частям, а
+        // собранным флотом с перевесом. След партии покорения показал, почему: излишек уходил к цели
+        // по кораблю, гиб на платформах, и к 300-му ходу у империи в 31 колонию было 9 кораблей.
+        // Крепость слабейшего врага (16.10.2026): не по силам десанту — поход идёт на неё, чтобы снять оборону для
+        // бомбардировщиков; взять её можно будет, когда бомбы убавят жителей.
+        PlanetEntity fortress = Boolean.TRUE.equals(atWar(galaxy, empire)) ? fortress(context, galaxy, empire) : null;
+        UUID fortressSystem = fortress == null ? null : context.systemOf(fortress);
+        Siege siege = siege(context, galaxy, empire, fortressSystem != null ? fortressSystem : front);
+        Map<UUID, Integer> ownPowers = siege == null
+                ? Map.of()
+                : fleetService.powers(empire, galaxy.standing(empire.getId()), galaxy.composition());
         // Бомбардировщики при живой цели десанта идут СВОИМ фронтом (04.10.2026): флоты в
         // системе сливаются, и прежде бомбардировщики летели с прикрытием к цели десанта, где
         // жечь незачем. Уходят они отдельной частью флота, как транспорты, — по флоту за ход.
         Map<UUID, ShipMission> missions = missionsOf(context, empire.getId());
-        PlanetEntity bombPrize = front != null && ownedOf(galaxy, empire, missions, ShipMission.BOMBER) > 0
+        PlanetEntity bombPrize = fortress != null && ownedOf(galaxy, empire, missions, ShipMission.BOMBER) > 0
+                && Boolean.TRUE.equals(galaxy.landable(empire.getId(), fortress))
+                ? fortress
+                : front != null && ownedOf(galaxy, empire, missions, ShipMission.BOMBER) > 0
                 ? bombTarget(context, galaxy, empire, front)
                 : null;
         StarSystemEntity bombFront = bombPrize == null ? null : galaxy.systemById().get(context.systemOf(bombPrize));
@@ -3325,6 +3834,7 @@ public class AiEmpireService {
                         && wanted.contains(fleet.getTargetSystemId()))
                 .count();
         boolean scouted = scouts >= SCOUTS_AT_ONCE;
+        Set<UUID> heldConquests = heldConquests(context, galaxy, empire);
 
         for (FleetEntity fleet : galaxy.standing(empire.getId())) {
             StarSystemEntity origin = galaxy.systemById().get(fleet.getStarSystemId());
@@ -3333,6 +3843,46 @@ public class AiEmpireService {
             }
             if (origin == null) {
                 continue;
+            }
+            // ОТВЕТ НА БЕДУ (журнал, пункт 45): флот, которому угроза по силам, идёт к колонии под ударом — ближайший
+            // первым, одна угроза — один флот. Стоящий там уже флот угрозу и закрыл (perils её не числит).
+            if (!perils.isEmpty() && galaxy.count(fleet, ShipRole.WARSHIP) > 0 && !perils.containsKey(origin.getId())) {
+                int power = perilPowers.getOrDefault(fleet.getId(), 0);
+                StarSystemEntity peril = perils.entrySet().stream()
+                        .filter(entry -> power > entry.getValue())
+                        .map(entry -> galaxy.systemById().get(entry.getKey()))
+                        .filter(java.util.Objects::nonNull)
+                        .min(Comparator.comparing(system -> distanceSquared(origin, system)))
+                        .orElse(null);
+                if (peril != null) {
+                    perils.remove(peril.getId());
+                    fleetService.dispatch(context.game(), fleet, origin, peril, galaxy.speed(fleet),
+                            context.colonyContext().technologiesByOwner().getOrDefault(empire.getId(), Set.of()),
+                            interdictorRadius(context, peril, empire.getId()));
+                    log.info("ИИ {} шлёт флот {} → {} навстречу беде", empire.getName(), origin.getName(), peril.getName());
+                    continue;
+                }
+            }
+            // ОТСТУПЛЕНИЕ (22.10.2026, журнал, пункт 46): флот, которому на встрече не хватило сил напасть, уходит к
+            // ближайшей своей колонии — под её оборону. У своей колонии он остаётся: там его прикрывают платформы.
+            if (outmatched.contains(fleet.getId())) {
+                Set<UUID> own = context.coloniesOf(empire.getId()).stream()
+                        .map(context::systemOf)
+                        .collect(Collectors.toSet());
+                if (!own.contains(origin.getId())) {
+                    StarSystemEntity refuge = nearest(origin, own.stream()
+                            .map(id -> galaxy.systemById().get(id))
+                            .filter(java.util.Objects::nonNull)
+                            .toList());
+                    if (refuge != null) {
+                        fleetService.dispatch(context.game(), fleet, origin, refuge, galaxy.speed(fleet),
+                                context.colonyContext().technologiesByOwner().getOrDefault(empire.getId(), Set.of()),
+                                interdictorRadius(context, refuge, empire.getId()));
+                        log.info("ИИ {} отступил {} → {}: сил на встрече не хватило", empire.getName(),
+                                origin.getName(), refuge.getName());
+                        continue;
+                    }
+                }
             }
             StarSystemEntity target = null;
             // Флот кузницы копится у своей звезды и никуда не уходит, пока не станет
@@ -3361,17 +3911,59 @@ public class AiEmpireService {
                     continue;
                 }
             }
-            if (galaxy.count(fleet, ShipRole.COLONY) > 0) {
-                // Свободная планета у Wardenhold — первая цель колониального корабля: это
-                // путь к победе, а прочие планеты подождут.
-                target = wardenSettle != null
-                        ? wardenSettle
-                        : nearest(origin, settleTargets(context, galaxy, empire, reachable));
-            } else if (galaxy.count(fleet, ShipRole.OUTPOST) > 0) {
-                // Чужое удержание Wardenhold сбивается заставой: любая чужая планета у
-                // звезды обрывает счёт (WardenholdRules). Иначе застава ставится на дальней
-                // окраине: тем и раздвигает пузырь дальности.
-                target = wardenBreak != null
+            // ВЗЯТОЕ ДЕРЖАТ (18.10.2026, журнал, пункт 40): боевой флот в системе свежевзятой колонии остаётся на её
+            // орбите, пока у прежнего хозяина рядом флот или транспорты. След партии: половину захватов прежний хозяин
+            // отбивал за 2–15 ходов — оборону снимают за ход, жителей мало, а флот захватчика уже ушёл к следующей цели.
+            // Оборона дома в другой системе важнее: под тревогой флот уходит туда.
+            if (heldConquests.contains(origin.getId()) && galaxy.count(fleet, ShipRole.WARSHIP) > 0
+                    && (defend == null || defenceSent || defend.getId().equals(origin.getId()))) {
+                continue;
+            }
+            // ПОХОД ИЗ СМЕШАННОГО ФЛОТА (16.10.2026, журнал, пункт 32): в системе сбора флоты сливаются, и к
+            // боевым кораблям прибиваются колонист, застава и транспорты. Ветки гражданских стоят выше похода,
+            // и флот считался колониальным: поселенцу лететь было некуда, и весь флот стоял. След партии: сбор
+            // силой 516 тысяч при нужных 43 тысячах не выходил двадцать ходов подряд. Боевые уходят своей частью.
+            if (siege != null && siege.rally().getId().equals(origin.getId())
+                    && galaxy.count(fleet, ShipRole.WARSHIP) > 0
+                    && (defend == null || defenceSent)
+                    && ownPowers.getOrDefault(fleet.getId(), 0) > siege.needed()) {
+                Map<UUID, Integer> warships = new LinkedHashMap<>();
+                boolean civilians = false;
+                for (FleetShipEntity row : galaxy.composition().getOrDefault(fleet.getId(), List.of())) {
+                    if (row.getShips() <= 0) {
+                        continue;
+                    }
+                    if (galaxy.role(row) == ShipRole.WARSHIP) {
+                        warships.merge(row.getDesignId(), row.getShips(), Integer::sum);
+                    } else {
+                        civilians = true;
+                    }
+                }
+                if (civilians && !warships.isEmpty()) {
+                    if (fleetService.dispatchPart(context.game(), empire, fleet, siege.front(), warships) != null) {
+                        log.info("ИИ {}: поход на крепость {} — сила {} при нужных {}, гражданские остались",
+                                empire.getName(), siege.front().getName(), ownPowers.get(fleet.getId()), siege.needed());
+                    }
+                    continue;
+                }
+            }
+            // ГРАЖДАНСКИЙ БЕЗ ЦЕЛИ НЕ ДЕРЖИТ ФЛОТ (16.10.2026, журнал, пункт 32): флоты в системе сливаются, и
+            // колонист, которому селиться некуда, стоял в одном флоте с транспортами и боевыми кораблями. Его ветка
+            // шла первой и при пустой цели кончала разговор — весь флот стоял. След партии: четыре транспорта при
+            // нужных двух бойцах и снятой обороне не взлетели за пятьдесят ходов. Теперь ветка берёт флот, только
+            // когда цель у гражданского есть; нет — флот решают ветки ниже.
+            StarSystemEntity settle = galaxy.count(fleet, ShipRole.COLONY) > 0
+                    // Свободная планета у Wardenhold — первая цель колониального корабля: это
+                    // путь к победе, а прочие планеты подождут.
+                    ? (wardenSettle != null
+                            ? wardenSettle
+                            : nearest(origin, settleTargets(context, galaxy, empire, reachable)))
+                    : null;
+            StarSystemEntity outpostAt = galaxy.count(fleet, ShipRole.OUTPOST) > 0 && settle == null
+                    // Чужое удержание Wardenhold сбивается заставой: любая чужая планета у
+                    // звезды обрывает счёт (WardenholdRules). Иначе застава ставится на дальней
+                    // окраине: тем и раздвигает пузырь дальности.
+                    ? (wardenBreak != null
                         ? wardenBreak
                         : warden != null && Boolean.TRUE.equals(wardenCampaign(context, galaxy, empire))
                                 && !reachable.contains(warden.getId())
@@ -3380,8 +3972,15 @@ public class AiEmpireService {
                         // растягивала досягаемость куда угодно, только не к центру, — замер
                         // показал её недосягаемой у всех империй сто пятьдесят ходов.
                         ? nearest(warden, outpostTargets(context, galaxy, empire, reachable))
-                        : farthest(origin, outpostTargets(context, galaxy, empire, reachable));
+                        : farthest(origin, outpostTargets(context, galaxy, empire, reachable)))
+                    : null;
+            boolean byTroops = false;
+            if (settle != null) {
+                target = settle;
+            } else if (outpostAt != null) {
+                target = outpostAt;
             } else if (galaxy.troops(fleet) > 0) {
+                byTroops = true;
                 List<StarSystemEntity> landable = warTargets(context, galaxy, empire, reachable, galaxy.troops(fleet));
                 // Транспорты идут туда же, куда прикрытие (front), если на ту цель можно сесть:
                 // прежде они шли к ближайшей, а флот — к слабейшей, и это бывали разные системы.
@@ -3410,6 +4009,16 @@ public class AiEmpireService {
                 // идёт к Wardenhold сам. Гарнизонная норма его не держит: ради этого похода
                 // норма и поднята до военной.
                 target = warden;
+            } else if (siege != null && galaxy.count(fleet, ShipRole.WARSHIP) > 0
+                    && siege.rally().getId().equals(origin.getId())) {
+                // Флот сбора стоит, пока не станет сильнее защитников с перевесом, и идёт ЦЕЛИКОМ —
+                // вместе с гарнизоном своей колонии: ради похода он и собирался. Разведка и прочие
+                // походы его не трогают — иначе он не собрался бы никогда (та же грабля, что у кузницы).
+                if (ownPowers.getOrDefault(fleet.getId(), 0) > siege.needed()) {
+                    target = siege.front();
+                    log.info("ИИ {}: поход на крепость {} — сила {} при нужных {}", empire.getName(),
+                            siege.front().getName(), ownPowers.get(fleet.getId()), siege.needed());
+                }
             } else if (scoutTarget != null && galaxy.count(fleet, ShipRole.WARSHIP) > 0
                     && !scouted) {
                 // РАЗВЕДКА — п. 15. Первый же боевой корабль уходит смотреть галактику, и
@@ -3438,13 +4047,33 @@ public class AiEmpireService {
                     mindControlSent = true;
                     target = seat;
                 }
-            } else if (front != null && galaxy.count(fleet, ShipRole.WARSHIP) > 0
-                    && spare >= galaxy.count(fleet, ShipRole.WARSHIP)) {
+            } else if ((front != null || siege != null) && galaxy.count(fleet, ShipRole.WARSHIP) > 0
+                    && spare > 0) {
                 // Боевой флот идёт к цели десанта — прикрывать высадку и драться с тем, кто
-                // её стережёт. Уходит только излишек сверх гарнизона.
-                StarSystemEntity war = galaxy.systemById().get(front);
-                if (war != null && !war.getId().equals(origin.getId())) {
-                    spare -= galaxy.count(fleet, ShipRole.WARSHIP);
+                // её стережёт. Уходит только излишек сверх гарнизона. К защищённой цели — не
+                // прямо, а в систему сбора похода: там он сольётся с остальными.
+                StarSystemEntity war = siege != null ? siege.rally() : galaxy.systemById().get(front);
+                // Дошедший до цели флот ДЕРЖИТ ОРБИТУ (16.10.2026, журнал, пункт 32): прежде он, сняв оборону, на
+                // следующем ходу уходил обратно к сбору — поход пересчитывался, и флот у цели ничем не отличался от
+                // флота дома. Колония тут же выкупала оборону заново, и десанту сесть было некуда.
+                boolean atFront = origin.getId().equals(front)
+                        || (siege != null && origin.getId().equals(siege.front().getId()));
+                if (war != null && !war.getId().equals(origin.getId()) && !atFront) {
+                    int warships = galaxy.count(fleet, ShipRole.WARSHIP);
+                    if (spare < warships) {
+                        // ИЗЛИШЕК — ЧАСТЬЮ ФЛОТА (22.10.2026, решение хозяина проекта: «объявление войны без нападения
+                        // лишено смысла»). Флоты в системе сливаются, и весь гарнизон с излишком стоит одним флотом:
+                        // прежнее «уходит, только если весь флот — излишек» не пропускало его никогда, и ИИ, объявив
+                        // войну, не слал к врагу ни корабля. Теперь уходит ровно излишек, гарнизон остаётся.
+                        Map<UUID, Integer> part = warshipsUpTo(galaxy, fleet, spare);
+                        if (fleetService.dispatchPart(context.game(), empire, fleet, war, part) != null) {
+                            spare -= part.values().stream().mapToInt(Integer::intValue).sum();
+                            log.info("ИИ {} отправил излишек флота {} → {}, гарнизон остался",
+                                    empire.getName(), origin.getName(), war.getName());
+                        }
+                        continue;
+                    }
+                    spare -= warships;
                     target = war;
                 }
             }
@@ -3453,7 +4082,9 @@ public class AiEmpireService {
             }
             // Транспорты, стоящие в одном флоте с гарнизоном, уходят ОТДЕЛЬНО: новый транспорт
             // встаёт в стоящий флот системы, и прежде с ним улетал весь гарнизон.
-            if (galaxy.troops(fleet) > 0 && galaxy.count(fleet, ShipRole.WARSHIP) > 0) {
+            // Транспорты уходят отдельно и от гражданских: колонисту, оставшемуся без цели, на войне делать нечего.
+            if (galaxy.troops(fleet) > 0 && (galaxy.count(fleet, ShipRole.WARSHIP) > 0
+                    || (byTroops && (galaxy.count(fleet, ShipRole.COLONY) > 0 || galaxy.count(fleet, ShipRole.OUTPOST) > 0)))) {
                 Map<UUID, Integer> transports = new LinkedHashMap<>();
                 for (FleetShipEntity row : galaxy.composition().getOrDefault(fleet.getId(), List.of())) {
                     if (galaxy.role(row) == ShipRole.TRANSPORT && row.getShips() > 0) {
@@ -3625,6 +4256,106 @@ public class AiEmpireService {
         // Жив ли Страж — по тому, что империя знает (п. 15), а не по правде карты.
         return galaxy.wardenGuard(empire.getId(), warden) != null
                 || (holder != null && !holder.equals(empire.getId()));
+    }
+
+    /**
+     * Крепость слабейшего врага — 16.10.2026, решение хозяина проекта (журнал, пункт 32): самая населённая видимая
+     * колония врага с наименьшей мощью, если ни одна его колония не по силам десанту ({@link #TRANSPORTS_AT_ONCE}
+     * транспортов). След партии покорения показал, что именно так живёт умирающая империя: столица с казармами и
+     * бронеказармами требует бойцов больше, чем влезает в предел транспортов, и целью десанта не становится никогда.
+     * Её жгут бомбами, пока жителей не станет по силам. {@code null} — у слабейшего есть что брать десантом, или
+     * воевать не с кем.
+     */
+    private PlanetEntity fortress(TurnContext context, Galaxy galaxy, PlayerEntity empire) {
+        Set<UUID> reachable = reachable(context, empire);
+        int mostTroops = TRANSPORTS_AT_ONCE * ColonyProject.TRANSPORT_TROOPS;
+        List<Sighting> enemies = galaxy.sightings(empire.getId()).stream()
+                .filter(seen -> seen.known().population() > 0)
+                .filter(seen -> reachable.contains(seen.system().getId()))
+                .filter(seen -> galaxy.stanceOf(empire.getId(), seen.known().ownerId()) == DiplomacyStance.WAR)
+                .filter(seen -> !Boolean.TRUE.equals(galaxy.attackForbidden(empire.getId(), seen.known().ownerId())))
+                .toList();
+        // Враг, у чьей колонии свой флот уже стоит или куда летит, — первый (пункт 38): крепость не скачет между врагами.
+        Set<UUID> committed = committedSystems(galaxy, empire);
+        Set<UUID> engaged = enemies.stream()
+                .filter(seen -> committed.contains(seen.system().getId()))
+                .map(seen -> seen.known().ownerId())
+                .collect(Collectors.toSet());
+        UUID weakest = enemies.stream()
+                .map(seen -> seen.known().ownerId())
+                .distinct()
+                .min(Comparator.comparing((UUID owner) -> engaged.contains(owner) ? 0 : 1)
+                        .thenComparing(owner -> galaxy.might().getOrDefault(owner, 0))
+                        .thenComparing(owner -> galaxy.slots().getOrDefault(owner, 0)))
+                .orElse(null);
+        if (weakest == null) {
+            return null;
+        }
+        List<Sighting> theirs = enemies.stream().filter(seen -> seen.known().ownerId().equals(weakest)).toList();
+        if (theirs.stream().anyMatch(seen -> troopsFor(context, galaxy, empire, seen.planet()) <= mostTroops)) {
+            return null;
+        }
+        return theirs.stream()
+                .max(Comparator.comparing((Sighting seen) -> seen.known().population())
+                        .thenComparing(seen -> seen.planet().getName()))
+                .map(Sighting::planet)
+                .orElse(null);
+    }
+
+    /**
+     * Поход на крепость — 15.10.2026, журнал, пункт 32: {@code null}, если цель войны не прикрыта
+     * ничем видимым (тогда флот идёт к ней, как прежде) или собираться негде.
+     * <p>
+     * Сила защитников — то, что империя ВИДИТ (п. 15): платформы видимых построек обороны, посчитанные
+     * своими проектами ({@link EncounterService#estimatedDefencePower}), и чужие боевые флоты, стоящие в
+     * системе под её глазами. Флот без глаз не виден — и не считается: так же ошибся бы и человек.
+     * Сбор — своя колония, ближайшая к цели (равные — по имени системы: партия обязана повторяться).
+     */
+    private Siege siege(TurnContext context, Galaxy galaxy, PlayerEntity empire, UUID front) {
+        StarSystemEntity target = front == null ? null : galaxy.systemById().get(front);
+        if (target == null) {
+            return null;
+        }
+        long defence = 0;
+        for (PlanetEntity planet : target.getPlanets().stream()
+                .sorted(Comparator.comparing(PlanetEntity::getName))
+                .toList()) {
+            IntelService.Known known = galaxy.seen(empire.getId(), planet);
+            if (known != null && !known.ownerId().equals(empire.getId()) && known.population() > 0
+                    && galaxy.stanceOf(empire.getId(), known.ownerId()) == DiplomacyStance.WAR) {
+                defence += encounterService.estimatedDefencePower(empire, known.defences());
+            }
+        }
+        Map<UUID, List<FleetEntity>> enemyFleets = new HashMap<>();
+        for (FleetEntity fleet : galaxy.fleets()) {
+            if (!fleet.getOwnerPlayerId().equals(empire.getId())
+                    && !Boolean.TRUE.equals(fleet.isInFlight())
+                    && front.equals(fleet.getStarSystemId())
+                    && galaxy.count(fleet, ShipRole.WARSHIP) > 0
+                    && galaxy.stanceOf(empire.getId(), fleet.getOwnerPlayerId()) == DiplomacyStance.WAR
+                    && Boolean.TRUE.equals(galaxy.sees(empire.getId(), fleet))) {
+                enemyFleets.computeIfAbsent(fleet.getOwnerPlayerId(), key -> new ArrayList<>()).add(fleet);
+            }
+        }
+        for (PlayerEntity owner : context.players()) {
+            List<FleetEntity> theirs = enemyFleets.get(owner.getId());
+            if (theirs != null) {
+                defence += fleetService.powers(owner, theirs, galaxy.composition()).values().stream()
+                        .mapToLong(Integer::longValue).sum();
+            }
+        }
+        if (defence <= 0) {
+            return null;
+        }
+        StarSystemEntity rally = context.coloniesOf(empire.getId()).stream()
+                .map(colony -> galaxy.systemById().get(context.systemOf(colony)))
+                .filter(java.util.Objects::nonNull)
+                .filter(system -> !system.getId().equals(front))
+                .distinct()
+                .min(Comparator.comparing((StarSystemEntity system) -> distanceSquared(system, target))
+                        .thenComparing(StarSystemEntity::getName))
+                .orElse(null);
+        return rally == null ? null : new Siege(rally, target, defence * SIEGE_STRIKE_PERCENT / 100);
     }
 
     /**

@@ -9,6 +9,7 @@ import { figureLabelClass } from '../accent';
 import { TurnAhead } from '../TurnResults';
 import { useGameNote } from '../GameNote';
 import { hotkeyLabel, useHotkeys } from '../hotkeys';
+import { idleColony, STORAGE } from '../system/colonyRules';
 
 /** Через сколько часов без действия вернувшемуся показывают сводку. */
 export const AWAY_HOURS = 24;
@@ -119,9 +120,9 @@ export function AwaySummary({ lastActionAt, onClose }: { lastActionAt: string; o
   const colonies = (map?.systems ?? []).flatMap((system) => system.planets)
     .filter((planet) => planet.ownerPlayerId === credentials?.playerId && planet.colony);
   const building = colonies.filter((planet) => planet.colony?.projectCode
-    && planet.colony.projectCode !== 'TRADE_GOODS' && planet.colony.projectCode !== 'HOUSING');
-  const idle = colonies.filter((planet) => planet.colony?.projectCode === 'TRADE_GOODS'
-    && planet.colony.queue.length === 0).length;
+    && planet.colony.projectCode !== 'TRADE_GOODS' && planet.colony.projectCode !== 'HOUSING'
+    && planet.colony.projectCode !== STORAGE);
+  const idle = colonies.filter((planet) => planet.colony && idleColony(planet.colony)).length;
   const SHOWN = 4;
   // Записка к партии (пункт 110): возвращаются к намерению, а не к состоянию.
   const note = useGameNote();

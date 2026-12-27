@@ -14,6 +14,8 @@ export interface GalaxySizeOption {
   starCount: number;
   /** Обычные звёзды плюс особая. */
   totalStarCount: number;
+  /** Сколько империй помещается в галактику: у каждой свой узор соседних звёзд. */
+  maxEmpires: number;
   /** Значение, выбранное по умолчанию (Huge). */
   defaultChoice: boolean;
 }
@@ -135,10 +137,26 @@ export interface Player {
   leadersSeen?: boolean;
   /** Знак «с нами с раннего доступа» — пункт 147. */
   earlyBird?: boolean;
+  /** Ступень доступа записи за империей (ролевая модель, 25.10.2026) — знак рядом с именем; у ИИ пусто. */
+  tier?: string;
   /** Знак спутника — подарок за доигранную по приглашению партию (пункты 50, 174), 0…3. */
   companions?: number;
   /** Неистраченные очки эволюционной мутации: пока они есть, своему игроку открывается окно выбора. */
   mutationPicks?: number;
+  /** Лобби: игрок закончил выбор империи и готов к старту (20.12.2026). */
+  lobbyReady?: boolean;
+  /** Лобби: игрок не ответил, нужно ли ему ещё время (20.12.2026). */
+  lobbyAfk?: boolean;
+  /** Лобби: в этот миг сервер спросил, нужно ли ещё время; пусто — не спрашивал (20.12.2026). */
+  lobbyConfirmAt?: string;
+  /** Лобби: до этого мига игроку продлено время на выбор; пусто — базовый срок (20.12.2026). */
+  lobbyGraceUntil?: string;
+  /** Ставка налогов империи, процентов (20.12.2026): доля производства колоний в казну; пусто — нет. */
+  taxRate?: number;
+  /** Жалованье лидеров за ход, gc (21.12.2026): казна на карте и бюджет уже за его вычетом. */
+  leadersSalary?: number;
+  /** Содержание флота за прошлый ход, gc (п. 14): перебор командных очков и занятые грузовики. */
+  fleetUpkeep?: number;
 }
 
 /** Сторона расы, которую может прибавить эволюционная мутация. */
@@ -179,6 +197,32 @@ export interface TurnReport {
   events: TurnEvent[];
   changedSystemIds: string[];
   changedPlanetIds: string[];
+}
+
+/**
+ * Страница журнала игрока — сцена «Журнал» (п. 10, 21.12.2026): 10 ходов от свежих к
+ * старым, события внутри хода в хронологическом порядке записи. `codes` — типы, которые в
+ * журнале есть, — фильтры без пустых результатов.
+ */
+export interface LogPage {
+  page: number;
+  totalPages: number;
+  turns: { turn: number; events: TurnEvent[] }[];
+  codes: string[];
+}
+
+/** Реплей партии — снапшоки ходов и журнал, файлом на локальную машину (п. 10). */
+export interface ReplayInfo {
+  available: boolean;
+  /** Ходы, чьи снапшоки собраны в файл: с любого партия поднимается. */
+  turns: number[];
+}
+
+/** Импортированный файл реплея — ждёт выбора хода подъёма (п. 10). */
+export interface ReplayImport {
+  id: string;
+  name: string;
+  turns: number[];
 }
 
 /**
@@ -276,6 +320,11 @@ export interface FleetGroup {
    * или своя звёздная база рядом — ближе парсека, 3 пк с тахионной связью, 6 с подпространственной.
    */
   orderable?: boolean;
+  /**
+   * Полёт отдан на этом ходу и ещё не начался (22.10.2026): его можно отменить, указав звезду
+   * вылета, даже когда сменить цель нельзя — нет своей звёздной базы у звезды вылета.
+   */
+  cancelable?: boolean;
 }
 
 /** Состояние встречи флотов — п. 8. */
@@ -316,6 +365,8 @@ export interface Encounter {
   forecast?: 'LIKELY_WIN' | 'UNCLEAR' | 'LIKELY_LOSS' | 'UNKNOWN';
   /** Сколько технологий на кораблях соперника ещё не увидено. */
   unseenTechnologies?: number;
+  /** Оборона соперника в системе — названия платформ (звёздная база, батареи, щиты); пусто — нет. */
+  opponentDefences?: string[];
 }
 
 /** Прогресс к путям к победе — field-backlog, пункты 51 и 11; выключенный путь пуст. */
@@ -455,6 +506,11 @@ export interface GameSummary {
     lastEventTurn?: number;
     lastActionAt?: string;
   };
+  /**
+   * Партия ПОДНЯТА из сохранения (п. 20): такой стол собирает в лобби прежних игроков — их
+   * империи уже сыграны, и вместо выбора расы лобби показывает им кнопку «Готов».
+   */
+  restored?: boolean;
 }
 
 /** Чем кончилась партия — п. 3. */
@@ -629,6 +685,12 @@ export interface ColonyProject {
   paybackTurns?: number;
   /** Ради чего строят здание без окупаемости: DEFENCE, FOOD, INCOME, GROWTH, POLLUTION, MORALE… */
   purpose?: string;
+  /**
+   * Здание БЕЗ ЭФФЕКТА на этой колонии (п. 19): в списке доступного такое не предлагают
+   * вовсе, но в очереди оно может стоять из прежних времён — очередь подсвечивает строку
+   * фиолетовым. В списке доступного поле всегда пусто.
+   */
+  useless?: boolean;
 }
 
 /** Слагаемое выработки колонии — field-backlog, пункт 40 (`ColonyDto.OutputPartDto`). */
@@ -646,6 +708,60 @@ export interface OutputPart {
 
 /** Занятие жителя — так его называет сервер (`ColonistJob`), п. 4.1. */
 export type ColonistJob = 'FARMERS' | 'WORKERS' | 'SCIENTISTS';
+
+/**
+ * Строка списка игроков соцблока входной сцены (22.12.2026): псевдоним (имя при
+ * регистрации, не почта), онлайн ли, когда был, друг ли, замьючен ли. Себя в списке нет.
+ */
+export interface SocialPlayer {
+  id: string;
+  name: string;
+  /** Код роли записи: PLAYER, ADMIN или GUEST — «Гость {name}» собирает экран. */
+  role: string;
+  online: boolean;
+  /** Когда последний раз был онлайн (ISO); пусто — в меню не случалось. */
+  lastSeen?: string;
+  /** В моём списке друзей. */
+  friend: boolean;
+  /** Замьючен мной: его сообщений чат мне не приносит. */
+  muted: boolean;
+}
+
+/** Реплика чата входной сцены: имя автора — снапшотом, запись могла быть удалена. */
+export interface SocialMessage {
+  id: number;
+  authorId: string;
+  authorName: string;
+  authorRole: string;
+  text: string;
+  createdAt: string;
+  /** От друга — реплике стоит подсветка, друга слышно среди всех. */
+  fromFriend: boolean;
+}
+
+/** Состояние соцблока одним ответом на один пульс (22.12.2026). */
+export interface SocialState {
+  players: SocialPlayer[];
+  messages: SocialMessage[];
+}
+
+/** Вкладки списка игроков: «Друзья» — по умолчанию (22.12.2026, требование хозяина). */
+export type SocialTab = 'FRIENDS' | 'ALL' | 'ONLINE';
+
+/**
+ * Реплика личной переписки (22.12.2026): правый щелчок по строке списка открывает
+ * переписку; история живёт год. Мьют действует и здесь — реплики замьюченного
+ * собеседника в переписку не приходят.
+ */
+export interface DirectMessage {
+  id: number;
+  /** Отправитель: свои реплики клиент узнаёт по этому полю. */
+  fromId: string;
+  authorName: string;
+  authorRole: string;
+  text: string;
+  createdAt: string;
+}
 
 export interface Colony {
   /** Население в тысячах жителей: работать умеют только целые. */
@@ -714,8 +830,29 @@ export interface Colony {
   /** Что колония строит; пусто — ничего, и производство пропадает. */
   projectCode?: string;
   projectName?: string;
-  /** Вложено в стройку единиц производства. */
+  /** Вложено в текущую стройку единиц производства; у шпиона — его свой счётчик (21.10.2026). */
   projectPoints: number;
+  /**
+   * Запас производства колонии (21.10.2026): копится на «Накоплении» и уходит в следующее здание
+   * или корабль. Дома, товары и шпион его не трогают — у них сколько запасено, видно только здесь.
+   */
+  storedPoints: number;
+  /**
+   * Сколько процентов запаса перейдёт в другую стройку, если сменить нынешнюю сейчас (22.10.2026,
+   * `ProductionSwitchRules`): 20, из «Накопления» — 30 (50 с Improved Storage). Смена, начатая в
+   * этот ход, считается от стройки начала хода — штраф конца хода берётся с неё (19.12.2026).
+   * С домов и товаров — 100: они в механике запаса не участвуют (20.12.2026).
+   */
+  switchKeepPercent: number;
+  /** То же для шпиона: из «Накопления» без казарм морской пехоты — 0. */
+  spyKeepPercent: number;
+  /**
+   * Стройка начала хода, если в этот ход стройку уже меняли (19.12.2026): штраф берётся в конце
+   * хода с неё, и на неё же можно вернуться без потерь. Пусто — в этот ход смены не было.
+   */
+  switchFromProject?: string;
+  /** Система в блокаде (п. 15, перенос MOO II): еда и производство вдвое меньше, грузовики не ходят. */
+  blockaded?: boolean;
   /** Во что обойдётся проект; у домов и товаров стоимости нет. */
   projectCost?: number;
   /** Построенные здания. */
@@ -823,6 +960,8 @@ export interface Planet {
   seenTurn?: number;
   /** Радиус варп-перехватчика ЧУЖОЙ колонии в парсеках (п. 8); пусто — его нет. */
   interdictorParsecs?: number;
+  /** Коды оборонных построек — своей колонии целиком, чужой — видимые; по ним схема рисует сооружения. */
+  defenceCodes?: string[];
 }
 
 /**
@@ -922,6 +1061,12 @@ export interface ResearchOption {
   section?: string;
   /** Тот же раздел по-русски — подпись кнопки. */
   sectionLabel?: string;
+  /**
+   * Строй, который технология заменяет, — у апгрейдов «Развитого правления»
+   * (27.12.2026, как в MOO II): уровень показывает империи только её собственный
+   * апгрейд, и чужие отсеиваются по этому коду. У прочих технологий пусто.
+   */
+  replaces?: string;
 }
 
 /** Уровень раздела: на нём выбирается одна технология из предложенных. */
@@ -1001,6 +1146,16 @@ export interface PlayerResearch {
    */
   creative?: boolean;
   acquired: AcquiredTechnology[];
+  /**
+   * Раздел последнего прорыва — п. 9: ход без цели продолжает его. Нет — прорыва ещё не было, и
+   * без выбранной цели ход не передаётся.
+   */
+  lastCategoryCode?: string;
+  /**
+   * Код строя империи (`gov-feudal` и прочие) — 27.12.2026: уровень «Развитое
+   * правление» показывает только свой апгрейд, и чужие отсеиваются по этому коду.
+   */
+  governmentCode?: string;
 }
 
 /**
@@ -1028,14 +1183,27 @@ export interface Spy {
   missionLabel: string;
   /** Во сколько очков обходится операция; у работы дома — ноль. */
   missionCost: number;
-  points: number;
+  /** Удача операции за ход в процентах (броски MOO II, 22.10.2026); у агента дома и на защите — нет. */
+  points?: number;
   targetPlayerId?: string;
   targetName?: string;
   createdTurn: number;
 }
 
 /** Что делает шпион — п. 13. */
-export type SpyMissionCode = 'HOME' | 'STEAL_TECH' | 'SABOTAGE' | 'COUNTER';
+/** Чудище налёта на подлёте к колонии игрока — п. 11.1 (журнал, пункт 45). */
+export interface MonsterThreat {
+  effectId: string;
+  planetId: string;
+  /** Код чудища: AMOEBA, CRYSTAL, EEL, HYDRA, DRAGON. */
+  monster: string;
+  monsterLabel: string;
+  turnsLeft: number;
+  /** Откуп в gc — только у дракона. */
+  bribe?: number;
+}
+
+export type SpyMissionCode = 'HOME' | 'STEAL_TECH' | 'SABOTAGE' | 'COUNTER' | 'STEAL_FRAME' | 'SABOTAGE_FRAME' | 'HIDE';
 
 /**
  * Способность лидера с силой при его нынешнем звании — п. 6.
@@ -1606,7 +1774,9 @@ export interface BattleEvent {
   type: 'MOVE' | 'FIRE' | 'DESTROYED' | 'PASS' | 'RETREAT' | 'WARP_OUT' | 'FINISHED'
     | 'LAUNCH' | 'MISSILE_MOVE' | 'MISSILE_LOST' | 'INTERCEPT'
     // Абордаж (п. 8): тяговый луч, захват, рейд и пехота, выжженная нейтронным огнём.
-    | 'TRACTOR' | 'BOARD' | 'RAID' | 'MARINES' | 'STASIS';
+    | 'TRACTOR' | 'BOARD' | 'RAID' | 'MARINES' | 'STASIS'
+    // Задет взрывом соседа (разбитый двигатель): `targetShipId` — задетый, `damage` — сколько прошло.
+    | 'BLAST_HIT';
   shipId?: string;
   targetShipId?: string;
   x?: number;
@@ -1925,8 +2095,14 @@ export interface Account {
   reduceMotion?: boolean;
   /** Знаки знамён у хозяев на карте — пункт 202: пусто — выключены. */
   bannerGlyphs?: boolean;
-  /** Действующие права записи (backlog-promo, пункт 41): FOUNDER, EARLY_ACCESS, SUPPORTER. */
+  /**
+   * Действующие права записи (backlog-promo, пункт 41): ступени FOUNDER, CO_FOUNDER, ALPHA_TESTER, PLAYER и
+   * SUPPORTER — поддержка игры.
+   */
   entitlements?: string[];
+  /** Ступень доступа (ролевая модель, 25.10.2026) — `state/access.ts`; название — на языке игрока. */
+  tier?: string;
+  tierLabel?: string;
   /** Открыты ли страницы прибора — баланс рас и «как сделано» (пункты 47, 70, 101). */
   insider?: boolean;
   /** Новая почта, ждущая подтверждения по ссылке (пункт 45). */
@@ -1959,6 +2135,63 @@ export interface AccountSummary {
   /** Почта подтверждена; неподтверждённая запись в игру не пускает. */
   confirmed: boolean;
   createdAt: string;
+  /** Ступень доступа (ролевая модель, 25.10.2026). */
+  tier?: string;
+  tierLabel?: string;
+}
+
+/** Право записи со всей историей (backlog-promo, пункт 41) — профиль игрока для администратора. */
+export interface EntitlementRecord {
+  id: string;
+  kind: string;
+  source: string;
+  startsAt: string;
+  endsAt?: string;
+  paymentId?: string;
+  revokedAt?: string;
+  note?: string;
+  active: boolean;
+}
+
+/** Файл задачи трекера — без байтов; сами байты отдаёт `gameApi.issueFile`. */
+export interface IssueFile {
+  id: string;
+  fileName: string;
+  contentType: string;
+  size: number;
+}
+
+/** Задача трекера `/issues` (25.10.2026): в списке — без описания и файлов, в карточке — целиком. */
+export interface Issue {
+  id: number;
+  kind: 'BUG' | 'TASK';
+  title: string;
+  description?: string;
+  expected?: string;
+  actual?: string;
+  priority?: string;
+  status: string;
+  authorId: string;
+  authorName?: string;
+  authorTier?: string;
+  gameId?: string;
+  turn?: number;
+  clientVersion?: string;
+  createdAt: string;
+  updatedAt: string;
+  fileCount: number;
+  files: IssueFile[];
+  /** Может ли смотрящий выставлять приоритет и статус. */
+  canTriage: boolean;
+  /** Может ли смотрящий прикладывать файлы. */
+  canAttach: boolean;
+}
+
+/** Места ступени: занято и всего (пусто — без счёта). */
+export interface TierSeats {
+  tier: string;
+  taken: number;
+  seats?: number;
 }
 
 /** Сеанс после входа — п. 3.1: пропуск, срок и кто вошёл. */
@@ -2288,7 +2521,15 @@ export interface BuildTemplate {
   tier: number;
   /** Коды проектов ПО ПОРЯДКУ: те же, что в списке стройки колонии. */
   projects: string[];
+  /**
+   * Для каких новых колоний шаблон — порядок по умолчанию (21.10.2026): основанных кораблём,
+   * базой, взятых в бою. У записи каждый случай — не больше чем у одного шаблона.
+   */
+  defaultFor?: ColonyAcquisition[];
 }
+
+/** Как колония досталась игроку — `ColonyAcquisition` сервера. */
+export type ColonyAcquisition = 'SHIP' | 'BASE' | 'CAPTURED';
 
 /** Здание справочника — п. 10: экрану шаблонов стройки нужен список того, что бывает. */
 export interface BuildingRef {
@@ -2307,6 +2548,84 @@ export interface RefusalCount {
   text: string;
   refusals: number;
   lastAt: string;
+}
+
+/** Доля посетителей блога с этим признаком — откуда пришли, метка, часовой пояс, устройство, язык. */
+export interface BlogShare {
+  key: string;
+  visitors: number;
+}
+
+/** Одна запись блога в сводке; `post` — имя в адресе, `index` — список записей. */
+export interface BlogPostStats {
+  post: string;
+  views: number;
+  visitors: number;
+  readers: number;
+  playClicks: number;
+  players: number;
+  medianSeconds?: number;
+}
+
+/**
+ * Посетители блога разработчика — раздел «Visitors» (backlog-promo, пункт 62). Браузеры администратора и
+ * модераторов не входят; «дошли до игры» — сделали ход в партии после блога.
+ */
+export interface BlogStats {
+  days: number;
+  views: number;
+  visitors: number;
+  readers: number;
+  playClicks: number;
+  players: number;
+  medianSeconds?: number;
+  staffExcluded: number;
+  daily: { day: string; views: number; visitors: number }[];
+  posts: BlogPostStats[];
+  referrers: BlogShare[];
+  sources: BlogShare[];
+  regions: BlogShare[];
+  devices: BlogShare[];
+  languages: BlogShare[];
+  /** Читателей блога по приговору — HUMAN, BOT, UNCLEAR, STAFF (backlog-promo, пункт 63), до фильтра. */
+  verdicts: BlogShare[];
+}
+
+/** Приговор посетителю: человек, бот, неясно или свой (администратор, модератор). */
+export type VisitorVerdict = 'HUMAN' | 'BOT' | 'UNCLEAR' | 'STAFF';
+
+/** Фильтр раздела «Visitors»: все, без ботов, только люди. */
+export type VisitorFilter = 'all' | 'nobots' | 'humans';
+
+/**
+ * Посетитель поимённо — backlog-promo, пункт 63: браузер, путь и приговор. Причины — коды (`turn`, `input`, `ua-bot`…),
+ * текст к ним — в словаре клиента.
+ */
+export interface Visitor {
+  visitor: string;
+  verdict: VisitorVerdict;
+  reasons: string[];
+  browser?: string;
+  userAgent?: string;
+  firstSeen: string;
+  lastSeen: string;
+  steps: number;
+  blogViews: number;
+  posts: string[];
+  read: boolean;
+  maxSeconds?: number;
+  played: boolean;
+  maxTurn?: number;
+  entered: boolean;
+  input: boolean;
+  webdriver: boolean;
+  role?: string;
+  referrer?: string;
+  source?: string;
+  device?: string;
+  language?: string;
+  timeZone?: string;
+  lastStep?: string;
 }
 
 /**
@@ -2394,6 +2713,20 @@ export type NoticeKind = 'loss' | 'changed' | 'prices' | 'new' | 'fixed';
 export const NOTICE_KINDS: NoticeKind[] = ['loss', 'changed', 'prices', 'new', 'fixed'];
 
 /** Запись «что нового» — field-backlog, пункты 159 и 161. */
+/**
+ * Работает ли регистрация — MailHealth на сервере, 27.10.2026: уходят ли письма с подтверждением. Время проверок и
+ * причина — только администратору.
+ */
+export interface RegistrationHealth {
+  status: 'UP' | 'DOWN';
+  mode: 'SMTP' | 'OUTBOX';
+  since: string;
+  checkedAt?: string;
+  lastSentAt?: string;
+  lastFailureAt?: string;
+  reason?: string;
+}
+
 export interface Notice {
   id: string;
   date: string;
@@ -2510,7 +2843,7 @@ export interface Rating {
   /** Сдвиг от этой партии (сцена конца). */
   delta?: number;
   /** Все с рейтингом, сильнейшие первыми (экран истории). */
-  board?: { name: string; value: number; games: number; you: boolean; earlyBird?: boolean }[];
+  board?: { name: string; value: number; games: number; you: boolean; earlyBird?: boolean; tier?: string }[];
 }
 
 /** Звание за трудное — пункт 41: код, заработано ли и сколько пройдено из скольких. */
@@ -2560,18 +2893,43 @@ export interface SpectatorFrame {
   gameTurn: number;
   widthParsecs: number;
   heightParsecs: number;
-  empires: {
-    slot: number; name: string; raceName?: string; color?: string; ai: boolean;
-    colonies: number; populationK: number; might?: number; alive: boolean;
-  }[];
-  stars: {
-    id: string; name: string; x: number; y: number; starColor?: string; special?: boolean;
-    owners: number[]; monster?: string;
-  }[];
-  fleets: {
-    slot: number; systemId?: string; originId?: string; targetId?: string;
-    departureTurn?: number; arrivalTurn?: number; ships: number; armed: boolean;
-  }[];
+  empires: SpectatorEmpire[];
+  stars: SpectatorStar[];
+  fleets: SpectatorFleet[];
+}
+
+/** Империя со стороны; числа — последнего замера летописи, у кадра до 21.10.2026 их нет. */
+export interface SpectatorEmpire {
+  slot: number; name: string; raceName?: string; color?: string; ai: boolean;
+  colonies: number; populationK: number; might?: number; alive: boolean;
+  production?: number; research?: number; technologies?: number; fleetPower?: number; credits?: number;
+}
+
+/**
+ * Звезда со стороны: `monster` — код чудища, `monsterLabel` — его имя на языке зрителя.
+ * `planets` пусто у кадра, записанного до 21.10.2026.
+ */
+export interface SpectatorStar {
+  id: string; name: string; x: number; y: number; starColor?: string; special?: boolean;
+  owners: number[]; monster?: string; monsterStrength?: number; monsterHull?: string; monsterLabel?: string;
+  planets?: SpectatorPlanet[];
+}
+
+/** Планета без тумана войны: у колонии — занятия жителей, постройки и стройка. */
+export interface SpectatorPlanet {
+  id: string; orbit: number; name: string; size: string; climate: string; minerals: string;
+  gravity: 'LOW' | 'NORMAL' | 'HIGH'; find?: string; findLabel?: string; ownerSlot?: number;
+  population: number; maxPopulation: number; homeworld: boolean;
+  farmers?: number; workers?: number; scientists?: number;
+  buildings?: string[]; buildingNames?: string[]; defenceCodes?: string[];
+  project?: string; projectDesign?: string; projectLabel?: string;
+}
+
+export interface SpectatorFleet {
+  slot: number; systemId?: string; originId?: string; targetId?: string;
+  departureTurn?: number; arrivalTurn?: number; ships: number; armed: boolean;
+  id?: string; name?: string;
+  composition?: { design: string; hull?: string; hullLabel?: string; role: string; armed: boolean; ships: number }[];
 }
 
 /** Метка наставника на карте ученика — field-backlog, пункт 184. */

@@ -39,16 +39,15 @@ import java.util.stream.Collectors;
  * работает дома — и тогда прибавляет к общему запасу очков разведки империи, на которые
  * идут вылазки в чужие системы (п. 15), — либо отправляется к сопернику с заданием.
  * <p>
- * Отправленный агент копит очки каждый ход и, набрав на операцию, делает её и начинает
- * копить снова, как в MOO II: кража технологии забирает у соперника то, чего империя ещё
- * не знает, саботаж срывает стройку одной из его колоний. Удавшаяся операция — всегда
- * дипломатический скандал: доверие пострадавшего падает.
+ * Отправленные агенты каждый ход бросают кости против защиты цели, как в MOO II ({@link EspionageRules},
+ * 22.10.2026; прежде агент копил очки, и защита без бонусов строя обнулялась): кража технологии забирает у
+ * соперника то, чего империя ещё не знает, саботаж срывает стройку одной из его колоний. Удавшаяся операция —
+ * всегда дипломатический скандал: доверие пострадавшего падает.
  * <p>
- * <b>Контрразведка.</b> Агент, оставленный на контрразведку, очков империи не приносит —
- * он ловит чужих: каждый ход отнимает очки у каждого вражеского агента, работающего
- * против его империи. Агент, у которого накопленное ушло в минус, пойман и исчезает, а
- * его хозяин получает дипломатический скандал: поимку помнят. Так контрразведка и
- * замедляет чужие операции, и в конце концов сводит их на нет.
+ * <b>Контрразведка.</b> Агент на защите очков империи не приносит — он прибавляет к защите ({@link
+ * EspionageRules#defence}). Каждый ход у каждой цели идёт и стычка шпионов: проигравший её агент защиты гибнет,
+ * проигравший шпион пойман, и его хозяин получает дипломатический скандал. «Убийца» защиты сверх того может
+ * снять одного шпиона до бросков (+2…+18 % в ход).
  */
 @Service
 public class EspionageService {
@@ -121,47 +120,45 @@ public class EspionageService {
     }
 
     /**
-     * Сила контрразведки империи — п. 13: сколько очков она отнимает у каждого чужого
-     * агента за ход.
-     * <p>
-     * Каждый агент на контрразведке отнимает столько же, сколько чужой агент набирает,
-     * плюс расовую подготовку: раса великих шпионов и ловит лучше. Поэтому один
-     * контрразведчик держит одного чужого агента на месте, а двое — ловят его.
-     * <p>
-     * Лидеры-контрразведчики («Убийца», «Телепат») добавляют проценты ко всей обороне
-     * империи — п. 6. Пустой конторе они не помогают: процент от нуля — ноль, и в MOO II
-     * защищаться без агентов офицер тоже не может.
+     * Бонус защиты империи от чужих шпионов — п. 13 ({@link EspionageRules#defence}): агенты на защите, раса,
+     * строй (п. 14: диктатура и объединение крепче держат своё, демократия слабее), подготовка от изученного (в
+     * MOO II она «for both Spies and Agents») и лидеры «Убийца» и «Телепат» (+2…+18). <i>Отступление:</i> строй
+     * у нас ступенями по 10, и Империум с объединением дают +20 и +10 вместо +15 оригинала.
      */
-    public Integer defense(PlayerEntity player, List<SpyEntity> ownSpies, Integer leaderPercent,
-                           Integer techPoints) {
+    public Integer defense(PlayerEntity player, List<SpyEntity> ownSpies, Integer leaders, Integer training) {
         long counters = ownSpies.stream().filter(spy -> spy.getMission() == SpyMission.COUNTER).count();
         RaceEffects race = raceService.effects(player);
-        // Правительство добавляет только к обороне — п. 14: диктатура и объединение
-        // крепче держат своё, демократия слабее, но воровать чужое это никому не помогает.
-        // Ниже нуля контрразведка не опускается: слабый строй просто не мешает шпионам.
-        // Подготовка от технологий идёт и сюда: в MOO II она «for both Spies and Agents».
-        int perCounter = POINTS_PER_SPY + Math.max(0, race.espionagePoints()) + race.espionageDefensePoints()
-                + techPoints;
-        return (int) counters * Math.max(0, perCounter) * (100 + leaderPercent) / 100;
+        return EspionageRules.defence((int) counters, race.espionagePoints(), race.espionageDefensePoints(),
+                training, leaders);
+    }
+
+    /** Бонус нападения шпионов империи у одной цели — {@link EspionageRules#attack}. */
+    private Integer attack(RaceEffects race, Integer spies, Integer training, LeaderBonusService.Bonuses bonuses) {
+        return EspionageRules.attack(spies, race.espionagePoints(), training, bonuses.empireValue("SPY_MASTER"));
+    }
+
+    private static int threshold(SpyMission mission) {
+        return switch (mission) {
+            case SABOTAGE -> EspionageRules.SABOTAGE_THRESHOLD;
+            case STEAL_FRAME, SABOTAGE_FRAME -> EspionageRules.FRAME_THRESHOLD;
+            default -> EspionageRules.STEAL_THRESHOLD;
+        };
+    }
+
+    /** Шпионы у цели: всё, что отправлено к сопернику, — с операцией или затаившись. */
+    private static boolean abroad(SpyEntity spy) {
+        return spy.getTargetPlayerId() != null
+                && spy.getMission() != SpyMission.HOME && spy.getMission() != SpyMission.COUNTER;
     }
 
     /**
-     * Подготовка разведки от изученного — п. 13 (13.10.2026, перенос MOO II): нейросканер и
-     * сеть кибербезопасности дают по +10, псионика +10, телепатическая подготовка +5 «for
-     * both Spies and Agents».
-     * <p>
-     * Шкалы у нас нет процентной — агент набирает очки, — и единицы оригинала переводятся тем
-     * же курсом, что и расовые стороны: «хорошие шпионы» MOO II (+10) у нас одно очко. Десять
-     * единиц — очко, остаток округляется до ближайшего (реконструкция): без этого
-     * телепатическая подготовка с её +5 не давала бы ничего вовсе.
+     * Подготовка разведки от изученного — п. 13 (перенос MOO II): нейросканер и сеть кибербезопасности дают по
+     * +10, псионика +10, скрытный костюм +10, телепатическая подготовка +5 «for both Spies and Agents». С
+     * 22.10.2026 — прямо единицами оригинала: броски шпионажа идут по его шкале ({@link EspionageRules}).
      */
     public Integer techPoints(Collection<String> technologyCodes) {
-        int units = researchCatalog.effectsOf(technologyCodes).espionageTraining();
-        return Math.max(0, (units + TRAINING_UNITS_PER_POINT / 2) / TRAINING_UNITS_PER_POINT);
+        return Math.max(0, researchCatalog.effectsOf(technologyCodes).espionageTraining());
     }
-
-    /** Единиц подготовки MOO II на очко нашей разведки — тот же курс, что у расовых сторон. */
-    static final int TRAINING_UNITS_PER_POINT = 10;
 
     private Integer techPoints(UUID playerId) {
         return techPoints(technologyRepository.findAllByPlayerIdIn(List.of(playerId)).stream()
@@ -175,16 +172,35 @@ public class EspionageService {
         List<SpyEntity> spies = spyRepository.findAllByOwnerPlayerId(player.getId());
         Map<UUID, PlayerEntity> targets = targetsOf(spies);
         LeaderBonusService.Bonuses bonuses = leaderBonuses.of(player.getId());
+        Integer training = techPoints(player.getId());
+        // Удача операции за ход у каждой цели — подсказка агенту (п. 13): защита цели считается её же правилом.
+        Map<String, Integer> chances = new java.util.HashMap<>();
+        spies.stream()
+                .filter(spy -> abroad(spy) && spy.getMission() != SpyMission.HIDE)
+                .collect(Collectors.groupingBy(spy -> spy.getTargetPlayerId() + "|" + spy.getMission(),
+                        java.util.LinkedHashMap::new, Collectors.toList()))
+                .forEach((key, group) -> {
+                    SpyEntity first = group.getFirst();
+                    PlayerEntity target = targets.get(first.getTargetPlayerId());
+                    if (target == null) {
+                        return;
+                    }
+                    int defence = defense(target, spyRepository.findAllByOwnerPlayerId(target.getId()),
+                            espionageDefence(leaderBonuses.of(target.getId())), techPoints(target.getId()));
+                    chances.put(key, EspionageRules.chancePercent(attack(race, group.size(), training, bonuses),
+                            defence, threshold(first.getMission())));
+                });
 
         return new EspionageDto(
                 player.getEspionagePoints(),
                 pointsPerTurn(race, atHome(spies).size(), bonuses.empireValue("SPY_MASTER")),
                 race.espionagePoints(),
                 spies.size(),
-                defense(player, spies, espionageDefence(bonuses), techPoints(player.getId())),
+                defense(player, spies, espionageDefence(bonuses), training),
                 spies.stream()
                         .sorted(Comparator.comparing(SpyEntity::getCreatedTurn))
-                        .map(spy -> toDto(spy, targets))
+                        .map(spy -> toDto(spy, targets,
+                                chances.get(spy.getTargetPlayerId() + "|" + spy.getMission())))
                         .toList());
     }
 
@@ -202,14 +218,14 @@ public class EspionageService {
             throw new ForbiddenException("spy.notYours");
         }
 
-        // Дома и на контрразведке агент работает у себя: цель ему не нужна.
+        // Дома и на контрразведке агент работает у себя: цель ему не нужна. Затаившийся — у цели, она нужна.
         if (request.mission() == SpyMission.HOME || request.mission() == SpyMission.COUNTER) {
             spy.setTargetPlayerId(null);
             spy.setMission(request.mission());
             spy.setPoints(0);
             spyRepository.save(spy);
             log.info("Игрок {} поставил шпиона на «{}»", player.getName(), request.mission().getLabel());
-            return toDto(spy, Map.of());
+            return toDto(spy, Map.of(), null);
         }
 
         if (request.targetPlayerId() == null) {
@@ -234,7 +250,7 @@ public class EspionageService {
 
         log.info("Игрок {} отправил шпиона к {} с заданием {} на ходу {}",
                 player.getName(), target.getName(), request.mission().getLabel(), turn);
-        return toDto(spy, Map.of(target.getId(), target));
+        return toDto(spy, Map.of(target.getId(), target), null);
     }
 
     /**
@@ -279,6 +295,12 @@ public class EspionageService {
                                         LeaderBonusService.Bonuses.empty())),
                                 training.getOrDefault(player.getId(), 0))));
 
+        // Кости — от зерна партии и хода: партия обязана повторяться (см. «Грабли» о порядке).
+        java.util.Random random = new java.util.Random(context.game().getSeed() * 61L + turn * 67L);
+        // Агенты на защите — изменяемым списком: убитый в стычке ослабляет защиту и для следующих в этом ходу.
+        Map<UUID, List<SpyEntity>> counters = new java.util.HashMap<>();
+        byOwner.forEach((owner, own) -> counters.put(owner, new ArrayList<>(own.stream()
+                .filter(spy -> spy.getMission() == SpyMission.COUNTER).toList())));
         List<SpyEntity> caught = new ArrayList<>();
         for (PlayerEntity player : players) {
             List<SpyEntity> own = byOwner.getOrDefault(player.getId(), List.of());
@@ -292,35 +314,55 @@ public class EspionageService {
             // интерфейс и живут сохранения, снятые до появления заданий.
             player.setSpies(own.size());
 
-            for (SpyEntity spy : own) {
-                if (spy.getTargetPlayerId() == null || spy.getMission().getCost() == 0) {
+            // Шпионы у одной цели с одним заданием бросают вместе: в MOO II бонус дают все шпионы у соперника.
+            Map<String, List<SpyEntity>> groups = own.stream()
+                    .filter(EspionageService::abroad)
+                    .collect(Collectors.groupingBy(spy -> spy.getTargetPlayerId() + "|" + spy.getMission(),
+                            java.util.LinkedHashMap::new, Collectors.toList()));
+            for (List<SpyEntity> group : groups.values()) {
+                SpyEntity lead = group.getFirst();
+                UUID targetId = lead.getTargetPlayerId();
+                PlayerEntity target = byId.get(targetId);
+                if (target == null) {
                     continue;
                 }
-                Integer defence = defenceByPlayer.getOrDefault(spy.getTargetPlayerId(), 0);
-                Integer attack = POINTS_PER_SPY + Math.max(0, race.espionagePoints())
-                        + training.getOrDefault(player.getId(), 0);
-                spy.setPoints(spy.getPoints() + attack - defence);
+                List<SpyEntity> agents = counters.computeIfAbsent(targetId, id -> new ArrayList<>());
+                LeaderBonusService.Bonuses theirs = officers.getOrDefault(targetId, LeaderBonusService.Bonuses.empty());
+                List<SpyEntity> active = new ArrayList<>(group);
 
-                if (spy.getPoints() < 0) {
-                    // Контрразведка вышла на агента: он пойман и больше не работает.
-                    caught.add(spy);
-                    diplomacyService.incident(spy.getTargetPlayerId(), player.getId(), CAUGHT_TRUST_PENALTY);
-                    PlayerEntity catcher = byId.get(spy.getTargetPlayerId());
-                    // Почему поймали — называется (backlog-promo, пункт 6): агент копит очки
-                    // своей силой и теряет их контрразведкой цели, и провал значит, что
-                    // защита перевесила. Без чисел потеря агента читается как жребий, а это
-                    // правило, против которого можно действовать — послать агентов больше
-                    // или к другой империи.
-                    context.report().add(player.getId(), "ESPIONAGE",
-                            new MessageKey("turn.espionage.caughtBy", name(catcher), defence, attack));
-                    context.report().add(spy.getTargetPlayerId(), "ESPIONAGE",
-                            new MessageKey("turn.espionage.caughtTheirs", player.getName()));
-                    log.info("Контрразведка поймала агента игрока {} на ходу {}", player.getName(), turn);
-                    continue;
+                // «Убийца» защиты снимает одного шпиона до бросков: +2…+18 % в ход (руководство Orion2 Redone).
+                int assassin = theirs.empireValue("ASSASSIN");
+                if (assassin > 0 && random.nextInt(100) < assassin) {
+                    caughtSpy(context, player, target, active.removeLast(), caught);
+                    if (active.isEmpty()) {
+                        continue;
+                    }
                 }
-                if (spy.getPoints() >= spy.getMission().getCost()) {
-                    spy.setPoints(spy.getPoints() - spy.getMission().getCost());
-                    run(context, player, spy, byId.get(spy.getTargetPlayerId()));
+
+                RaceEffects targetRace = raceService.effects(target);
+                int attack = attack(race, active.size(), training.getOrDefault(player.getId(), 0), bonuses);
+                int defence = EspionageRules.defence(agents.size(), targetRace.espionagePoints(),
+                        targetRace.espionageDefensePoints(), training.getOrDefault(targetId, 0),
+                        espionageDefence(theirs));
+                // Затаившийся операций не ведёт — только переживает стычку с прибавкой.
+                boolean hiding = lead.getMission() == SpyMission.HIDE;
+                if (!hiding && EspionageRules.succeeds(EspionageRules.roll(random), EspionageRules.roll(random),
+                        attack, defence, threshold(lead.getMission()))) {
+                    run(context, player, lead, target, random);
+                }
+                EspionageRules.Duel duel = EspionageRules.duel(EspionageRules.roll(random),
+                        EspionageRules.roll(random), attack + (hiding ? EspionageRules.HIDE_BONUS : 0), defence);
+                if (duel == EspionageRules.Duel.SPY_CAUGHT) {
+                    caughtSpy(context, player, target, active.getLast(), caught);
+                    // Почему поймали — называется (backlog-promo, пункт 6): бонусы обеих сторон.
+                    context.report().add(player.getId(), "ESPIONAGE",
+                            new MessageKey("turn.espionage.caughtBy", name(target), defence, attack));
+                } else if (duel == EspionageRules.Duel.AGENT_KILLED && !agents.isEmpty()) {
+                    caught.add(agents.removeLast());
+                    context.report().add(targetId, "ESPIONAGE",
+                            new MessageKey("turn.espionage.agentKilled", player.getName()));
+                    context.report().add(player.getId(), "ESPIONAGE",
+                            new MessageKey("turn.espionage.killedAgent", target.getName()));
                 }
             }
         }
@@ -333,6 +375,17 @@ public class EspionageService {
             owner.setSpies(Math.max(0, owner.getSpies() - 1));
         }
         playerRepository.saveAll(players);
+    }
+
+    /** Шпион пойман: скандал с его хозяином и строка тому, кто поймал. */
+    private void caughtSpy(TurnContext context, PlayerEntity owner, PlayerEntity catcher, SpyEntity spy,
+                           List<SpyEntity> caught) {
+        caught.add(spy);
+        diplomacyService.incident(catcher.getId(), owner.getId(), CAUGHT_TRUST_PENALTY);
+        context.report().add(catcher.getId(), "ESPIONAGE",
+                new MessageKey("turn.espionage.caughtTheirs", owner.getName()));
+        log.info("Контрразведка {} поймала агента игрока {} на ходу {}", catcher.getName(), owner.getName(),
+                context.turn());
     }
 
     /**
@@ -356,18 +409,34 @@ public class EspionageService {
         return spyRepository.save(spy);
     }
 
-    /** Операция агента: кража технологии или саботаж — п. 13. */
-    private void run(TurnContext context, PlayerEntity owner, SpyEntity spy, PlayerEntity target) {
+    /**
+     * Операция агента: кража технологии или саботаж — п. 13. С подставой скандал достаётся третьей империи —
+     * знакомой с целью и, при краже, не знающей украденного (классическое правило MOO II); такой не нашлось —
+     * операция идёт без подставы, на свой страх.
+     */
+    private void run(TurnContext context, PlayerEntity owner, SpyEntity spy, PlayerEntity target,
+                     java.util.Random random) {
         if (target == null) {
             return;
         }
+        String stolen = null;
         Boolean done = switch (spy.getMission()) {
-            case STEAL_TECH -> stealTechnology(context, owner, target);
-            case SABOTAGE -> sabotage(context, target);
-            case HOME, COUNTER -> Boolean.FALSE;
+            case STEAL_TECH, STEAL_FRAME -> (stolen = stealTechnology(context, owner, target)) != null;
+            case SABOTAGE, SABOTAGE_FRAME -> sabotage(context, target);
+            case HOME, COUNTER, HIDE -> Boolean.FALSE;
         };
         if (Boolean.TRUE.equals(done)) {
-            diplomacyService.incident(target.getId(), owner.getId(), INCIDENT_TRUST_PENALTY);
+            boolean framing = spy.getMission() == SpyMission.STEAL_FRAME || spy.getMission() == SpyMission.SABOTAGE_FRAME;
+            PlayerEntity framed = framing ? scapegoat(context, owner, target, stolen, random) : null;
+            if (framed != null) {
+                diplomacyService.incident(target.getId(), framed.getId(), INCIDENT_TRUST_PENALTY);
+                context.report().add(target.getId(), "ESPIONAGE",
+                        new MessageKey("turn.espionage.blamed", framed.getName()));
+                context.report().add(owner.getId(), "ESPIONAGE",
+                        new MessageKey("turn.espionage.framed", framed.getName(), target.getName()));
+            } else {
+                diplomacyService.incident(target.getId(), owner.getId(), INCIDENT_TRUST_PENALTY);
+            }
             // Счётчик стоит ЗДЕСЬ, а не внутри кражи: заданий два, а считался одно —
             // саботаж уходил мимо счёта, и прибор балансировки видел вдвое меньше работы
             // разведки, чем её было. Те же грабли, что с COLONIZED: счётчик молчит не
@@ -377,10 +446,29 @@ public class EspionageService {
     }
 
     /**
+     * На кого свалить операцию: знакомая с целью империя, не сам вор и не цель, а при краже — ещё и не знающая
+     * украденного (иначе подстава не сходится). Из годных — жребием хода; пусто — подставить некого.
+     */
+    private PlayerEntity scapegoat(TurnContext context, PlayerEntity owner, PlayerEntity target, String stolen,
+                                   java.util.Random random) {
+        Set<UUID> contacts = diplomacyService.contacts(target.getId());
+        List<PlayerEntity> candidates = context.players().stream()
+                .filter(player -> contacts.contains(player.getId()))
+                .filter(player -> !player.getId().equals(owner.getId()) && !player.getId().equals(target.getId()))
+                .filter(player -> stolen == null || technologyRepository.findAllByPlayerIdIn(List.of(player.getId()))
+                        .stream().noneMatch(tech -> stolen.equals(tech.getOptionCode())))
+                .sorted(Comparator.comparing(PlayerEntity::getName))
+                .toList();
+        return candidates.isEmpty() ? null : candidates.get(random.nextInt(candidates.size()));
+    }
+
+    /**
      * Кража технологии: берётся та, которую соперник изучил, а империя — ещё нет.
      * Крадут самую раннюю по уровню: агент выносит то, что лежит ближе.
+     *
+     * @return код украденного; пусто — красть нечего
      */
-    private Boolean stealTechnology(TurnContext context, PlayerEntity owner, PlayerEntity target) {
+    private String stealTechnology(TurnContext context, PlayerEntity owner, PlayerEntity target) {
         Integer turn = context.turn();
         Set<String> known = technologyRepository
                 .findAllByPlayerIdOrderByCategoryCodeAscLevelOrderAsc(owner.getId()).stream()
@@ -402,7 +490,7 @@ public class EspionageService {
                         .thenComparing(PlayerTechnologyEntity::getOptionCode))
                 .toList();
         if (stealable.isEmpty()) {
-            return Boolean.FALSE;
+            return null;
         }
 
         PlayerTechnologyEntity source = stealable.getFirst();
@@ -424,7 +512,7 @@ public class EspionageService {
                         CatalogTexts.tech(source.getOptionCode())));
         log.info("Шпион игрока {} украл у {} технологию {} на ходу {}",
                 owner.getName(), target.getName(), source.getOptionCode(), turn);
-        return Boolean.TRUE;
+        return source.getOptionCode();
     }
 
     /**
@@ -486,14 +574,15 @@ public class EspionageService {
                         .collect(Collectors.toMap(PlayerEntity::getId, Function.identity()));
     }
 
-    private SpyDto toDto(SpyEntity spy, Map<UUID, PlayerEntity> targets) {
+    /** @param chance удача операции за ход в процентах; пусто — агент дома или ещё не посчитан */
+    private SpyDto toDto(SpyEntity spy, Map<UUID, PlayerEntity> targets, Integer chance) {
         PlayerEntity target = spy.getTargetPlayerId() == null ? null : targets.get(spy.getTargetPlayerId());
         return new SpyDto(
                 spy.getId(),
                 spy.getMission().name(),
                 messages.label(spy.getMission()),
                 spy.getMission().getCost(),
-                spy.getPoints(),
+                chance,
                 spy.getTargetPlayerId(),
                 target == null ? null : target.getName(),
                 spy.getCreatedTurn());

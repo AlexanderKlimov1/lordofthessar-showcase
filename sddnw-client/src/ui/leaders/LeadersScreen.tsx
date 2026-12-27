@@ -34,6 +34,7 @@ import { ActionError } from '../feedback/ActionError';
  */
 export function LeadersScreen({ onClose }: { onClose: () => void }) {
   const game = useGameStore((state) => state.game);
+  const setLobby = useGameStore((state) => state.setLobby);
   const credentials = useGameStore((state) => state.credentials);
   const map = useGameStore((state) => state.map);
   const fleet = useGameStore((state) => state.fleet);
@@ -77,9 +78,15 @@ export function LeadersScreen({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError(null);
     action
-      .then((updated) => {
+      .then(async (updated) => {
         setLeaders(updated);
         setAssigning(null);
+        // Наём списывает из казны сразу (сервер сохраняет её тем же запросом), а казна в верхней панели — из
+        // списка игроков партии: без перечитывания она менялась только с передачей хода (23.10.2026).
+        if (game) {
+          const details = await gameApi.getGame(game.id);
+          setLobby(details.game, details.players);
+        }
       })
       .catch((cause: unknown) =>
         setError(cause instanceof GameApiError ? cause.message : t('leaders.failed')),
@@ -209,14 +216,9 @@ export function LeadersScreen({ onClose }: { onClose: () => void }) {
                 >
                   {t('leaders.hire', { n: shown.hireCost })}
                 </BarButton>
-                <BarButton
-                  disabled={busy}
-                  onClick={() =>
-                    act(gameApi.dismissLeader(game.id, credentials.accessToken, shown.id))
-                  }
-                >
-                  {t('leaders.refuse')}
-                </BarButton>
+                {/* Кнопки «отказать» у предложения больше нет: с 07.12.2026 отказ не прогоняет
+                    лидера, предложение живёт до своего срока («решение до N хода» в полосе
+                    подробностей), и уйти с экрана — то же, что отказаться. */}
               </>
             ) : null}
 
@@ -401,7 +403,7 @@ function LeaderCell({
 }
 
 /** Подробности выбранного лидера: кто он, где служит, что умеет и чего стоит. */
-function LeaderDetails({ leader, turn }: { leader: Leader; turn: number }) {
+export function LeaderDetails({ leader, turn }: { leader: Leader; turn: number }) {
   const waiting = leader.state === 'OFFERED';
   const travelling = leader.arrivesTurn !== undefined && leader.arrivesTurn > turn;
 

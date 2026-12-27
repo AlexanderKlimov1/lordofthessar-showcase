@@ -325,11 +325,7 @@
         "ru": "Империя получает дополнительные очки командования."
       },
       "works": "ALWAYS",
-      "effect": "NONE",
-      "note": {
-        "en": "Command points are in the game, but this ability is not wired to them yet: the card shows it and it changes nothing.",
-        "ru": "Командные очки в игре есть, но эта способность к ним пока не подключена: в карточке она показана и ни на что не влияет."
-      }
+      "effect": "COMMAND_POINTS"
     },
     {
       "code": "ORDNANCE",

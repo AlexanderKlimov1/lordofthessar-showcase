@@ -4,6 +4,7 @@ import { useGameStore } from '../../state/gameStore';
 import { SkillLines, skillNameKey } from '../newgame/aiSkills';
 import { Figure } from '../Figure';
 import { figureLabelClass, signed } from '../accent';
+import { PlayerTierMark } from '../TierMark';
 
 /**
  * Свойства рас знакомых империй — п. 11.1, вторая страница окна Information MOO II:
@@ -31,6 +32,7 @@ export function EmpireProfiles({ empires }: { empires: EmpireProfile[] }) {
             <span className="text-ink-bright">{empire.raceName ?? empire.name}</span>
             <span className="text-11 text-ink-faint">
               {empire.own ? t('profiles.own') : empire.name}
+              <PlayerTierMark playerId={empire.playerId} />
             </span>
           </div>
 

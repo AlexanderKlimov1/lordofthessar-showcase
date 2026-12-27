@@ -176,6 +176,24 @@ public class EmpireInfoService {
      * ровно то, по чему судит сосед. Замер здесь не сохраняется — его запишет фаза
      * летописи в конце того же хода.
      */
+    /**
+     * Замер империй этого хода — тот же, что ляжет в летопись (одна строка на империю). Его читают новости
+     * GNN ({@code GalacticNewsPhase}): рейтинги производства, населения, технологий и флотов — те самые числа,
+     * что игрок видит в «Инфо».
+     */
+    public List<EmpireHistoryEntity> measuredRows(TurnContext context) {
+        return measured(context);
+    }
+
+    /** Сила флотов империй этого хода — та же строка летописи, что и мощь ({@link #mightByPlayer}). */
+    public java.util.Map<UUID, Integer> fleetPowerByPlayer(TurnContext context) {
+        java.util.Map<UUID, Integer> power = new HashMap<>();
+        for (EmpireHistoryEntity row : measured(context)) {
+            power.put(row.getPlayerId(), row.getFleetPower());
+        }
+        return power;
+    }
+
     public java.util.Map<UUID, Integer> mightByPlayer(TurnContext context) {
         java.util.Map<UUID, Integer> might = new HashMap<>();
         for (EmpireHistoryEntity row : measured(context)) {
@@ -243,9 +261,8 @@ public class EmpireInfoService {
             // Замер идёт с прибавками лидеров — п. 6: мощь империи считается по тому, что
             // она на самом деле производит, а губернатор системы это меняет.
             totals[2] += colonyService.production(colony, colonyContext);
-            totals[3] += colonyContext.withLeader(populationCalculator.research(
-                    colonyService.jobs(colony).scientists(), colonyContext.effects(colony)),
-                    colony, "SCIENCE");
+            totals[3] += populationCalculator.research(
+                    colonyService.jobs(colony).scientists(), colonyContext.effects(colony));
             // Постройки — ценой, а не числом: так их считает график оригинала («each
             // building adds the production cost of that building»). Здания колонии уже
             // загружены контекстом хода, лишней выборки замер не делает.

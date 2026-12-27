@@ -17,6 +17,7 @@ import jakarta.persistence.OneToMany;
 import jakarta.persistence.OrderBy;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import jakarta.persistence.UniqueConstraint;
 
 import java.util.ArrayList;
@@ -76,6 +77,16 @@ public class StarSystemEntity {
     /** Специальная звезда Wardenhold — п. 4.2.1. */
     @Column(name = "special", nullable = false)
     private Boolean special;
+
+    /**
+     * Место родной звезды, заготовленное генератором (0, 1, 2…), — {@code HomeNeighbourhood}: узор
+     * окрестности ставится вокруг точки ДО раздачи игроков, и распределитель
+     * ({@code HomeworldAllocator}) раздаёт именно эти звёзды. Живёт только до старта партии, в
+     * базу не пишется: после раздачи родная звезда известна игроку сама
+     * ({@code player.home_system_id}).
+     */
+    @Transient
+    private Integer homeSlot;
 
     /**
      * Клад особой звезды уже взят — п. 4.2.1.
@@ -179,6 +190,14 @@ public class StarSystemEntity {
 
     public void setStarColor(StarColor starColor) {
         this.starColor = starColor;
+    }
+
+    public Integer getHomeSlot() {
+        return homeSlot;
+    }
+
+    public void setHomeSlot(Integer homeSlot) {
+        this.homeSlot = homeSlot;
     }
 
     public Boolean getSpecial() {

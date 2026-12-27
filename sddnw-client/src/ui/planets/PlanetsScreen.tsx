@@ -11,6 +11,7 @@ import { figureLabelClass } from '../accent';
 import { t, tf, useT, type Key as I18nKey } from '../../i18n';
 import { climateName, mineralsName, planetSizeName } from '../planetLabels';
 import { ActionError } from '../feedback/ActionError';
+import { ColonyOrderChoice, colonyOrderParams, useColonyOrder } from '../system/ColonyOrderChoice';
 
 /** Строка списка: планета вместе со своей системой — без неё не показать ни карту, ни соседей. */
 interface PlanetRow {
@@ -94,6 +95,7 @@ export function PlanetsScreen({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [order] = useColonyOrder();
 
   useModalEscape(true, onClose);
 
@@ -189,7 +191,8 @@ export function PlanetsScreen({ onClose }: { onClose: () => void }) {
     const action = here
       ? role === 'COLONY'
         ? gameApi
-            .colonizeWithFleet(game.id, group.id, credentials.accessToken, chosenRow.planet.id)
+            .colonizeWithFleet(game.id, group.id, credentials.accessToken, chosenRow.planet.id,
+              colonyOrderParams(order))
             .then(() => done(t('planets.colonized', { name: chosenRow.planet.name })))
         : gameApi
             .outpostWithFleet(game.id, group.id, credentials.accessToken, chosenRow.planet.id)
@@ -357,6 +360,8 @@ export function PlanetsScreen({ onClose }: { onClose: () => void }) {
               решают, куда расти.
             */}
             {blocked ? <p className="text-11 text-warn">{t(blocked)}</p> : null}
+            {/* Порядок стройки колонии, которую заселит корабль у этой планеты (21.10.2026). */}
+            {civil('COLONY').length > 0 ? <ColonyOrderChoice kind="SHIP" /> : null}
             <Action
               disabled={busy || !chosenRow || blocked !== null || civil('COLONY').length === 0}
               title={blocked ? t(blocked) : undefined}

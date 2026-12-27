@@ -8,6 +8,7 @@ import { figureLabelClass } from '../accent';
 import { galaxySizeName } from '../planetLabels';
 import { TitlesList } from './TitlesList';
 import { EarlyBirdMark } from '../EarlyBirdMark';
+import { TierMark } from '../TierMark';
 
 /**
  * История своих партий — field-backlog, пункт 18: видимый рост умения между партиями.
@@ -17,18 +18,21 @@ import { EarlyBirdMark } from '../EarlyBirdMark';
  * победа, больше всего колоний, самая трудная победа. Строки пишет сервер в конце партии, и
  * удалённая партия из истории не пропадает.
  */
-export function GameHistoryScreen({ onClose, embedded = false }: {
+export function GameHistoryScreen({ onClose, embedded = false, accountId }: {
   onClose: () => void;
   /** Раздел личного кабинета «История партий» (07.10.2026): без своей рамки и своего Esc. */
   embedded?: boolean;
+  /** Чужая запись — профиль игрока для администратора и отца-основателя (25.10.2026); пусто — своя. */
+  accountId?: string;
 }) {
   useT();
   useModalEscape(!embedded, onClose, true);
   const [history, setHistory] = useState<GameHistory | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    gameApi.gameHistory().then(setHistory).catch(() => setFailed(true));
-  }, []);
+    (accountId ? gameApi.accountGameHistory(accountId) : gameApi.gameHistory())
+      .then(setHistory).catch(() => setFailed(true));
+  }, [accountId]);
   const v = (value: number | string) => <Figure accent="value">{value}</Figure>;
   const body = (
     <>
@@ -61,7 +65,7 @@ export function GameHistoryScreen({ onClose, embedded = false }: {
               <section className="mt-4">
                 <div className="text-14 text-ink-dim">{t('rating.title')}</div>
                 <p className={`${figureLabelClass('value')} text-ink`}>
-                  {tf('rating.yours', { value: v(history.rating.value), n: v(history.rating.games) })}
+                  {tf(accountId ? 'rating.theirs' : 'rating.yours', { value: v(history.rating.value), n: v(history.rating.games) })}
                   {history.rating.provisional ? ` · ${t('rating.provisional', { n: history.rating.games })}` : ''}
                 </p>
                 <p className="text-13 text-ink-faint">{t('rating.about')}</p>
@@ -69,7 +73,7 @@ export function GameHistoryScreen({ onClose, embedded = false }: {
                   <ol className="mt-1 text-14">
                     {history.rating.board.map((line, index) => (
                       <li key={index} className={line.you ? 'text-lamp' : 'text-ink-soft'}>
-                        {index + 1}. {line.name}<EarlyBirdMark on={line.earlyBird} />{line.you ? ` (${t('rating.you')})` : ''} — {line.value}
+                        {index + 1}. {line.name}<TierMark tier={line.tier} /><EarlyBirdMark on={line.earlyBird && !['FOUNDER', 'CO_FOUNDER'].includes(line.tier ?? '')} />{line.you && !accountId ? ` (${t('rating.you')})` : ''} — {line.value}
                         <span className="text-ink-dim"> · {t('rating.games', { n: line.games })}</span>
                       </li>
                     ))}

@@ -8,6 +8,7 @@ public record GalaxySizeDto(
         Integer heightParsecs,
         Integer starCount,
         Integer totalStarCount,
+        Integer maxEmpires,
         Boolean defaultChoice
 ) {
 }

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Штраф за смену стройки — раз за ход (23.10.2026, решение хозяина проекта). Колония помнит, что в этот ход
+        стройку уже сменили и запас уже срезали (`ProductionSwitchRules`): следующие смены того же хода переносят
+        запас целиком. Отметку снимает фаза производства в конце хода. Пусто — в этот ход не платили.
+    -->
+    <changeSet id="161-01-planet-switch-paid" author="sddnw">
+        <addColumn tableName="planet">
+            <column name="project_switch_paid" type="BOOLEAN"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

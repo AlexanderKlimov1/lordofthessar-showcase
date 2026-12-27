@@ -51,7 +51,7 @@
         "en": "The colony's orbital shipyard: without it only frigates and destroyers leave the slipway. The home world gets one on the first turn.",
         "ru": "Орбитальная верфь колонии: без неё со стапеля сходят только фрегаты и эсминцы. Родной мир получает её с первого хода."
       },
-      "cost": 90,
+      "cost": 400,
       "upkeep": 2,
       "effects": []
     },
@@ -62,7 +62,7 @@
         "en": "An orbital platform in place of a star base: twice as tough, with twice the room for weapons. It arms itself with the best researched.",
         "ru": "Орбитальная платформа вместо звёздной базы: вдвое крепче и вдвое больше места под оружие. Вооружается сама, по последнему изученному."
       },
-      "cost": 300,
+      "cost": 1000,
       "upkeep": 3,
       "required_tech": "battlestation",
       "effects": []
@@ -74,8 +74,8 @@
         "en": "The strongest orbital platform: replaces both the base and the station. It arms itself with the best researched.",
         "ru": "Сильнейшая орбитальная платформа: заменяет и базу, и станцию. Вооружается сама, по последнему изученному."
       },
-      "cost": 700,
-      "upkeep": 5,
+      "cost": 2500,
+      "upkeep": 4,
       "required_tech": "star-fortress",
       "effects": []
     },
@@ -99,7 +99,7 @@
         "ru": "Тяжёлые орудия планетарной обороны: усиливают огонь с поверхности."
       },
       "cost": 200,
-      "upkeep": 3,
+      "upkeep": 2,
       "required_tech": "ground-batteries",
       "effects": []
     },
@@ -122,8 +122,8 @@
         "en": "A field around the planet: it takes the fire from orbit upon itself. In battle it stands as a target to be broken and does not shoot back.",
         "ru": "Поле вокруг планеты: держит на себе огонь с орбиты. В бою стоит целью, которую надо разбить, а сам не стреляет."
       },
-      "cost": 400,
-      "upkeep": 4,
+      "cost": 200,
+      "upkeep": 3,
       "required_tech": "planetary-flux-shield",
       "effects": [
         { "type": "RADIATION_SHIELD", "amount": 1 }
@@ -136,8 +136,8 @@
         "en": "An almost impenetrable field: while it holds, no troops can land on the planet at all — neither yours nor the enemy's.",
         "ru": "Почти непроницаемое поле: пока оно стоит, десант на планету не высадить вовсе — ни своим, ни чужим."
       },
-      "cost": 900,
-      "upkeep": 6,
+      "cost": 500,
+      "upkeep": 5,
       "required_tech": "planetary-barrier-shield",
       "effects": [
         { "type": "RADIATION_SHIELD", "amount": 1 }
@@ -150,7 +150,7 @@
         "en": "A minefield around the whole system: an enemy fleet loses a ship on entering it. The mines spare your own.",
         "ru": "Минное поле вокруг всей системы: чужой флот теряет корабль, входя в неё. Своих мины не трогают."
       },
-      "cost": 600,
+      "cost": 1000,
       "upkeep": 5,
       "required_tech": "artemis-system-net",
       "effects": []
@@ -342,11 +342,11 @@
       "code": "food-replicators",
       "name": { "en": "Food Replicators", "ru": "Пищевые репликаторы" },
       "description": {
-        "en": "Whatever food the colony lacks after deliveries it makes from its own production, one for one.",
-        "ru": "Еду, которой колонии не хватает после подвоза, она делает из своего производства, единица за единицу."
+        "en": "Whatever food the colony lacks after deliveries it makes from its own production: each unit costs 2 production and 1 gc.",
+        "ru": "Еду, которой колонии не хватает после подвоза, она делает из своего производства: единица еды стоит 2 производства и 1 gc."
       },
       "cost": 200,
-      "upkeep": 4,
+      "upkeep": 10,
       "required_tech": "food-replicators",
       "effects": [
         { "type": "FOOD_REPLICATOR", "amount": 1 }
@@ -531,7 +531,7 @@
         "ru": "Половина производства колонии перестаёт пачкать планету: уборка обходится вдвое дешевле."
       },
       "cost": 80,
-      "upkeep": 3,
+      "upkeep": 1,
       "required_tech": "pollution-processor",
       "effects": [
         { "type": "POLLUTION_HALVINGS", "amount": 1 }
@@ -545,7 +545,7 @@
         "ru": "Воздух очищается сам: для уборки считается лишь четверть производства колонии."
       },
       "cost": 150,
-      "upkeep": 5,
+      "upkeep": 3,
       "required_tech": "atmospheric-renewer",
       "effects": [
         { "type": "POLLUTION_HALVINGS", "amount": 2 }

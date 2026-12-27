@@ -28,7 +28,6 @@ const RULES: { key: Key; params?: Params }[] = [
   { key: 'rule.researchKeepsSection' },
   { key: 'rule.raceBudget' },
   { key: 'rule.banners' },
-  { key: 'rule.sellRefund' },
   { key: 'rule.fuelTanks' },
   { key: 'rule.weaponDamage' },
   { key: 'rule.missilesFly' },

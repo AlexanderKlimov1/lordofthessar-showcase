@@ -57,6 +57,10 @@ public class GameRecordService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private EarlyBirdService earlyBirds;
 
+    /** Ступени записей для знаков рейтинга (ролевая модель, 25.10.2026); необязательны. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AccountService accountService;
+
     public GameRecordService(GameRecordRepository records, EmpireHistoryRepository history,
                              EmpireMightRules mightRules, com.sddnw.server.repository.ShipDesignRepository designs,
                              com.sddnw.server.repository.EmpireActivityRepository activity,
@@ -317,6 +321,9 @@ public class GameRecordService {
         if (accounts != null) {
             Map<UUID, String> names = new HashMap<>();
             java.util.Set<UUID> early = earlyBirds == null ? java.util.Set.of() : earlyBirds.among(ratings.keySet());
+            // Знак ступени доступа (ролевая модель, 25.10.2026) — одной выборкой на доску.
+            Map<UUID, com.sddnw.server.domain.enums.AccessTier> tiers = accountService == null ? Map.of()
+                    : accountService.tiersOf(ratings.keySet());
             accounts.findAllById(ratings.keySet()).forEach(account -> names.put(account.getId(), account.getName()));
             ratings.entrySet().stream()
                     .sorted(Comparator.<Map.Entry<UUID, PeerRules.Rating>>comparingInt(entry -> -entry.getValue().value())
@@ -324,7 +331,8 @@ public class GameRecordService {
                     .limit(BOARD_SIZE)
                     .forEach(entry -> board.add(new com.sddnw.server.dto.RatingDto.Line(
                             names.getOrDefault(entry.getKey(), "?"), entry.getValue().value(), entry.getValue().games(),
-                            entry.getKey().equals(accountId), early.contains(entry.getKey()))));
+                            entry.getKey().equals(accountId), early.contains(entry.getKey()),
+                            tiers.containsKey(entry.getKey()) ? tiers.get(entry.getKey()).name() : null)));
         }
         return new com.sddnw.server.dto.RatingDto(mine.value(), mine.games(), mine.provisional(), null, board);
     }

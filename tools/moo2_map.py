@@ -160,6 +160,61 @@ def _shape_blobs(image, field, fits):
 ORBIT_FIELD = (157, 147, 330, 185)
 
 
+def solid_planets(image, field=ORBIT_FIELD):
+    """
+    Планеты схемы системы ЛЮБОГО цвета, от крупной к мелкой; звезда отброшена (23.10.2026).
+
+    Тёплый отбор ({@link planets}) не видит серых, голубых и синих планет — и колониальная база, готовая на такую,
+    не садилась: инструмент двадцать ходов подряд перебирал три тёплые планеты, пока хозяин проекта не посадил базу
+    рукой. Здесь цвет не важен, важна ФОРМА: орбиты — линии в одну точку, планеты — сплошные диски. Маска «не темно»
+    сжимается на точку (минимум по окну 3×3): линии исчезают, диски остаются, и пятна ищутся уже в ней.
+    """
+    from PIL import ImageFilter
+    view = text.game_view(image).convert('RGB')
+    x0, y0, width, height = field
+    crop = view.crop((x0, y0, x0 + width, y0 + height))
+    mask = crop.point(lambda value: 255 if value >= 45 else 0).convert('L')
+    # Точка «светла», если светел хоть один канал: convert('L') после point по каналам даёт среднее, поэтому
+    # маска строится заново по максимуму каналов.
+    pixels = crop.load()
+    lit_mask = mask.copy()
+    lit_px = lit_mask.load()
+    for row in range(height):
+        for col in range(width):
+            lit_px[col, row] = 255 if max(pixels[col, row]) >= 45 else 0
+    eroded = lit_mask.filter(ImageFilter.MinFilter(3)).load()
+    seen = [[eroded[col, row] > 0 for col in range(width)] for row in range(height)]
+    found = []
+    for row in range(height):
+        for col in range(width):
+            if not seen[row][col]:
+                continue
+            stack, cells = [(row, col)], []
+            seen[row][col] = False
+            while stack:
+                here_row, here_col = stack.pop()
+                cells.append((here_row, here_col))
+                for step_row in (-1, 0, 1):
+                    for step_col in (-1, 0, 1):
+                        next_row, next_col = here_row + step_row, here_col + step_col
+                        if 0 <= next_row < height and 0 <= next_col < width and seen[next_row][next_col]:
+                            seen[next_row][next_col] = False
+                            stack.append((next_row, next_col))
+            rows = [cell[0] for cell in cells]
+            cols = [cell[1] for cell in cells]
+            blob = {'size': len(cells), 'width': max(cols) - min(cols) + 1, 'height': max(rows) - min(rows) + 1,
+                    'spot': (x0 + sum(cols) // len(cols), y0 + sum(rows) // len(rows))}
+            if blob['size'] >= 8 and 3 <= blob['width'] <= 30 and 3 <= blob['height'] <= 30:
+                found.append(blob)
+    # Звезда — посередине схемы: пятно ближе всех к центру поля отбрасывается.
+    centre = (x0 + width // 2, y0 + height // 2)
+    if found:
+        star = min(found, key=lambda blob: (blob['spot'][0] - centre[0]) ** 2 + (blob['spot'][1] - centre[1]) ** 2)
+        found.remove(star)
+    found.sort(key=lambda blob: -blob['size'])
+    return found
+
+
 def planets(image, field=ORBIT_FIELD):
     """
     Планеты на схеме системы, от крупной к мелкой; звезда в середине отброшена.

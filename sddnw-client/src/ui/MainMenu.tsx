@@ -5,7 +5,8 @@ import { useGameStore } from '../state/gameStore';
 import type { MenuScreen } from '../state/session';
 import { readAccount, readMenuScreen, takeGuestPlay, writeAccount, writeMenuScreen } from '../state/session';
 import { GuestRegisterDialog } from './auth/GuestRegisterDialog';
-import type { GameSummary } from '../api/types';
+import { SocialPanel } from './social/SocialPanel';
+import type { GameSummary, RegistrationHealth } from '../api/types';
 import { LoadGameDialog } from './LoadGameDialog';
 import { gameApi } from '../api/client';
 import type { DemoBattle } from '../api/types';
@@ -18,6 +19,7 @@ import { SoundLabScreen } from './soundlab/SoundLabScreen';
 import { RegistrationRequestsScreen } from './auth/RegistrationRequestsScreen';
 import { ProblemReportDialog } from './feedback/ProblemReportDialog';
 import { ProblemReportsScreen } from './feedback/ProblemReportsScreen';
+import { VisitorsScreen } from './feedback/VisitorsScreen';
 import { FoundersScreen } from './founders/FoundersScreen';
 import { FounderOffer } from './founders/FounderOffer';
 import { requestLoginForm } from './auth/AuthScreen';
@@ -33,10 +35,11 @@ import { QuickStartScreen, QUICK_START_RACE } from './race/QuickStartScreen';
 import { VeteranQuestion } from './preferences/VeteranQuestion';
 import { noviceHintsAnswer, useHints } from '../state/hints';
 import { ProfileScreen } from './profile/ProfileScreen';
-import { tf, useT } from '../i18n';
+import { locale, tf, useT, type Key } from '../i18n';
 import { Figure } from './Figure';
 import { figureLabelClass } from './accent';
 import { galaxySizeName } from './planetLabels';
+import { administers, galaxyAllowed } from '../state/access';
 import { Logo } from './brand/Logo';
 import { CoverGalaxy } from './auth/CoverGalaxy';
 import { WhatsNewDialog } from './NoticesDialog';
@@ -44,6 +47,7 @@ import { useRelease } from '../state/release';
 import { InstallButton } from './InstallButton';
 import { AboutScreen } from './about/AboutScreen';
 import { markQuietCorner } from '../state/hudPresence';
+import { TierMark } from './TierMark';
 
 interface MainMenuProps {
   /** «Сыграть с людьми» — field-backlog, пункт 65: стол подбора под именем учётной записи. */
@@ -79,6 +83,8 @@ interface MainMenuProps {
     mightTurn?: number;
     /** Тихая галактика — пункт 186. */
     peacefulAi?: boolean;
+    /** Тестовая партия администратора — сверка формул (25.10.2026). */
+    test?: boolean;
     /** Особенность галактики — пункт 94. */
     galaxyFeature?: string;
     /** Уровень сложности — пункт 9. */
@@ -90,17 +96,8 @@ interface MainMenuProps {
     /** Партию заводит гость: стартует сама, минуя лобби — backlog-promo, пункт 1. */
     guest?: boolean;
   }) => void;
-  onJoin: (payload: {
-    gameId: string;
-    playerName: string;
-    homeStarName: string;
-    raceName: string;
-    raceTraits: string[];
-    /** Код готовой расы MOO II — п. 5; пусто — раса достанется по разнарядке. */
-    raceCode?: string;
-    /** Знамя — цвет империи, п. 3.2. */
-    banner?: BannerCode;
-  }) => void;
+  /** Вход в чужую партию — СРАЗУ, до выбора расы (20.12.2026): расу и знамя выбирают в лобби. */
+  onJoin: (payload: { gameId: string }) => void;
   onRefresh: () => void;
   onLoadSave: (saveId: string, file?: string) => void;
   onRejoin: (gameId: string) => void;
@@ -138,7 +135,7 @@ interface MainMenuProps {
 
 /** Что открыл игрок: свою партию или чужую из списка. */
 /** `weekly` — партия галактики недели (пункт 146): условия назначает сервер, игрок выбирает расу. */
-type SetupTarget = { kind: 'create'; weekly?: boolean } | { kind: 'join'; game: GameSummary };
+type SetupTarget = { kind: 'create'; weekly?: boolean; test?: boolean };
 
 /**
  * Главное меню — п. 11.1: только текстовые ссылки.
@@ -222,7 +219,9 @@ export function MainMenu({
   const [raceName, setRaceName] = useState(initial.raceName);
   const [raceTraits, setRaceTraits] = useState<string[]>(initial.raceTraits);
   const [gameName, setGameName] = useState(initial.gameName);
-  const [galaxySize, setGalaxySize] = useState(initial.galaxySize || defaultSize);
+  // Новичку (ролевая модель, 25.10.2026) запомненная большая галактика не открыта — тогда умолчание.
+  const [galaxySize, setGalaxySize] = useState(
+    initial.galaxySize && galaxyAllowed(initial.galaxySize) ? initial.galaxySize : defaultSize);
   // Случайные события — п. 11.1: в MOO II их выключают в окне новой игры, и здесь тоже.
   const [galacticEvents, setGalacticEvents] = useState(true);
   // Сколько империй в партии — п. 3: там же, в окне новой игры.
@@ -277,7 +276,9 @@ export function MainMenu({
   const [waitingAccounts, setWaitingAccounts] = useState(0);
   /** Сообщения о проблемах, ждущие разбора, — число у ссылки хозяина (field-backlog, пункт 157). */
   const [waitingProblems, setWaitingProblems] = useState(0);
+  const [mailHealth, setMailHealth] = useState<RegistrationHealth | null>(null);
   const problemsOpen = screen === 'problems';
+  const visitorsOpen = screen === 'visitors';
   const foundersOpen = screen === 'founders';
   /** Окно «Сообщить о проблеме» — field-backlog, пункт 157. */
   const [reporting, setReporting] = useState(false);
@@ -318,13 +319,16 @@ export function MainMenu({
   const [, setAccountVersion] = useState(0);
   useEffect(() => {
     const stored = readAccount();
-    if (!guest || !stored) {
+    // Не только гостю (25.10.2026): ступень доступа назначает администратор, и игрок должен увидеть её — знак,
+    // меню отца-основателя, открытые галактики — без нового входа.
+    if (!stored) {
       return;
     }
     gameApi
       .currentAccount()
       .then((fresh) => {
-        if (fresh.role !== stored.account.role) {
+        if (fresh.role !== stored.account.role || fresh.tier !== stored.account.tier
+          || (fresh.entitlements ?? []).join() !== (stored.account.entitlements ?? []).join()) {
           writeAccount({ ...stored, account: fresh });
           setAccountVersion((version) => version + 1);
         }
@@ -334,34 +338,14 @@ export function MainMenu({
   // Знамя — п. 3.2: последнее выбранное подставляется при следующем входе в партию.
   const [banner, setBanner] = useState<BannerCode | null>(null);
   /*
-    Цвета тех, кто уже сидит в чужой партии: их знамёна на экране выбора гаснут. Список
-    открытых игр состава не несёт, поэтому он берётся запросом в миг входа — а на создание
-    своей партии занятых знамён нет вовсе.
+    Цвета тех, кто уже сидит в партии: их знамёна на экране выбора гаснут. Вход в чужую
+    идёт теперь сразу в лобби (20.12.2026), и занятые гаснут там; на создание своей
+    партии занятых знамён нет вовсе.
   */
-  const [takenColors, setTakenColors] = useState<string[]>([]);
-  useEffect(() => {
-    if (setup?.kind !== 'join') {
-      setTakenColors([]);
-      return;
-    }
-    let alive = true;
-    gameApi
-      .getGame(setup.game.id)
-      .then((details) => {
-        if (alive) {
-          setTakenColors(details.players.map((player) => player.color).filter(Boolean));
-        }
-      })
-      // Не узнали — экран покажет все знамёна, а занятое отклонит сервер словами.
-      .catch(() => undefined);
-    return () => {
-      alive = false;
-    };
-  }, [setup]);
 
   // Счётчик запросов: пока страница открыта, его не трогаем — она сама показывает список.
   useEffect(() => {
-    if (account?.role !== 'ADMIN' || accountsOpen || requestsOpen) {
+    if (!administers(account) || accountsOpen || requestsOpen) {
       return;
     }
     let cancelled = false;
@@ -393,16 +377,37 @@ export function MainMenu({
       .founderPage()
       .then((page) => {
         setFoundersLink(page === undefined ? 'none' : page.published ? 'published' : 'draft');
-        const holder = (account?.entitlements ?? []).some((kind) => kind === 'FOUNDER' || kind === 'EARLY_ACCESS');
+        // Пакет уже есть у ступеней «всё, кроме администрирования» (ролевая модель, 25.10.2026).
+        const holder = (account?.entitlements ?? []).some((kind) => ['FOUNDER', 'CO_FOUNDER', 'ALPHA_TESTER'].includes(kind));
         setOffer(purchasable(page) && !!account && account.role !== 'GUEST' && !holder && offerDue());
       })
       .catch(() => setFoundersLink('none'));
   };
   useEffect(refreshFounders, [account?.role]);
 
+  /*
+    Почта и регистрация (27.10.2026): 26.10 Gmail отозвал пароль приложения, и новые игроки не могли
+    зарегистрироваться, а узнали об этом только из ручной проверки. Администратор видит сбой плашкой при каждом
+    заходе в меню и раз в пять минут, пока меню открыто, — письмом о сбое почты не сообщить.
+  */
+  useEffect(() => {
+    if (!administers(account)) {
+      setMailHealth(null);
+      return;
+    }
+    let cancelled = false;
+    const ask = () => gameApi.registrationHealthDetail().then((health) => !cancelled && setMailHealth(health)).catch(() => undefined);
+    ask();
+    const timer = window.setInterval(ask, 5 * 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [account?.role, account?.entitlements?.join()]);
+
   // Счётчик сообщений о проблемах — тем же правилом, что и счётчик запросов.
   useEffect(() => {
-    if (account?.role !== 'ADMIN' || problemsOpen) {
+    if (!administers(account) || problemsOpen) {
       return;
     }
     let cancelled = false;
@@ -423,6 +428,12 @@ export function MainMenu({
     setBanner(value.banner);
     setSetup(null);
 
+    if (target.kind === 'create' && target.test) {
+      // Настройки тестовой партии назначает сервер (`GameService.createTestGame`); здесь — те же, чтобы экран не спорил.
+      onCreate({ gameName: 'Test game', galaxySize: 'SMALL', galacticEvents: false, totalPlayers: 1, council: false,
+        wardenholdVictory: false, mightVictory: false, test: true, ...value });
+      return;
+    }
     if (target.kind === 'create' && target.weekly) {
       // Условия недели назначает сервер (`WeeklyGalaxyRules`); здесь — те же, чтобы экран не спорил.
       onCreate({ gameName: t('weekly.gameName'), galaxySize: 'SMALL', galacticEvents: true, totalPlayers: 4,
@@ -440,7 +451,6 @@ export function MainMenu({
             galaxyFeature, aiSkill, ...value });
       return;
     }
-    onJoin({ gameId: target.game.id, ...value });
   };
 
   return (
@@ -476,7 +486,7 @@ export function MainMenu({
         не закрывает. Редактор цен до сих пор был виден всем — у кого он запомнился
         открытым, тот увидел бы его снова и без ссылки.
       */}
-      {costsOpen && account?.role === 'ADMIN' ? (
+      {costsOpen && administers(account) ? (
         <RaceCostEditor onClose={() => setScreen(null)} />
       ) : null}
       {/*
@@ -484,18 +494,19 @@ export function MainMenu({
         (ссылка при имени вошедшего и ссылка в списке до партии), но экран один: действие
         там одно и то же, и второй такой же список разъезжался бы с первым.
       */}
-      {accountsOpen && account?.role === 'ADMIN' ? (
+      {accountsOpen && administers(account) ? (
         <RegistrationRequestsScreen mode="search" onClose={() => setScreen(null)} />
       ) : null}
-      {requestsOpen && account?.role === 'ADMIN' ? (
+      {requestsOpen && administers(account) ? (
         <RegistrationRequestsScreen mode="requests" onClose={() => setScreen(null)} />
       ) : null}
-      {problemsOpen && account?.role === 'ADMIN' ? <ProblemReportsScreen onClose={() => setScreen(null)} /> : null}
+      {problemsOpen && administers(account) ? <ProblemReportsScreen onClose={() => setScreen(null)} /> : null}
+      {visitorsOpen && administers(account) ? <VisitorsScreen onClose={() => setScreen(null)} /> : null}
       {foundersOpen ? (
-        <FoundersScreen isAdmin={account?.role === 'ADMIN'} onClose={() => { setScreen(null); refreshFounders(); }} />
+        <FoundersScreen isAdmin={administers(account)} onClose={() => { setScreen(null); refreshFounders(); }} />
       ) : null}
       {/* Демонстрационная сцена: трёхмерная схема Млечного Пути на сто элементов. */}
-      {milkyWayOpen && account?.role === 'ADMIN' ? <MilkyWayScreen onClose={() => setScreen(null)} /> : null}
+      {milkyWayOpen && administers(account) ? <MilkyWayScreen onClose={() => setScreen(null)} /> : null}
       {/*
         Окно новой игры — п. 3: настройки партии спрашиваются до выбора расы, как в
         MOO II, где New Game Menu стоит перед Race Selection.
@@ -544,10 +555,10 @@ export function MainMenu({
           onCancel={() => setScreen(null)}
         />
       ) : null}
-      {balanceOpen && account?.role === 'ADMIN' ? (
+      {balanceOpen && administers(account) ? (
         <BalanceRunScreen onClose={() => setScreen(null)} />
       ) : null}
-      {orionometerOpen && account?.role === 'ADMIN' ? (
+      {orionometerOpen && administers(account) ? (
         <OrionometerScreen onClose={() => setScreen(null)} />
       ) : null}
       {screen === 'spectate' ? <SpectateScreen onClose={() => setScreen(null)} /> : null}
@@ -562,7 +573,7 @@ export function MainMenu({
           }}
         />
       ) : null}
-      {screen === 'soundlab' && account?.role === 'ADMIN' ? (
+      {screen === 'soundlab' && administers(account) ? (
         <SoundLabScreen onClose={() => setScreen(null)} />
       ) : null}
       {/*
@@ -601,16 +612,17 @@ export function MainMenu({
       ) : null}
       {setup ? (
         <RaceSetupFlow
-          title={setup.kind === 'create' ? t('menu.setup.new') : t('menu.setup.join', { name: setup.game.name })}
-          confirmLabel={setup.kind === 'create' ? t('menu.setup.create') : t('menu.setup.confirmJoin')}
+          title={t('menu.setup.new')}
+          confirmLabel={t('menu.setup.create')}
           playerName={playerName}
           homeStarName={homeStarName}
           raceName={raceName}
           raceTraits={raceTraits}
           banner={banner}
-          takenColors={takenColors}
+          takenColors={[]}
           onConfirm={(value) => confirmSetup(setup, value)}
           onClose={() => setSetup(null)}
+          customOnly={setup.kind === 'create' && setup.test === true}
         />
       ) : null}
       {/*
@@ -622,6 +634,16 @@ export function MainMenu({
         На узком экране колонка обложки встаёт над меню и картинку прячет: меню важнее.
       */}
       <div className="my-auto flex w-full max-w-7xl flex-col gap-8 lg:flex-row lg:items-start">
+      {/*
+        СОЦПАНЕЛЬ СЛЕВА ОТ КОСМОНАВТА (22.12.2026, требование хозяина проекта): список
+        игроков с онлайн-статусами, друзья, мьют и чат — в стартовой сцене, чтобы каждый
+        онлайн видел каждого онлайн ещё до партии. В DOM она после колонки обложки:
+        на узком экране порядок — заголовок, панель, меню; на широком «lg:order-first»
+        ставит панель левее космонавта, как велено.
+      */}
+      <div className="lg:order-first">
+        <SocialPanel />
+      </div>
       <aside className="w-full lg:sticky lg:top-6 lg:w-[30rem] lg:flex-none">
         {/* Название игры вдвое крупнее (07.10.2026, решение хозяина проекта). */}
         <h1>
@@ -663,6 +685,8 @@ export function MainMenu({
               <div className="flex flex-wrap items-baseline justify-end gap-x-4">
                 <span className="text-22 text-white">
                   {guest ? t('account.guest.name', { n: account.name }) : account.name || account.login}
+                  {/* Знак ступени (ролевая модель, 25.10.2026): у гостя имя уже говорит «Гость». */}
+                  {guest ? null : <TierMark tier={account.role === 'ADMIN' ? 'FOUNDER' : account.tier} />}
                 </span>
                 {!guest && (account.email ?? (account.login.includes('@') ? account.login : '')) ? (
                   <span className="text-14 text-ink-soft">{account.email ?? account.login}</span>
@@ -670,12 +694,16 @@ export function MainMenu({
                 {/*
                   Роль переводится здесь, а не берётся из roleLabel: тот пришёл на языке
                   запроса входа и лежит в localStorage — переключение языка его бы не тронуло.
-                  У гостя роль уже названа в имени («Гость 4821») — второй раз незачем.
+                  У гостя роль уже названа в имени («Гость 4821») — второй раз незачем. У игрока вместо роли —
+                  ступень доступа (ролевая модель, 25.10.2026): «Игрок» теперь платная ступень, и новичок под этим
+                  словом решил бы, что она у него есть.
                 */}
                 {guest ? null : (
                   <span className="text-11 text-ink-faint">
-                    {t(account.role === 'ADMIN' ? 'account.role.ADMIN'
-                      : account.role === 'MODERATOR' ? 'account.role.MODERATOR' : 'account.role.PLAYER')}
+                    {account.role === 'ADMIN' ? t('account.role.ADMIN')
+                      : account.role === 'MODERATOR' ? t('account.role.MODERATOR')
+                      : account.tier === 'NOVICE' || !account.tier ? t('accounts.tier.novice')
+                      : t(`profile.entitlement.${account.tier}` as Key)}
                   </span>
                 )}
               </div>
@@ -798,8 +826,18 @@ export function MainMenu({
               </MenuButton>
             ) : null}
 
-            {account?.role === 'ADMIN' ? (
+            {administers(account) ? (
               <>
+                {mailHealth?.status === 'DOWN' ? (
+                  <div className="border border-red-800 bg-red-950/40 px-3 py-2 text-12 text-danger" role="alert">
+                    <div className="font-semibold">
+                      <span aria-hidden className="mr-1">⚠</span>
+                      {t('menu.mailDown', { since: new Date(mailHealth.since).toLocaleString(locale()) })}
+                    </div>
+                    {mailHealth.reason ? <div className="mt-1 break-words text-ink-soft">{mailHealth.reason}</div> : null}
+                    <div className="mt-1 text-ink-soft">{t('menu.mailDown.fix')}</div>
+                  </div>
+                ) : null}
                 {/*
                   Модерация — п. 3.1 и пункт 157: учётные записи с поиском, заявки на регистрацию,
                   ждущие ручного подтверждения, и сообщения о проблемах. Число у группы — сколько
@@ -818,6 +856,8 @@ export function MainMenu({
                   <MenuButton badge={waitingProblems} onClick={() => setScreen('problems')}>
                     {t('menu.problems')}
                   </MenuButton>
+                  {/* Посетители блога разработчика — backlog-promo, пункт 62: рядом с сообщениями — тоже «кто пришёл и как». */}
+                  <MenuButton onClick={() => setScreen('visitors')}>{t('menu.visitors')}</MenuButton>
                 </MenuGroup>
 
                 {/*
@@ -843,6 +883,13 @@ export function MainMenu({
                     {demoBusy ? t('menu.demo.busy') : t('menu.demo')}
                   </MenuButton>
                   <MenuButton onClick={() => setScreen('milkyway')}>{t('menu.milkyway')}</MenuButton>
+                  {/*
+                    Тестовая партия (25.10.2026, решение хозяина проекта): сверка формул производства и населения с
+                    оригиналом — своя раса, малая галактика без ИИ, у родного мира бесплодный мир и Гайя.
+                  */}
+                  <MenuButton tip={t('menu.testGame.hint')} onClick={() => setSetup({ kind: 'create', test: true })}>
+                    {t('menu.testGame')}
+                  </MenuButton>
                   <MenuHeading>{t('menu.admin.design')}</MenuHeading>
                   <MenuButton onClick={() => setScreen('costs')}>{t('menu.costs')}</MenuButton>
                   <MenuHeading>{t('menu.admin.balance')}</MenuHeading>
@@ -916,7 +963,7 @@ export function MainMenu({
                   key={game.id}
                   game={game}
                   together={together[game.id]}
-                  onJoin={() => setSetup({ kind: 'join', game })}
+                  onJoin={() => onJoin({ gameId: game.id })}
                   canJoin={game.humanPlayers < game.maxHumanPlayers}
                 />
               ))}
@@ -926,7 +973,7 @@ export function MainMenu({
         )}
 
         {/* Признаки живой игры — пункт 45: пока только администратору и модератору. */}
-        {account?.role === 'ADMIN' || account?.role === 'MODERATOR' ? <LiveStats /> : null}
+        {administers(account) || account?.role === 'MODERATOR' ? <LiveStats /> : null}
         {/*
           Номер версии — field-backlog, пункт 159: его называют в каждом сообщении о проблеме,
           а по нему открывается весь список «что нового». Внизу и тихо: смотрят на него редко,
@@ -949,13 +996,19 @@ export function MainMenu({
           Сообщить о проблеме — field-backlog, пункт 157: в правом нижнем углу сцены, а не пунктом
           меню (07.10.2026, решение хозяина проекта). Место свободное, и сцену ссылка не сдвигает.
         */}
-        <button
-          type="button"
-          className="link-quiet fixed bottom-3 right-4 z-10 text-13 text-ink-dim hover:text-accent"
-          onClick={() => setReporting(true)}
-        >
-          {t('problem.open')}
-        </button>
+        <div className="fixed bottom-3 right-4 z-10 flex gap-4 text-13">
+          {/* Трекер задач и ошибок (25.10.2026) — зарегистрированным. */}
+          {account && account.role !== 'GUEST' ? (
+            <a className="link-quiet text-ink-dim hover:text-accent" href="/issues">{t('issues.title')}</a>
+          ) : null}
+          <button
+            type="button"
+            className="link-quiet text-ink-dim hover:text-accent"
+            onClick={() => setReporting(true)}
+          >
+            {t('problem.open')}
+          </button>
+        </div>
         {reporting ? <ProblemReportDialog screen="menu" onClose={() => setReporting(false)} /> : null}
       </div>
       </div>

@@ -147,9 +147,11 @@ public class ExpeditionService {
                 row.getColonists() / Math.max(1, row.getShips()));
 
         target.setOwnerPlayerId(player.getId());
+        target.setCapturedTurn(null);
         target.setPopulation(settlers);
         target.setJobs(populationCalculator.defaultJobs(target.getClimate(), settlers));
-        target.setProjectCode(ColonyProject.TRADE_GOODS);
+        // Ничего не выбрано — колония копит (21.10.2026).
+        target.setProjectCode(ColonyProject.STORAGE);
         target.setProjectPoints(0);
         target.setColonyBaseReady(Boolean.FALSE);
         planetRepository.save(target);
@@ -190,6 +192,7 @@ public class ExpeditionService {
                 "fleet.noOutpostShip");
 
         target.setOwnerPlayerId(player.getId());
+        target.setCapturedTurn(null);
         target.setPopulation(0);
         target.setJobs(PopulationJobs.NONE);
         target.setProjectCode(null);
@@ -225,6 +228,10 @@ public class ExpeditionService {
         // Пакт о ненападении и союз держат руки связанными — та же проверка, что у
         // соседского десанта и у боя флотов (п. 15).
         diplomacyService.requireAttackAllowed(player.getId(), target.getOwnerPlayerId());
+        // Орбита за врагом — десант не садится (журнал задач, пункт 40): сперва бой за систему.
+        if (Boolean.TRUE.equals(fleetService.orbitHeldAgainst(player.getId(), target.getStarSystem().getId()))) {
+            throw new ConflictException("invasion.orbitHeld", target.getName());
+        }
 
         // Садятся ВСЕ транспорты флота, а не одна строка (03.10.2026): у флота бывает два
         // проекта транспорта — старый и вытеснивший его, — и прежде высаживалась лишь первая
@@ -301,7 +308,7 @@ public class ExpeditionService {
 
         target.setOwnerPlayerId(player.getId());
         target.setJobs(PopulationJobs.NONE);
-        target.setProjectCode(ColonyProject.TRADE_GOODS);
+        target.setProjectCode(ColonyProject.STORAGE);
         target.setProjectPoints(0);
         target.setHomeworld(Boolean.FALSE);
         // Подчинённая колония теряет столицу, как и захваченная, — п. 10.1.

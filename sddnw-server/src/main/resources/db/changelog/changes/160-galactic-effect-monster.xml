@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Чудище налёта на подлёте (23.10.2026, журнал, пункт 45): налёт стал событием с отсчётом, и строке нужно
+        помнить, кто летит — амёба, кристалл, угорь, гидра или дракон. Пусто у прочих событий.
+    -->
+    <changeSet id="160-01-galactic-effect-monster" author="sddnw">
+        <addColumn tableName="galactic_effect">
+            <column name="monster_code" type="varchar(16)"/>
+        </addColumn>
+    </changeSet>
+</databaseChangeLog>

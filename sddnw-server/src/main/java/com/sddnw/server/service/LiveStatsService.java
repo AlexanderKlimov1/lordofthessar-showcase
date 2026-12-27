@@ -113,10 +113,11 @@ public class LiveStatsService {
         return (int) byGame.values().stream()
                 .filter(table -> table.size() >= 2)
                 .flatMap(List::stream)
-                .filter(player -> {
-                    OffsetDateTime last = presence.lastAction(player.getId());
-                    return last != null && Duration.between(last, now).toMinutes() < ONLINE_MINUTES;
-                })
+                // actedWithin, а не lastAction: чтение счётчика не должно ставить людям
+                // присутствие — иначе первый же взгляд на метрику «оживлял» брошенные
+                // партии (25.12.2026, «в сетевых партиях сейчас 12», когда никто не играет).
+                .filter(player -> Boolean.TRUE.equals(
+                        presence.actedWithin(player.getId(), Duration.ofMinutes(ONLINE_MINUTES))))
                 .count();
     }
 }

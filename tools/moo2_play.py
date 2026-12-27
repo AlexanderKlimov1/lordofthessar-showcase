@@ -22,6 +22,10 @@
 
 Запуск (из корня проекта, при запущенной игре или с поднятием её):
     python tools\\moo2_play.py --turns 40
+
+Остановить, не теряя партии: создать файл tools\\moo2-scenes\\play-stop — дойдя до карты, инструмент сохранится и
+выйдет. Сохраняется он и сам, каждые --save-every ходов (по умолчанию 10). DOSBox поднимается отдельно от
+инструмента (`moo2_probe.spawn_detached`), поэтому и остановка инструмента игру не закрывает.
 """
 
 import argparse
@@ -189,6 +193,11 @@ def signed_number(line):
     return -int(digits) if minus else int(digits)
 
 
+#: Метки памяти партии: главный мир и заказанные колониальные корабли.
+HOME_MARK = 'home='
+COLONY_SHIP_MARK = 'colony-ship-'
+
+
 def load_state():
     """Закрытые нужды текущей партии; нет файла — партия начата с чистого листа."""
     if not os.path.exists(STATE):
@@ -227,6 +236,11 @@ class Game:
         # инструменту взять их неоткуда — на экране выбора видно только текущий уровень.
         # Поэтому они и лежат файлом: партия переживает перезапуск, память должна тоже.
         self.taken, self.wanted = load_state()
+        # ГЛАВНЫЙ МИР и счёт колониальных кораблей (23.10.2026, порядок хозяина проекта): лаборатория строится
+        # только на главном мире, колониальные корабли — 2–3 штуки. Лежат в памяти партии метками, чтобы пережить
+        # перезапуск: главный мир — та колония, что первой взялась за лабораторию.
+        self.home = next((mark[len(HOME_MARK):] for mark in self.taken if mark.startswith(HOME_MARK)), None)
+        self.colony_ships = sum(1 for mark in self.taken if mark.startswith(COLONY_SHIP_MARK))
         # Казна на последний известный ход. Её читает список колоний каждый ход, а нужна
         # она в другом месте — при встрече с лидером, где своего числа на экране нет.
         self.credits = None
@@ -894,7 +908,9 @@ def manage_one(game, book, name, spot, totals, buy_if, want_freighters):
         # Меняем только базу и только на основание. Всякую другую стройку по-прежнему не
         # трогаем: заход раз в несколько ходов иначе сбрасывал бы в начало длинную стройку,
         # которую никто не просил менять.
-        upgrade, where = (rules.first(rules.FOUNDATION, offered)
+        # Лаборатория — только главному миру (порядок хозяина проекта): прочим колониям база уступает лишь фабрике.
+        home = game.home is None or game.home == name
+        upgrade, where = (rules.first(rules.FOUNDATION if home else ['Automated Factory'], offered)
                           if rules.matches(what, rules.COLONY_BASE) else (None, None))
         if upgrade:
             game.say('    %s: «%s» уступает место — строим «%s», вложенное уходит ему'
@@ -910,10 +926,16 @@ def manage_one(game, book, name, spot, totals, buy_if, want_freighters):
         # Основание ещё не в руках, если хоть одна из двух нужд не закрыта: закрытая
         # значит, что здание видели в списке стройки, то есть технология изучена.
         pending = not FOUNDATION_KNOWN <= game.taken
+        home = game.home is None or game.home == name
         what, where, why = rules.choose_project(offered, totals.get('hungry', False),
                                                 want_freighters,
                                                 game.warships < rules.SCOUTS_AT_ONCE,
-                                                pending)
+                                                pending, home=home, colony_ships=game.colony_ships)
+        if what and game.home is None and rules.matches(what, 'Research Lab'):
+            game.home = name
+            game.taken.add(HOME_MARK + name)
+            save_state(game.taken, game.wanted)
+            game.say('    %s — главный мир: здесь лаборатория' % name)
         if what:
             game.say('    %s: строим «%s» — %s' % (name, what, why))
             clear_queue(game)
@@ -1081,8 +1103,9 @@ def send_fleets(game, book, image):
     закрыть его пробуем самым безобидным — Esc. Выйдет — отправка состоится; не выйдет —
     снимок скажет, на что нажимать, и это будет знание, а не догадка.
     """
-    if not game.warships:
-        return False
+    # Счётчик построенного здесь не годится (23.10.2026): он ведёт только корабли, заказанные ЭТИМ запуском, а
+    # стартовых разведчиков оригинала и построенное до загрузки сохранения не знает — и флот не уходил никогда.
+    # Есть ли кому лететь, говорит сама карта: значки флота у своих звёзд.
     icons = fleet_icons(image)
     targets = chart.unexplored(image)
     if not icons or not targets:
@@ -1245,6 +1268,10 @@ def manage_colonies(game, book, builds=True):
         freighter = freighter or bool(what and rules.matches(what, rules.FREIGHTERS))
         if what and any(rules.matches(what, hull) for hull in rules.WARSHIPS):
             game.warships += 1
+        if what and rules.matches(what, rules.COLONY_SHIP):
+            game.colony_ships += 1
+            game.taken.add('%s%d' % (COLONY_SHIP_MARK, game.colony_ships))
+            save_state(game.taken, game.wanted)
         if spare is None and what and not any(rules.matches(what, endless)
                                               for endless in rules.ENDLESS):
             spare = (name, spot, what)
@@ -1336,7 +1363,8 @@ def place_colony_base(game, book):
     проверка: окно закрылось — база села.
     """
     image = game.look()
-    targets = chart.planets(image)
+    # Планеты любого цвета (23.10.2026): тёплый отбор не видел серых и голубых, и база на такую не садилась.
+    targets = chart.solid_planets(image) or chart.planets(image)
     if not targets:
         game.say('    базу сажать некуда: планет на схеме не видно')
         game.tap(BASE_TARGET_CLOSE, wait=1.4)
@@ -1381,7 +1409,42 @@ def dismiss(game, before):
     return False
 
 
-def play(game, book, turns, save_once=False, load_once=False, save_at=0):
+#: Кнопка AUTO на поле боя оригинала — та же, что в таблице сцен (`scenes.json`, сцена battle).
+BATTLE_AUTO = (301, 374)
+#: Сколько кадров боя снимать самое большее и с каким шагом: бой на AUTO идёт минуту-две.
+BATTLE_FRAMES = 400
+BATTLE_STEP = 0.35
+
+
+def capture_battle(game, book, image):
+    """
+    Снимает бой оригинала кадр за кадром: первый кадр — поле до хода (кто против кого), затем AUTO, и кадры, пока
+    поле боя на экране. Каждый бой — своя папка; что в ней за бой (чудище или флот), видно по первому кадру.
+    """
+    folder = os.path.join(probe.SCENES_DIR, 'battles', time.strftime('%Y%m%d-%H%M%S'))
+    os.makedirs(folder, exist_ok=True)
+    image.save(os.path.join(folder, '000.png'))
+    game.tap(BATTLE_AUTO, wait=0.3)
+    frames = 1
+    for index in range(1, BATTLE_FRAMES):
+        shot = game.look()
+        shot.save(os.path.join(folder, '%03d.png' % index))
+        frames += 1
+        # Ушли ли с поля — раз в десять кадров: узнавание сцены дороже снимка.
+        if index % 10 == 0:
+            where, _ = game.scene(book, shot)
+            if where != 'battle':
+                break
+        time.sleep(BATTLE_STEP)
+    game.say('    бой снят: %d кадров в %s' % (frames, folder))
+
+
+#: Файл-просьба остановиться (23.10.2026): увидев его на карте, инструмент сохраняет партию и выходит сам. Убитый
+#: посреди хода, он терял всё после последнего сохранения; так останавливаются и записыватель, и пульт.
+STOP_FILE = os.path.join(probe.SCENES_DIR, 'play-stop')
+
+
+def play(game, book, turns, save_once=False, load_once=False, save_at=0, save_every=0):
     """Ход за ходом: сцену узнали, нужное сделали, остальное — по таблице сцен."""
     turn = 0
     for step in range(1, turns * 6 + 1):
@@ -1416,13 +1479,29 @@ def play(game, book, turns, save_once=False, load_once=False, save_at=0):
             game.say('%03d. лидер предлагает службу' % step)
             leader_offer(game)
             continue
+        # БОЙ СНИМАЕТСЯ ЦЕЛИКОМ (23.10.2026, журнал, пункт 44 и 45): как гибнут чудища и что творится на поле, источники
+        # не сохранили, и смотреть можно только в самом оригинале. Кадры — в tools/moo2-scenes/battles/<время>/.
+        if name == 'battle':
+            game.say('%03d. бой — снимаем' % step)
+            capture_battle(game, book, image)
+            continue
         if name == 'colony-base-target':
             game.say('%03d. готова колониальная база — выбираем планету' % step)
             place_colony_base(game, book)
             continue
         if name == 'galaxy-map':
+            if os.path.exists(STOP_FILE):
+                os.remove(STOP_FILE)
+                game.say('%03d. просят остановиться — сохраняемся и выходим' % step)
+                save_game(game)
+                break
             turn += 1
             game.say('%03d. ход %d' % (step, turn))
+            # СОХРАНЕНИЕ КАЖДЫЕ save_every ХОДОВ (23.10.2026): прежде партия сохранялась один раз, и всё после него
+            # терялось с любой остановкой. Ячейка одна и та же — в ней всегда последнее.
+            if save_every and turn % save_every == 0:
+                save_game(game)
+                continue
             if turn % BUILD_EVERY == 1:
                 manage_colonies(game, book)
                 continue
@@ -1482,12 +1561,17 @@ def main():
                              'пробовать новое управление надо с готовой партии, а не с нуля')
     parser.add_argument('--load', action='store_true',
                         help='поднять свою ячейку вместо новой партии')
+    parser.add_argument('--save-every', type=int, default=10,
+                        help='сохраняться каждые столько ходов (0 — не сохраняться); ячейка своя, в ней последнее')
     parser.add_argument('--fresh', action='store_true',
                         help='новая партия: забыть, какие нужды были закрыты')
     args = parser.parse_args()
 
     if args.fresh and os.path.exists(STATE):
         os.remove(STATE)
+    # Просьба остановиться, оставшаяся от прошлого раза, — не просьба этому запуску.
+    if os.path.exists(STOP_FILE):
+        os.remove(STOP_FILE)
     if args.no_launch:
         hwnd, title = probe.find_window()
         if not hwnd:
@@ -1498,7 +1582,7 @@ def main():
     game.say('окно игры: %s' % title)
     book = probe.read_scenes()
     played = play(game, book, args.turns,
-                  save_once=args.save, load_once=args.load, save_at=args.save_at)
+                  save_once=args.save, load_once=args.load, save_at=args.save_at, save_every=args.save_every)
     game.say('сыграно ходов: %d' % played)
     with open(REPORT, 'w', encoding='utf-8', newline='\n') as file:
         file.write('\n'.join(game.log) + '\n')

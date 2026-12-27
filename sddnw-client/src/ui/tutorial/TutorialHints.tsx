@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { progressKey } from '../progressLabel';
 
 import { useT } from '../../i18n';
 import { useGameStore } from '../../state/gameStore';
 import { clearTutorial, readTutorial, writeTutorial } from '../../state/session';
-import { TUTORIAL_STEPS } from './tutorialSteps';
+import { TUTORIAL_STEPS, currentAction } from './tutorialSteps';
+import { TutorialPointer } from './TutorialPointer';
 import { funnelStep } from '../../state/funnel';
 import { useModalOpen } from '../useModalEscape';
 import { dismissHint, isDismissed, noviceHintsOn, TUTORIAL_HINT, useHints } from '../../state/hints';
@@ -51,6 +51,18 @@ export function TutorialHints() {
   }, [modal]);
 
   const mine = saved !== null && gameId !== null && saved.gameId === gameId;
+  /*
+    Перерисовка дважды в секунду, пока идёт обучение (26.10.2026): часть примет действий — на странице, а не в
+    хранилище (открыто ли окно стройки), и без неё указка застревала бы на сделанном.
+  */
+  const [, setBeat] = useState(0);
+  useEffect(() => {
+    if (!mine) {
+      return undefined;
+    }
+    const timer = window.setInterval(() => setBeat((beat) => beat + 1), 500);
+    return () => window.clearInterval(timer);
+  }, [mine]);
   const step = mine ? Math.min(saved.step, TUTORIAL_STEPS.length) : 0;
   const current = mine && step < TUTORIAL_STEPS.length ? TUTORIAL_STEPS[step] : null;
   // Шаг обучения — в воронку (field-backlog, пункт 2): на каком шаге подсказок ушли.
@@ -81,6 +93,16 @@ export function TutorialHints() {
   if (!mine || silenced) {
     return null;
   }
+
+  /*
+    Действия шага по одному щелчку и их номера «шаг.действие» (26.10.2026): номер стоит и в карточке, и у курсора
+    указки, чтобы игрок видел, какой из шагов он сейчас осваивает.
+  */
+  const fitting = current ? current.actions.filter((action) => action.when?.(state) ?? true) : [];
+  const action = current ? currentAction(current, state) : null;
+  const actionIndex = action ? fitting.indexOf(action) : -1;
+  const number = `${step + 1}.${actionIndex + 1}`;
+  const pointer = action && !saved!.hidden ? <TutorialPointer action={action} number={number} /> : null;
 
   const finish = () => {
     clearTutorial();
@@ -119,14 +141,17 @@ export function TutorialHints() {
   */
   if (modal && !peek) {
     return (
-      <button
-        type="button"
-        className="link fixed bottom-2 left-2 z-[45] max-w-[22rem] truncate border border-space-600 bg-space-900/90 px-3 py-1 text-left text-11"
-        onClick={() => setPeek(true)}
-      >
-        <span className="uppercase tracking-[0.2em] text-accent">{t('tutorial.badge')}</span>{' '}
-        {done ? t('tutorial.done.title') : t(current.title)}
-      </button>
+      <>
+        <button
+          type="button"
+          className="link fixed bottom-2 left-2 z-[45] max-w-[28rem] truncate border border-space-600 bg-space-900/90 px-3 py-1 text-left text-13"
+          onClick={() => setPeek(true)}
+        >
+          <span className="uppercase tracking-[0.2em] text-accent">{t('tutorial.badge')}</span>{' '}
+          {done ? t('tutorial.done.title') : action ? `${number} ${t(action.text)}` : t(current.title)}
+        </button>
+        {pointer}
+      </>
     );
   }
 
@@ -142,7 +167,9 @@ export function TutorialHints() {
     закрывать обучение, не читая.
   */
   return (
-    <aside className="fixed bottom-24 left-6 z-[45] w-80 border border-space-600 bg-space-900/95 p-4 shadow-lg">
+    <>
+    {pointer}
+    <aside className="fixed bottom-24 left-6 z-[45] w-96 max-w-[calc(100vw-3rem)] border border-space-600 bg-space-900/95 p-4 shadow-lg">
       <div className="mb-2 flex items-baseline justify-between gap-3">
         <span className="text-11 uppercase tracking-[0.2em] text-accent">
           {t('tutorial.badge')}
@@ -150,27 +177,48 @@ export function TutorialHints() {
         <span className="text-11 text-ink-faint">
           {done
             ? t('tutorial.done.badge')
-            : (() => {
-                // До половины — «шаг N из M», с половины — «осталось шагов» (пункт 52). Шаги до
-                // карты (раса, знамя, вход в партию) уже сделаны и считаются (пункт 53).
-                const given = saved?.given ?? 0;
-                const total = TUTORIAL_STEPS.length + given;
-                const label = progressKey(step + given, total, { done: 'tutorial.step', left: 'tutorial.stepsLeft' });
-                return t(label.key, { n: step + given + 1, left: label.left, total });
-              })()}
+            // Номер — тот же, что в списке шагов ниже (26.10.2026): прежде шапка считала и шаги до карты (раса,
+            // знамя, пункт 53), и «шаг 3 из 7» стоял над пунктом «2.» списка.
+            : t('tutorial.step', { n: step + 1, total: TUTORIAL_STEPS.length })}
         </span>
       </div>
 
-      <h2 className="mb-1 text-sm font-semibold text-ink-bright">
-        {done ? t('tutorial.done.title') : t(current.title)}
-      </h2>
+      {/*
+        Все шаги обучения списком с номерами (26.10.2026): пройденные — с галочкой, текущий раскрыт до действий
+        «шаг.действие», и то, что делать сейчас, выделено — ровно его показывает курсор указки.
+      */}
+      <ol className="mb-2 space-y-0.5 text-13">
+        {TUTORIAL_STEPS.map((goal, index) => (
+          <li key={goal.title} className={index === step ? 'text-ink-bright' : index < step ? 'text-ink-faint' : 'text-ink-dim'}>
+            <span className={'inline-block w-5 ' + (index < step ? 'text-good' : index === step ? 'text-accent' : '')}>
+              {index < step ? '✓' : `${index + 1}.`}
+            </span>
+            <span className={index === step ? 'font-semibold' : ''}>{t(goal.title)}</span>
+            {index === step && fitting.length > 0 ? (
+              <ol className="ml-5 mt-0.5 space-y-0.5">
+                {fitting.map((one, at) => {
+                  const now = one === action;
+                  const made = !now && (one.done?.(state) ?? false);
+                  return (
+                    <li key={`${one.text}-${at}`} className={now ? 'text-accent' : made ? 'text-ink-faint' : 'text-ink-soft'}>
+                      <span className="inline-block w-8">{made ? '✓' : `${index + 1}.${at + 1}`}</span>
+                      {now ? '▸ ' : ''}{t(one.text)}
+                    </li>
+                  );
+                })}
+              </ol>
+            ) : null}
+          </li>
+        ))}
+      </ol>
+      {done ? <h2 className="mb-1 text-sm font-semibold text-ink-bright">{t('tutorial.done.title')}</h2> : null}
       {/* Первая карточка называет, что уже сделано до карты (пункт 53): шаги засчитаны не даром. */}
       {!done && step === 0 && (saved?.given ?? 0) > 0 ? (
         <p className="mb-1 text-xs text-good">
           ✓ {t(saved!.given! >= 3 ? 'tutorial.given.choices' : 'tutorial.given.entered')}
         </p>
       ) : null}
-      <p className="text-xs leading-relaxed text-ink-soft">
+      <p className="text-xs leading-relaxed text-ink-dim">
         {done ? t('tutorial.done.text') : t(current.textFor?.(state) ?? current.text)}
       </p>
       {/* Выходы из выбора — только в партии обучения (field-backlog, пункт 124). */}
@@ -199,5 +247,6 @@ export function TutorialHints() {
         </button>
       )}
     </aside>
+    </>
   );
 }

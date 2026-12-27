@@ -52,7 +52,7 @@ class PlanetFindTest {
     }
 
     @Test
-    @DisplayName("туземцы приносят 6 единиц еды и не пашут вместо колонистов")
+    @DisplayName("туземцы пашут как фермеры планеты и ещё на два лучше — на пустыне излишек 6, на земном 9")
     void nativesFarm() {
         BuildingEffects natives = effects(PlanetFind.NATIVES);
 
@@ -63,6 +63,13 @@ class PlanetFindTest {
 
         Integer withFarmers = calculator.food(PlanetClimate.DESERT, 3, natives);
         assertEquals(3 + 6, withFarmers, "и складывается с работой своих фермеров");
+
+        // Туземец — фермер своей планеты и ещё на два лучше (MOO II, food_farmer_bonus native; 25.10.2026): на земном
+        // мире (2 + 2) × 3 − 3 = 9, с почвенным обогащением (+1 с фермера) — (3 + 2) × 3 − 3 = 12.
+        assertEquals(9, calculator.food(PlanetClimate.TERRAN, 0, natives));
+        BuildingEffects enriched = natives.plus(new BuildingEffects(
+                java.util.Map.of(com.sddnw.server.domain.enums.BuildingEffectType.FOOD_PER_FARMER, 1), 0));
+        assertEquals(12, calculator.food(PlanetClimate.TERRAN, 0, enriched));
     }
 
     @Test

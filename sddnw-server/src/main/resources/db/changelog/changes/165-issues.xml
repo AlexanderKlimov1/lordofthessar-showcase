@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+    <!--
+        Трекер задач и ошибок /issues (25.10.2026, решение хозяина проекта): упрощённая Jira. Задача — номер, вид
+        (ошибка или задача), заголовок, описание, ожидаемый и фактический результат, приоритет (выставляют только
+        отец-основатель, сооснователь, альфа-тестер и администратор), статус, автор, время; из игры — партия, ход и
+        версия клиента. Вложения — файлы задачи (снимки экрана), байтами в базе истории: их немного и они мелкие
+        (до 5 МБ, до 5 на задачу), и в ночную копию базы они попадают сами.
+    -->
+    <changeSet id="165-01-issue" author="sddnw">
+        <createTable tableName="issue">
+            <column name="id" type="bigint" autoIncrement="true">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="kind" type="varchar(16)"><constraints nullable="false"/></column>
+            <column name="title" type="varchar(200)"><constraints nullable="false"/></column>
+            <column name="description" type="text"><constraints nullable="false"/></column>
+            <column name="expected" type="text"/>
+            <column name="actual" type="text"/>
+            <column name="priority" type="varchar(16)"/>
+            <column name="status" type="varchar(16)"><constraints nullable="false"/></column>
+            <column name="author_id" type="uuid"><constraints nullable="false"/></column>
+            <column name="game_id" type="uuid"/>
+            <column name="turn" type="int"/>
+            <column name="client_version" type="varchar(64)"/>
+            <column name="created_at" type="timestamp with time zone"><constraints nullable="false"/></column>
+            <column name="updated_at" type="timestamp with time zone"><constraints nullable="false"/></column>
+        </createTable>
+        <createIndex tableName="issue" indexName="idx_issue_author">
+            <column name="author_id"/>
+        </createIndex>
+    </changeSet>
+    <changeSet id="165-02-issue-attachment" author="sddnw">
+        <createTable tableName="issue_attachment">
+            <column name="id" type="uuid"><constraints primaryKey="true" nullable="false"/></column>
+            <column name="issue_id" type="bigint">
+                <constraints nullable="false" foreignKeyName="fk_issue_attachment_issue" references="issue(id)"
+                             deleteCascade="true"/>
+            </column>
+            <column name="file_name" type="varchar(200)"><constraints nullable="false"/></column>
+            <column name="content_type" type="varchar(64)"><constraints nullable="false"/></column>
+            <column name="size" type="int"><constraints nullable="false"/></column>
+            <column name="data" type="BLOB"><constraints nullable="false"/></column>
+            <column name="author_id" type="uuid"><constraints nullable="false"/></column>
+            <column name="created_at" type="timestamp with time zone"><constraints nullable="false"/></column>
+        </createTable>
+        <createIndex tableName="issue_attachment" indexName="idx_issue_attachment_issue">
+            <column name="issue_id"/>
+        </createIndex>
+    </changeSet>
+    <!--
+        Тип BLOB Liquibase на PostgreSQL — это oid (ссылка на большой объект), а сущность хранит байты в строке —
+        bytea. Таблица в этот миг пуста, поэтому колонка просто меняет тип.
+    -->
+    <changeSet id="165-03-issue-attachment-bytea" author="sddnw" dbms="postgresql">
+        <sql>ALTER TABLE issue_attachment ALTER COLUMN data TYPE bytea USING NULL</sql>
+    </changeSet>
+</databaseChangeLog>

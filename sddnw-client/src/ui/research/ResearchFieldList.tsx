@@ -1,6 +1,6 @@
 import type { PlayerResearch, ResearchCategory } from '../../api/types';
 import { useModalEscape } from '../useModalEscape';
-import { givesWholeLevel, isAcquired, nextLevelOrder, showsRecommendation } from './researchRules';
+import { givesWholeLevel, isAcquired, nextLevelOrder, showsRecommendation, visibleOptions } from './researchRules';
 import { RecommendedMark } from './RecommendedMark';
 import { useT } from '../../i18n';
 
@@ -63,7 +63,7 @@ export function ResearchFieldList({
             </div>
 
             <ul>
-              {level.options.map((option) => (
+              {visibleOptions(research, level).map((option) => (
                 <li
                   key={option.code}
                   className={

@@ -29,6 +29,18 @@ public final class ColonyProject {
     public static final String TRADE_GOODS = "TRADE_GOODS";
 
     /**
+     * Накопление (21.10.2026, решение хозяина проекта): производство колонии копится в её запасе
+     * ({@code PlanetEntity.projectPoints}) и потом уходит в здание или корабль. Это и есть стройка
+     * колонии, которой ничего не выбрали: прежде на этом месте были товары, и производство молча
+     * уходило в казну. Дома и товары запаса не пополняют.
+     * <p>
+     * Переход запаса в новую стройку стоит потерь (22.10.2026) — правило {@code ProductionSwitchRules}:
+     * из накопления теряется 70% (с Improved Storage — 50%), шпиону без казарм не достаётся ничего.
+     * Дома и товары в этом не участвуют (20.12.2026): смена на них и с них запаса не режет.
+     */
+    public static final String STORAGE = "STORAGE";
+
+    /**
      * Колониальная база: заселяет свободную планету той же системы — п. 4.1. Доступна,
      * пока в системе есть куда селиться; по готовности игрок выбирает планету.
      */
@@ -111,6 +123,12 @@ public final class ColonyProject {
      * Число оригинала: StrategyWiki, страница Units — «Freighter Fleet. Cost: 50».
      */
     public static final Integer FREIGHTER_COST = 50;
+
+    /**
+     * Сколько грузовиков приносит один заказ — 21.10.2026, решение хозяина проекта, правило MOO II:
+     * за 50 единиц строится грузовой ФЛОТ из пяти кораблей, а не один корабль.
+     */
+    public static final Integer FREIGHTERS_PER_ORDER = 5;
 
     /**
      * Колониальный корабль — п. 4.1: увозит поселенцев в чужую систему и основывает там
@@ -207,10 +225,13 @@ public final class ColonyProject {
 
     /**
      * Андроиды — п. 4.1 (перенос MOO II): «mechanical worker with a +3 food / production / research
-     * bonus. Requires 1 production unit per turn instead of food». Каждый занимает место жителя,
-     * даёт 3 единицы своего дела и съедает единицу производства. <i>Реконструкция</i>: в оригинале
-     * андроид — житель с прибавкой к своей работе; у нас жители не делятся на виды, поэтому
-     * андроид даёт твёрдую прибавку, а место занимает отрицательной вместимостью — как туземцы.
+     * bonus. Requires 1 production unit per turn instead of food». Каждый занимает место жителя
+     * и съедает единицу производства. С 25.10.2026 — как в оригинале ({@code production_worker_bonus
+     * android_worker = 3}, {@code food_farmer_bonus android_farmer = 6} в половинах, {@code research_scientist_bonus
+     * android_scientist = 3}): андроид работает как житель своего дела — по недрам, климату, зданиям и
+     * процентам колонии — и ещё на 3 больше; рабочий-андроид пачкает, как рабочий. Прежде (реконструкция)
+     * андроид давал ровно 3 твёрдой прибавкой мимо всего этого. Место занимает отрицательной вместимостью —
+     * как туземцы.
      */
     public static final String ANDROID_FARMER = "ANDROID_FARMER";
     public static final String ANDROID_WORKER = "ANDROID_WORKER";
@@ -219,7 +240,7 @@ public final class ColonyProject {
     /** Цена андроида. <i>Реконструкция</i>: оригинал её не публикует; вдвое дешевле колониальной базы. */
     public static final Integer ANDROID_COST = 100;
 
-    /** Сколько даёт андроид своего дела — число MOO II («+3»). */
+    /** На сколько андроид работает лучше жителя своего дела — число MOO II («+3»). */
     public static final Integer ANDROID_OUTPUT = 3;
 
     /**
@@ -258,6 +279,7 @@ public final class ColonyProject {
     public static Boolean isSpecial(String projectCode) {
         return HOUSING.equals(projectCode)
                 || TRADE_GOODS.equals(projectCode)
+                || STORAGE.equals(projectCode)
                 || COLONY_BASE.equals(projectCode)
                 || SPY.equals(projectCode)
                 || isShip(projectCode)
@@ -291,6 +313,15 @@ public final class ColonyProject {
      * поставленное ждало бы вечно, поэтому оно занимает её место, а она уходит в очередь.
      */
     public static Boolean endless(String projectCode) {
-        return HOUSING.equals(projectCode) || TRADE_GOODS.equals(projectCode);
+        return HOUSING.equals(projectCode) || TRADE_GOODS.equals(projectCode) || STORAGE.equals(projectCode);
+    }
+
+    /**
+     * Колонии ничего не выбрано — пустая стройка или накопление (21.10.2026). Такую колонию очередь
+     * и автострой занимают сразу: накопление — не решение игрока строить, а то, на чём колония
+     * стоит, пока решения нет, и запас при этом не теряется.
+     */
+    public static Boolean idle(String projectCode) {
+        return projectCode == null || STORAGE.equals(projectCode);
     }
 }

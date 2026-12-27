@@ -39,15 +39,16 @@ export function ShipSystemTables({
   picks: Pick[];
   openSlot: string | null;
   onOpenSlot: (slot: string) => void;
-  onAdd: (code: string) => void;
-  onRemove: (code: string) => void;
+  /** «+» и «−» строки оружия — номер строки в составе: у стволов с разными модификациями строки свои. */
+  onAdd: (index: number) => void;
+  onRemove: (index: number) => void;
   /**
    * Влезет ли ещё один такой ствол — п. 8: на пределе места «+» гаснет.
    * <p>
    * Считает это родитель ({@code fitsMore}), потому что там же лежит и запрет: правило
    * одно, а кнопка лишь показывает его заранее — иначе нажатие молча ничего не делает.
    */
-  canAdd: (pick: Pick) => boolean;
+  canAdd: (index: number) => boolean;
   /** Открыть окно модификаций этого ствола — номер строки в составе проекта. */
   onModify: (index: number) => void;
 }) {
@@ -56,7 +57,9 @@ export function ShipSystemTables({
   const weapons = picks
     .map((pick, index) => ({ pick, index }))
     .filter((row) => row.pick.component.slot === 'WEAPON');
-  const specials = picks.filter((pick) => pick.component.slot === 'SPECIAL');
+  const specials = picks
+    .map((pick, index) => ({ pick, index }))
+    .filter((row) => row.pick.component.slot === 'SPECIAL');
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -85,13 +88,13 @@ export function ShipSystemTables({
                 тоже кнопки-квадратики.
               */}
               <span className="flex items-center gap-2 text-18">
-                <Step label="-" onClick={() => onRemove(pick.component.code)} />
+                <Step label="-" onClick={() => onRemove(index)} />
                 <span className="min-w-8 text-center"><Figure accent="value">{pick.count}</Figure></span>
                 <Step
                   label="+"
-                  onClick={() => onAdd(pick.component.code)}
-                  disabled={!canAdd(pick)}
-                  title={canAdd(pick) ? undefined : t('design.noRoomShort')}
+                  onClick={() => onAdd(index)}
+                  disabled={!canAdd(index)}
+                  title={canAdd(index) ? undefined : t('design.noRoomShort')}
                 />
               </span>
             </td>
@@ -131,10 +134,10 @@ export function ShipSystemTables({
           </tr>
         }
       >
-        {specials.map((pick) => (
+        {specials.map(({ pick, index }) => (
           <tr key={pick.component.code} className="border-t border-space-800">
             <td className="px-2 py-1 text-ink-bright">
-              <button type="button" className="link" onClick={() => onRemove(pick.component.code)}>
+              <button type="button" className="link" onClick={() => onRemove(index)}>
                 {pick.component.name}
               </button>
             </td>

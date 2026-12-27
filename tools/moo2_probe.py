@@ -98,6 +98,29 @@ def find_window():
     return found[0] if found else (None, None)
 
 
+def spawn_detached(command, cwd):
+    """
+    Поднимает DOSBox ОТДЕЛЬНО от дерева процессов инструмента (23.10.2026).
+
+    Поднятый простым Popen, он оставался потомком инструмента, и остановка инструмента уносила с собой и игру:
+    ходы после последнего сохранения пропадали — так за один день потеряны две партии. Через WMI
+    (Win32_Process.Create) процесс числится потомком службы WMI — тем же приёмом поднимаются серверы игры
+    (sddnw-server/run-detached.cmd). Не вышло — запасной путь: отдельная группа процессов без консоли.
+    """
+    line = subprocess.list2cmdline(command)
+    quote = lambda text: "'" + text.replace("'", "''") + "'"
+    script = ("$r = ([wmiclass]'Win32_Process').Create(%s, %s); exit $r.ReturnValue" % (quote(line), quote(cwd)))
+    try:
+        done = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
+                              capture_output=True, timeout=60)
+        if done.returncode == 0:
+            return
+    except (OSError, subprocess.SubprocessError):
+        pass
+    flags = getattr(subprocess, 'DETACHED_PROCESS', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+    subprocess.Popen(command, cwd=cwd, close_fds=True, creationflags=flags)
+
+
 def launch(wait_seconds=25):
     """Поднимает игру, если её нет, ждёт окна и ставит его целиком на экран."""
     hwnd, title = find_window()
@@ -108,7 +131,7 @@ def launch(wait_seconds=25):
     for conf in CONFS:
         if os.path.exists(conf):
             command += ['-conf', conf]
-    subprocess.Popen(command, cwd=GAME_DIR, close_fds=True)
+    spawn_detached(command, GAME_DIR)
     until = time.time() + wait_seconds
     while time.time() < until:
         hwnd, title = find_window()

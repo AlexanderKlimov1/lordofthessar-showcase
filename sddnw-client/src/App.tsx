@@ -15,6 +15,7 @@ import { MentorScreen } from './ui/mentor/MentorScreen';
 import { ProfileScreen, type Section as ProfileSection } from './ui/profile/ProfileScreen';
 import { ResearchScreen } from './ui/research/ResearchScreen';
 import { asksForNextTarget } from './ui/research/researchRules';
+import { useResearchTurnGate } from './ui/research/ResearchTurnGate';
 import { opensItself } from './state/windows';
 import { markSceneSeen, sceneSeen } from './state/scenes';
 import { StewardDialog } from './ui/away/StewardDialog';
@@ -27,6 +28,9 @@ import { endSession, recordReport, sessionOf } from './state/sessionLog';
 import { AudienceScreen } from './ui/diplomacy/AudienceScreen';
 import { PlanetsScreen } from './ui/planets/PlanetsScreen';
 import { LeadersScreen } from './ui/leaders/LeadersScreen';
+import { LogScreen } from './ui/log/LogScreen';
+import { ReplayScreen } from './ui/log/ReplayScreen';
+import { LeaderOfferDialog } from './ui/leaders/LeaderOfferDialog';
 import { RaceRelationsScreen } from './ui/races/RaceRelationsScreen';
 import { InfoScreen } from './ui/info/InfoScreen';
 import { SidePanel } from './ui/SidePanel';
@@ -42,7 +46,8 @@ import { ColonizeOfferMenu } from './ui/fleet/ColonizeOfferMenu';
 import { MutationDialog } from './ui/race/MutationDialog';
 import { canColonizeHere } from './ui/fleet/fleetShips';
 import { readRevealGalaxy } from './state/settings';
-import { TurnResults, exploredSystemId, worthShowing } from './ui/TurnResults';
+import { TurnResults, worthShowing } from './ui/TurnResults';
+import { exploredSystemIds } from './ui/exploration';
 import { TutorialHints } from './ui/tutorial/TutorialHints';
 import { ColoniesScreen } from './ui/colonies/ColoniesScreen';
 import { ColonyScreen } from './ui/system/ColonyScreen';
@@ -51,6 +56,7 @@ import { CouncilScreen } from './ui/council/CouncilScreen';
 import { EndingScreen } from './ui/ending/EndingScreen';
 import { AwaySummary, awayToShow } from './ui/away/AwaySummary';
 import { TechStolenScene, stolenTechnology, type Theft } from './ui/espionage/TechStolenScene';
+import { ResearchDoneScene, researchedTechnologies } from './ui/research/ResearchDoneScene';
 import { StoryScene } from './ui/story/StoryScene';
 import { storiesOf } from './ui/story/storyEvents';
 import { splitInfoWindows, type Deferred } from './ui/windowChain';
@@ -69,6 +75,7 @@ import { pendingInvite } from './state/invite';
 import { InviteDialog } from './ui/invite/InviteDialog';
 import { RaceLinkDialog } from './ui/race/RaceLinkDialog';
 import { pendingRaceLink } from './state/raceLink';
+import { IssueForm } from './ui/issues/IssueForm';
 
 /**
  * Корневой экран.
@@ -79,6 +86,8 @@ import { pendingRaceLink } from './state/raceLink';
  */
 export function App() {
   const [state, send] = useMachine(appMachine);
+  // Ход не уходит без науки (п. 9): оба пути конца хода — кнопка и T — идут через шлагбаум.
+  const researchGate = useResearchTurnGate(() => send({ type: 'END_TURN' }));
   const overlay = useGameStore((store) => store.overlay);
   const setOverlay = useGameStore((store) => store.setOverlay);
   const lastError = useGameStore((store) => store.lastError);
@@ -98,7 +107,12 @@ export function App() {
     идёт бой с чудищем, карта успеет перечитаться, и открыть нужно свежую систему, а не
     снятую до боя.
   */
-  const [exploredPendingId, setExploredPendingId] = useState<string | null>(null);
+  /*
+    Разведанные системы, ждущие своего экрана (25.10.2026): открываются сами по одной — следующая, когда закрыт
+    экран прежней, — и не уступают место сценам: сцена откроется первой, система за ней.
+  */
+  const [exploredQueue, setExploredQueue] = useState<string[]>([]);
+  const exploredPendingId = exploredQueue[0] ?? null;
   // Окна для сведения, отложенные полоской над картой (field-backlog, пункт 14).
   const [deferredWindows, setDeferredWindows] = useState<Deferred[]>([]);
   /*
@@ -141,6 +155,10 @@ export function App() {
     у кого её унесли. Разбирается она из отчёта хода по КЛЮЧУ события, а не по тексту.
   */
   const [theft, setTheft] = useState<Theft | null>(null);
+  /** Новые предложения лидеров этого хода — окном по одному, как в MOO II (22.10.2026). */
+  const [leaderOffers, setLeaderOffers] = useState<string[]>([]);
+  // Изученное на ходу — сценой лаборатории, как в оригинале; её закрытие ведёт к выбору исследования (п. 9).
+  const [researchDone, setResearchDone] = useState<string[] | null>(null);
   const setOpenedSystem = useGameStore((store) => store.setOpenedSystem);
   const setSettlerFleet = useGameStore((store) => store.setSettlerFleet);
   const encounters = useGameStore((store) => store.encounters);
@@ -195,6 +213,7 @@ export function App() {
   const [registerOpen, setRegisterOpen] = useState(false);
   /** Окно «Сообщить о проблеме» из меню «Игра» — field-backlog, пункт 157. */
   const [reportOpen, setReportOpen] = useState(false);
+  const [issueOpen, setIssueOpen] = useState(false);
   /** Заставка вечера — раз в вечер, до всего прочего (`EveningIntro`). */
   const [evening, setEvening] = useState(inviteTonight);
 
@@ -303,11 +322,14 @@ export function App() {
       || (turnReport !== null && fleet !== null && map !== null && offeredTurn !== turnReport.turn)) {
       return;
     }
+    // Уже открытую систему разведка не отнимает: там может ждать выбора планеты колониальная база. Очередь ждёт,
+    // пока игрок её закроет, — и тогда открывает следующую.
+    if (openedSystem) {
+      return;
+    }
     const explored = map?.systems.find((system) => system.id === exploredPendingId);
-    setExploredPendingId(null);
-    // Уже открытую систему разведка не отнимает (см. closeResults): там может ждать выбора
-    // планеты колониальная база.
-    if (explored && !openedSystem) {
+    setExploredQueue((queue) => queue.slice(1));
+    if (explored) {
       setOpenedSystem(explored);
     }
   }, [exploredPendingId, resultsPending, activeBattle, battle, council, theft, landing, stories, map,
@@ -550,7 +572,7 @@ export function App() {
     } else if (one.kind === 'theft') {
       setTheft(one.theft);
     } else {
-      setExploredPendingId(one.systemId);
+      setExploredQueue((queue) => (queue.includes(one.systemId) ? queue : [...queue, one.systemId]));
     }
   };
 
@@ -565,13 +587,18 @@ export function App() {
     // одно, прочие встанут полоской «отложено» (field-backlog, пункт 14). Решения — наука, совет,
     // бой — открываются как прежде.
     const candidates: Deferred[] = [];
-    const exploredId = exploredSystemId(turnReport);
-    if (exploredId && !openedSystem && opensItself('explored')) {
-      candidates.push({ kind: 'explored', systemId: exploredId,
-        name: map?.systems.find((system) => system.id === exploredId)?.name ?? '' });
+    // Разведанные системы — вне счёта окон для сведения (25.10.2026, решение хозяина проекта): экран каждой
+    // открывается сам, как по щелчку на звезду, по очереди и после сцен хода. Приглушить их можно, как и прежде.
+    if (opensItself('explored')) {
+      setExploredQueue(exploredSystemIds(turnReport));
     }
 
-    if (asksForNextTarget(researchTree, research, turnReport) && opensItself('research')) {
+    // Прорыв — сперва сцена лаборатории с изученным, и уже её закрытие открывает выбор нового исследования
+    // (п. 9, как в оригинале: `tools/moo2-scenes/research-done.png`). Окно выбора, приглушённое игроком, приглушает и сцену.
+    const researched = researchedTechnologies(turnReport);
+    if (researched.length > 0 && opensItself('research')) {
+      setResearchDone(researched);
+    } else if (asksForNextTarget(researchTree, research, turnReport) && opensItself('research')) {
       setOverlay('research');
     }
 
@@ -604,6 +631,11 @@ export function App() {
     }
     const chain = splitInfoWindows(candidates);
     chain.open.forEach(openDeferred);
+
+    // Лидер предложил службу — окном с «Нанять» и «Отказать» (22.10.2026, как в оригинале).
+    setLeaderOffers((turnReport?.events ?? [])
+      .filter((event) => event.key === 'turn.leaders.offer' && event.args?.[0])
+      .map((event) => event.args![0]));
     setDeferredWindows(chain.deferred);
 
     // Партия кончилась — сцена конца встаёт ПОСЛЕДНЕЙ в очередь окон: совет, который её
@@ -683,6 +715,7 @@ export function App() {
         onPreferences={(section) => setPreferencesOpen(section ?? 'account')}
         onRegister={() => setRegisterOpen(true)}
         onReport={() => setReportOpen(true)}
+        onIssue={() => setIssueOpen(true)}
         onEnding={() => game && setEndingGameId(game.id)}
         onConceded={(details) => {
           setLobby(details.game, details.players);
@@ -691,7 +724,8 @@ export function App() {
         }}
       />
       <SidePanel
-        onEndTurn={() => send({ type: 'END_TURN' })}
+        onSettings={() => setPreferencesOpen('sound')}
+        onEndTurn={researchGate.request}
         endingTurn={state.matches({ inGame: 'endingTurn' })}
       />
       {/*
@@ -704,9 +738,10 @@ export function App() {
       <TurnNotifier />
       {/* Пришедший короткий знак — строкой над картой, пункт 183. */}
       <SignalToast />
+      {researchGate.element}
       <GalaxyHotkeys
         endingTurn={state.matches({ inGame: 'endingTurn' })}
-        onEndTurn={() => send({ type: 'END_TURN' })}
+        onEndTurn={researchGate.request}
       />
       {/*
         Список колоний империи — п. 4.1.1. Стоит выше остальных панелей нижнего меню:
@@ -744,7 +779,18 @@ export function App() {
           {t('council.ballot.reminder')}
         </button>
       ) : null}
-      {council ? (
+      {researchDone ? (
+        <ResearchDoneScene
+          codes={researchDone}
+          tree={researchTree}
+          onClose={() => {
+            setResearchDone(null);
+            if (asksForNextTarget(researchTree, research, turnReport)) {
+              setOverlay('research');
+            }
+          }}
+        />
+      ) : council ? (
         <CouncilScreen
           council={council}
           brief={councilBrief}
@@ -772,6 +818,8 @@ export function App() {
           tree={researchTree}
           onClose={shiftStory}
         />
+      ) : leaderOffers.length > 0 && !resultsOpen ? (
+        <LeaderOfferDialog leaderId={leaderOffers[0]} onClose={() => setLeaderOffers((current) => current.slice(1))} />
       ) : awayShown && !resultsOpen && !endingGameId && !noticesBusy ? (
         <AwaySummary lastActionAt={awayShown} onClose={() => setAwayClosed(awayShown)} />
       ) : endingGameId && !resultsOpen ? (
@@ -847,6 +895,19 @@ export function App() {
       {overlay === 'info' ? <InfoScreen onClose={closeOverlay} /> : null}
       {overlay === 'research' ? <ResearchScreen onClose={closeOverlay} /> : null}
       {overlay === 'diplomacy' ? <AudienceScreen onClose={closeOverlay} /> : null}
+      {/* Журнал событий по ходам — п. 10 (21.12.2026): ссылка в правой панели, под заметками. */}
+      {overlay === 'log' ? <LogScreen onClose={closeOverlay} /> : null}
+      {/* Реплей партии — п. 10: файл на локальную машину и подъём с любого хода. Выбор хода
+          выходит из партии и входит поднятой — той же дорогой, что загрузка сейва. */}
+      {overlay === 'replay' ? (
+        <ReplayScreen
+          onClose={closeOverlay}
+          onEnter={(replayId, turn) => {
+            closeOverlay();
+            send({ type: 'LOAD_SAVE', replay: { replayId, turn } });
+          }}
+        />
+      ) : null}
 
       {/*
         Подсказки обучающей партии — п. 3. Стоят НИЖЕ всех окон и модальными не являются:
@@ -994,6 +1055,8 @@ export function App() {
         <ProblemReportDialog gameId={game?.id} turn={game?.turn} screen="game"
                              onClose={() => setReportOpen(false)} />
       ) : null}
+      {/* Новая задача трекера из игры — с партией, ходом и версией (25.10.2026). */}
+      {issueOpen ? <IssueForm gameId={game?.id} turn={game?.turn} onClose={() => setIssueOpen(false)} /> : null}
 
       {mentorOpen ? <MentorScreen onClose={() => setMentorOpen(false)} /> : null}
 

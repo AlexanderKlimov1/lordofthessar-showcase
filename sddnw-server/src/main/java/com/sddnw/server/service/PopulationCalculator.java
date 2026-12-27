@@ -73,18 +73,18 @@ public class PopulationCalculator {
     /**
      * Сколько еды увозит один грузовой корабль за ход — п. 4.1.1.
      * <p>
-     * Реконструкция: в MOO II грузовик возит пять единиц еды или пять тысяч жителей.
-     * Перевозку населения игра пока не считает, а еда уже возится этой цифрой.
+     * Правило MOO II (21.10.2026, решение хозяина проекта): грузовик везёт ОДНУ единицу еды. Прежде
+     * стояло пять — реконструкция, при которой грузовиков требовалось впятеро меньше, чем в оригинале.
      */
-    private static final int FOOD_PER_FREIGHTER = 5;
+    private static final int FOOD_PER_FREIGHTER = 1;
 
     /**
      * Сколько грузовиков занимает единица населения в рейсе — п. 4.1.1.
      * <p>
-     * Один к одному: сколько жителей везём, столько грузовиков и занято. MOO II сажает
-     * в грузовик больше, но и возит дольше; здесь взято правило партии.
+     * Правило MOO II (21.10.2026, решение хозяина проекта): житель занимает ПЯТЬ грузовиков, то есть
+     * один заказ грузового флота. Прежде стоял один к одному.
      */
-    private static final int FREIGHTERS_PER_POPULATION = 1;
+    private static final int FREIGHTERS_PER_POPULATION = 5;
 
     /** Кредитов налога с одного жителя за ход. */
     public static final int TAX_PER_COLONIST = 1;
@@ -105,10 +105,11 @@ public class PopulationCalculator {
     /**
      * Максимальное население планеты для этой расы — п. 7.
      * <p>
-     * Раса меняет вместимость двумя способами. Неприхотливые считают <b>любой</b> мир
-     * земным («максимум колонистов всегда рассчитывается как на планетах земного типа»,
-     * MOO II), а водные считают мокрые миры лучшими, чем те есть; выше райской планеты
-     * пригодность не поднимается, поэтому на Gaya обе стороны не дают ничего. Подземные же копают вглубь, и их прибавка от климата не
+     * Раса меняет вместимость двумя способами. Неприхотливым ЛЮБОЙ климат пригоднее на
+     * {@link #TOLERANT_HABITABILITY_BONUS_PERCENT} пунктов (27.12.2026, слово хозяина
+     * «приведи к оригиналу»: мануал обещал «всегда как на земном», замеры игры патча 1.50
+     * говорят о прибавке), а водные считают мокрые миры лучшими, чем те есть; выше райской
+     * планеты пригодность не поднимается, поэтому на Gaya обе стороны не дают ничего. Подземные же копают вглубь, и их прибавка от климата не
      * зависит вовсе: она растёт с размером планеты, от двух жителей на крошечной до
      * десяти на огромной.
      */
@@ -122,13 +123,23 @@ public class PopulationCalculator {
             habitability = Math.max(habitability, AQUATIC_HABITABILITY.getOrDefault(climate, habitability));
         }
         if (Boolean.TRUE.equals(race.tolerant())) {
-            habitability = Math.max(habitability,
-                    PlanetClimate.TERRAN.getPopulationMultiplierPercent());
+            habitability = Math.min(MAX_HABITABILITY_PERCENT,
+                    habitability + TOLERANT_HABITABILITY_BONUS_PERCENT);
         }
         habitability = Math.min(MAX_HABITABILITY_PERCENT, habitability + race.habitabilityPercent());
 
-        int scaled = Math.round(size.getBasePopulation() * habitability / 100.0f);
+        // Целочисленно, с отбрасыванием дроби, как в оригинале (25.10.2026): средняя тундра — 15 × 25 % = 3, а не 4.
+        int scaled = size.getBasePopulation() * habitability / 100;
         return Math.max(1, scaled) + race.maxPopulationPerSize() * sizeSteps(size);
+    }
+
+    /**
+     * Вместимость планеты после смены климата — приращением к записанной (25.10.2026): к ней прибавляется разница
+     * между климатами по нынешней таблице. Записанная вместимость планет партий, начатых до сверки таблиц с
+     * оригиналом, крупнее нынешней, и пересчёт заново срезал бы её разом при первом же терраформировании.
+     */
+    public Integer reclimated(Integer current, PlanetSize size, PlanetClimate from, PlanetClimate to) {
+        return Math.max(1, current + maxPopulation(size, to) - maxPopulation(size, from));
     }
 
     /**
@@ -152,6 +163,14 @@ public class PopulationCalculator {
     private static final int MAX_HABITABILITY_PERCENT = 100;
 
     /**
+     * Прибавка пригодности неприхотливым — первоисточник: config.json патча 1.50,
+     * {@code pop_bonus_tolerant = 25} («Bonus is an increase of habitable space of given
+     * planet by X percents»). 27.12.2026: прежде верили мануалу («любой мир — земной»);
+     * слово хозяина «приведи к оригиналу» — здесь замеры игры, а не бумага.
+     */
+    private static final int TOLERANT_HABITABILITY_BONUS_PERCENT = 25;
+
+    /**
      * Насколько мокрый мир пригоднее для водной расы — п. 4.1.2, в процентах вместимости.
      * <p>
      * Таблица MOO II, переложенная на здешнюю шкалу пригодности: тундра и болото
@@ -159,8 +178,8 @@ public class PopulationCalculator {
      * не дают ничего, и в таблице их нет.
      */
     private static final Map<PlanetClimate, Integer> AQUATIC_HABITABILITY = Map.of(
-            PlanetClimate.TUNDRA, 90,
-            PlanetClimate.SWAMP, 90,
+            PlanetClimate.TUNDRA, 80,
+            PlanetClimate.SWAMP, 80,
             PlanetClimate.OCEAN, 100,
             PlanetClimate.TERRAN, 100);
 
@@ -197,7 +216,11 @@ public class PopulationCalculator {
      */
     public Integer production(MineralRichness minerals, Integer workers, Integer population,
                               BuildingEffects effects) {
-        return percent((minerals.getProductionPerWorker() + effects.productionPerWorker()) * workers,
+        // Андроиды-рабочие — работники как жители, и ещё на ANDROID_OUTPUT лучше (MOO II, 25.10.2026): под процент колонии
+        // и в грязную часть добычи, как всякий рабочий.
+        int androids = Math.max(0, effects.androidWorkers());
+        return percent((minerals.getProductionPerWorker() + effects.productionPerWorker()) * (workers + androids)
+                        + com.sddnw.server.domain.ColonyProject.ANDROID_OUTPUT * androids,
                 effects.productionPercent())
                 + cleanProduction(population, effects)
                 + roboticFactory(minerals) * effects.roboticFactories();
@@ -242,8 +265,14 @@ public class PopulationCalculator {
      * под процент не попадают: и в MOO II гидропонная ферма приносит своё независимо
      * от строя, а штраф феодализма не трогает науку лабораторий.
      */
+    /**
+     * Выработка жителей с процентами колонии — формула MOO II (StrategyWiki, «Calculations»):
+     * {@code P = P_const + ROUND(P_base + P_bonus)}, где проценты строя, морали и лидера складываются в один
+     * {@code C_total}. Округление — арифметическое (ROUND, половина вверх), а не отбрасывание дроби: до 24.10.2026
+     * здесь отбрасывалась дробь, и объединение на богатом мире давало с рабочего 7 вместо 7,5.
+     */
     private Integer percent(Integer amount, Integer bonusPercent) {
-        return bonusPercent == 0 ? amount : (int) ((long) amount * (100 + bonusPercent) / 100);
+        return bonusPercent == 0 ? amount : (int) Math.floorDiv((long) amount * (100 + bonusPercent) + 50, 100);
     }
 
     /**
@@ -258,7 +287,9 @@ public class PopulationCalculator {
 
     /** Очки исследований колонии со зданиями — лаборатории дают очки и сами по себе. */
     public Integer research(Integer scientists, BuildingEffects effects) {
-        return percent((RESEARCH_POINTS_PER_SCIENTIST + effects.researchPerScientist()) * scientists,
+        int androids = Math.max(0, effects.androidScientists());
+        return percent((RESEARCH_POINTS_PER_SCIENTIST + effects.researchPerScientist()) * (scientists + androids)
+                        + com.sddnw.server.domain.ColonyProject.ANDROID_OUTPUT * androids,
                 effects.researchPercent())
                 + effects.researchFlat();
     }
@@ -283,9 +314,52 @@ public class PopulationCalculator {
      * прочих, и это прибавка к климату, а не к постройкам.
      */
     public Integer food(PlanetClimate climate, Integer farmers, BuildingEffects effects, RaceEffects race) {
-        return percent((foodPerFarmer(climate, race) + effects.foodPerFarmer()) * farmers,
-                effects.foodPercent())
-                + effects.foodFlat();
+        // Счёт в половинах единицы: «Плохие фермеры» снимают ½ еды с фермера (FOOD_HALF_PER_FARMER), и
+        // округляется уже итог колонии — ROUND, как в MOO II (см. percent).
+        // Андроиды-фермеры — фермеры как жители и ещё на ANDROID_OUTPUT лучше (MOO II); на мире без земледелия — ничего.
+        int androids = Math.max(0, effects.androidFarmers());
+        int perFarmer = foodHalvesPerFarmer(climate, effects, race);
+        long halves = (long) perFarmer * (farmers + androids)
+                + (perFarmer > 0 ? 2L * com.sddnw.server.domain.ColonyProject.ANDROID_OUTPUT * androids : 0);
+        // Туземцы — фермеры своей планеты, ещё на два лучше (NATIVE_FOOD_HALVES), и сами себя кормят: в колонию идёт
+        // их излишек. Жителями колонии они не считаются, поэтому их еда съедается здесь, а не в foodConsumption.
+        int natives = Math.max(0, effects.nativeFarmers());
+        halves += (long) (perFarmer + NATIVE_FOOD_HALVES) * natives;
+        return (int) Math.floorDiv(halves * (100 + effects.foodPercent()) + 100, 200) + effects.foodFlat() - natives;
+    }
+
+    /**
+     * На сколько половин единицы туземец пашет лучше жителя — MOO II, патч 1.50, {@code food_farmer_bonus native = 4}
+     * («In-game value is a half of config value»): +2 еды с фермера.
+     */
+    static final int NATIVE_FOOD_HALVES = 4;
+
+    /**
+     * Еда с одного фермера в половинах единицы — климат, раса и здания; ниже нуля не бывает.
+     * <p>
+     * На мире без земледелия (токсичный, облучённый, бесплодный) фермер не даёт ничего, какой бы ни была раса и
+     * сколько бы ферм ни стояло: в MOO II прибавки складываются с климатом ({@code basic_coeff = planet_coeff +
+     * race_coeff + …}), а такой мир «no farming» вовсе. Исключение — биоморфные грибы: они дают такому миру
+     * {@code planet_coeff = 1} (StrategyWiki, «Calculations»), и уже к нему идут прибавки. До 24.10.2026 хорошие и
+     * великие фермеры кормились и на токсичном мире.
+     */
+    private int foodHalvesPerFarmer(PlanetClimate climate, BuildingEffects effects, RaceEffects race) {
+        int planet = foodPerFarmer(climate, race);
+        if (planet == 0) {
+            planet = Boolean.TRUE.equals(climate.getColonizable()) ? Math.min(1, effects.foodOnLifeless()) : 0;
+            if (planet == 0) {
+                return 0;
+            }
+        }
+        return Math.max(0, 2 * (planet + effects.foodPerFarmer()) + effects.foodHalfPerFarmer());
+    }
+
+    /**
+     * Еда с одного фермера без процентов колонии — для экрана колонии: может быть дробной (полторы у плохих
+     * фермеров), поэтому {@code Double}.
+     */
+    public Double foodPerFarmerExact(PlanetClimate climate, BuildingEffects effects, RaceEffects race) {
+        return foodHalvesPerFarmer(climate, effects, race) / 2.0;
     }
 
     /**
@@ -470,6 +544,35 @@ public class PopulationCalculator {
      */
     public Integer freightersForTransfer(Integer population) {
         return Math.max(0, population) * FREIGHTERS_PER_POPULATION;
+    }
+
+    /**
+     * Содержание грузового флота за ход — п. 4.1.1, правило MOO II (21.10.2026, решение хозяина проекта,
+     * MANUAL_150 «New freighter immediate cost … 0.5 BC each, rounded down»): платят только за ЗАНЯТЫЕ
+     * грузовики — подвоз еды и рейсы жителей, — по половине кредита, сумма округляется вниз. Стоящий без
+     * дела грузовой флот не стоит ничего.
+     */
+    public Integer freighterUpkeep(Integer freightersInUse) {
+        return Math.max(0, freightersInUse) / 2;
+    }
+
+    /**
+     * Производства на единицу еды пищевых репликаторов — п. 4.1.1, классика MOO II (21.10.2026, решение
+     * хозяина проекта; `PARAMETERS.CFG` патча 1.50: «replicator_food_pp = 2 … classic»). Прежде стояло
+     * правило по умолчанию патча — единица за единицу.
+     */
+    public static final int REPLICATOR_PRODUCTION_PER_FOOD = 2;
+
+    /** Кредитов на единицу еды пищевых репликаторов — там же: «replicator_food_bc = 1 … classic». */
+    public static final int REPLICATOR_CREDITS_PER_FOOD = 1;
+
+    /**
+     * Сколько еды сделают репликаторы — п. 4.1.1: недостающее, но не больше, чем позволяет производство
+     * (патч 1.50: «only producing food if there is sufficient production available» — отрицательного
+     * производства репликаторы не дают).
+     */
+    public Integer replicatedFood(Integer lack, Integer production) {
+        return Math.max(0, Math.min(lack, production / REPLICATOR_PRODUCTION_PER_FOOD));
     }
 
     /** Сколько еды империя способна развезти за ход своим грузовым флотом — п. 4.1.1. */

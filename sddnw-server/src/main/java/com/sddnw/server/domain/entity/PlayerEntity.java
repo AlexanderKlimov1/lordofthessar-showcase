@@ -259,6 +259,37 @@ public class PlayerEntity {
     private OffsetDateTime joinedAt;
 
     /**
+     * Лобби: игрок закончил выбор — раса, знамя, имена — и готов к старту (20.12.2026, миграция 167).
+     * Пусто у строк, заведённых до лобби: миграция отметила их готовыми, чтобы старт старых партий
+     * не запирался. Создатель готов с создания, входивший полным выбором — со входа.
+     */
+    @Column(name = "lobby_ready")
+    private Boolean lobbyReady;
+
+    /**
+     * Лобби: игрок не отвечает — сервер спросил, нужно ли ему ещё время, и не дождался ответа
+     * (20.12.2026). Создатель вправе удалить такого из лобби. Любое действие игрока снимает
+     * отметку: сам факт ответа и есть доказательство присутствия.
+     */
+    @Column(name = "lobby_afk")
+    private Boolean lobbyAfk;
+
+    /**
+     * Лобби: в этот миг сервер спросил неготового игрока, нужно ли ему ещё время (20.12.2026).
+     * Пусто — не спрашивал. Ответ должен прийти за {@code LobbyReadyRules.CONFIRM_SECONDS},
+     * иначе игрок помечается {@link #lobbyAfk}.
+     */
+    @Column(name = "lobby_confirm_at")
+    private OffsetDateTime lobbyConfirmAt;
+
+    /**
+     * Лобби: до этого мига игроку продлено время на выбор — ответ «нужно ещё две минуты»
+     * (20.12.2026). Пусто — базовый срок от {@link #joinedAt}.
+     */
+    @Column(name = "lobby_grace_until")
+    private OffsetDateTime lobbyGraceUntil;
+
+    /**
      * До какого хода игрок дошёл — п. 11.1: номер хода, который он объявил законченным.
      * <p>
      * Игроки ходят одновременно, каждый в своём темпе, и галактика считается один раз,
@@ -309,6 +340,25 @@ public class PlayerEntity {
     /** Казна игрока — п. 10: доход колоний за ход минус содержание зданий. */
     @Column(name = "credits", nullable = false)
     private Integer credits = 0;
+
+    /**
+     * Ставка налогов империи, процентов (20.12.2026, миграция 168, {@code TaxRules}): доля
+     * производства всех колоний, уходящая в казну один к одному, — перенос MOO II, где она
+     * открывается щелчком по окну казны. Ступени по десять, ноль…половина; пусто — не
+     * облагается (у ИИ ставки нет, его экономика меряна без неё).
+     */
+    @Column(name = "tax_rate")
+    private Integer taxRate;
+
+    /**
+     * Содержание флота за прошлый ход, кредиты (21.12.2026, п. 14, миграция 170): перебор
+     * командных очков плюс содержание занятых грузовиков — те же деньги, что фаза
+     * производства списала из казны. Хранится, чтобы Income/Treasury карты и бюджет «Инфо»
+     * показывали честный доход, не завышенный на это содержание; перезаписывается концом
+     * каждого хода (ProductionPhase). Пусто — ход ещё не считался.
+     */
+    @Column(name = "fleet_upkeep")
+    private Integer fleetUpkeep;
 
     /** Накопленные очки шпионажа — п. 13. */
     @Column(name = "espionage_points", nullable = false)
@@ -575,12 +625,60 @@ public class PlayerEntity {
         this.credits = credits;
     }
 
+    public Integer getTaxRate() {
+        return taxRate;
+    }
+
+    public void setTaxRate(Integer taxRate) {
+        this.taxRate = taxRate;
+    }
+
+    public Integer getFleetUpkeep() {
+        return fleetUpkeep;
+    }
+
+    public void setFleetUpkeep(Integer fleetUpkeep) {
+        this.fleetUpkeep = fleetUpkeep;
+    }
+
     public OffsetDateTime getJoinedAt() {
         return joinedAt;
     }
 
     public void setJoinedAt(OffsetDateTime joinedAt) {
         this.joinedAt = joinedAt;
+    }
+
+    public Boolean getLobbyReady() {
+        return lobbyReady;
+    }
+
+    public void setLobbyReady(Boolean lobbyReady) {
+        this.lobbyReady = lobbyReady;
+    }
+
+    public Boolean getLobbyAfk() {
+        return lobbyAfk;
+    }
+
+    public void setLobbyAfk(Boolean lobbyAfk) {
+        this.lobbyAfk = lobbyAfk;
+    }
+
+    public OffsetDateTime getLobbyConfirmAt() {
+        return lobbyConfirmAt;
+    }
+
+    public void setLobbyConfirmAt(OffsetDateTime lobbyConfirmAt) {
+        this.lobbyConfirmAt = lobbyConfirmAt;
+    }
+
+    public OffsetDateTime getLobbyGraceUntil() {
+        return lobbyGraceUntil;
+    }
+
+    public void setLobbyGraceUntil(OffsetDateTime lobbyGraceUntil) {
+        this.lobbyGraceUntil = lobbyGraceUntil;
     }
 
     public Integer getEndedTurn() {

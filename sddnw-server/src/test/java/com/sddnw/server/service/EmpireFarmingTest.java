@@ -51,9 +51,9 @@ class EmpireFarmingTest {
         List<List<Integer>> food = List.of(table(3, 6), table(1, 6));
         List<Integer> needs = List.of(6, 6);
 
-        // Тундре надо привезти все шесть единиц — это ровно два грузовика.
+        // Тундре надо привезти все шесть единиц — это ровно шесть грузовиков (по единице).
         List<Integer> farmers = calculator.farmersAcrossEmpire(
-                food, needs, calculator.freightCapacity(2));
+                food, needs, calculator.freightCapacity(6));
 
         assertEquals(List.of(4, 0), farmers, "кормит земной мир, тундра не пашет вовсе");
         assertTrue(farmers.get(0) + farmers.get(1) < 2 + 6,
@@ -66,9 +66,9 @@ class EmpireFarmingTest {
         List<List<Integer>> food = List.of(table(3, 6), table(1, 6));
         List<Integer> needs = List.of(6, 6);
 
-        // Одного грузовика (5 еды) на шесть единиц не хватает: плана с подвозом нет.
+        // Пяти грузовиков (5 еды) на шесть единиц не хватает: плана с подвозом нет.
         assertEquals(List.of(2, 6),
-                calculator.farmersAcrossEmpire(food, needs, calculator.freightCapacity(1)));
+                calculator.farmersAcrossEmpire(food, needs, calculator.freightCapacity(5)));
     }
 
     @Test
@@ -91,9 +91,9 @@ class EmpireFarmingTest {
 
         // При полной специализации тундра не пашет, и все её шесть единиц едут с земного.
         assertEquals(6, calculator.freightForSpecialisation(food, needs));
-        assertEquals(2, calculator.freightersForFood(6), "шесть единиц — два грузовика по пять");
-        assertEquals(2, calculator.freightersForFood(10));
-        assertEquals(3, calculator.freightersForFood(11), "округление ВВЕРХ: остаток тоже везут");
+        assertEquals(6, calculator.freightersForFood(6), "шесть единиц — шесть грузовиков по одной");
+        assertEquals(10, calculator.freightersForFood(10));
+        assertEquals(11, calculator.freightersForFood(11));
         assertEquals(0, calculator.freightersForFood(0));
     }
 

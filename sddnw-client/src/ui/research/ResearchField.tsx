@@ -5,7 +5,7 @@ import type {
   ResearchLevel,
   ResearchOption,
 } from '../../api/types';
-import { givesWholeLevel, isAcquired, isCurrent, isCurrentLevel, nextLevel, showsRecommendation } from './researchRules';
+import { givesWholeLevel, isAcquired, isCurrent, isCurrentLevel, nextLevel, showsRecommendation, visibleOptions } from './researchRules';
 import { RecommendedMark } from './RecommendedMark';
 import { hoverOnly, previewFirst } from '../touch';
 import { t, useT } from '../../i18n';
@@ -122,7 +122,7 @@ export function ResearchField({
               подсветка одной строки обещала бы выбор, которого нет.
             */}
             <ul className={wholeLevel ? 'group' : undefined}>
-              {level.options.map((option) => {
+              {visibleOptions(research, level).map((option) => {
                 const acquired = isAcquired(research, category.code, option.code);
                 // Уровень, который выдаётся целиком, и выбирается целиком: отмечены все
                 // его строки, а не та одна, что записана целью на сервере. Так у общих
@@ -135,6 +135,8 @@ export function ResearchField({
                   <li key={option.code}>
                     <button
                       type="button"
+                      // Указка обучения ведёт к рекомендованной технологии (26.10.2026).
+                      data-tutorial={recommended && !acquired ? 'research-recommended' : undefined}
                       className={
                         'block w-full truncate pl-[0.93em] text-left leading-[1.39em] ' +
                         (current

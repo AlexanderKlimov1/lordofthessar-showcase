@@ -1,13 +1,16 @@
 import type { Planet } from '../../api/types';
 import { BuyCoin } from './BuyCoin';
-import { Colonist, ResourceIcon, type ResourceKind } from '../system/colonyIcons';
-import { output, turnsLeft } from '../system/colonyRules';
+import { Colonist, ResourceIcon, UnitIcons, type ResourceKind } from '../system/colonyIcons';
+import { liveStats, STORAGE, turnsLeft } from '../system/colonyRules';
 import { t, tf, type Key } from '../../i18n';
 import { Figure, TurnsFigure } from '../Figure';
-import { figureLabelClass, signed, signTone } from '../accent';
+import { figureLabelClass, signed } from '../accent';
 import type { JobName } from './usePopulationDrag';
 import { climateName, planetSizeName } from '../planetLabels';
 import { isCapitol } from '../system/buildingArt';
+import { MinimalJobsButton } from '../system/MinimalJobsButton';
+import { NextColonist } from '../system/ColonyScreen';
+import { ColonyMoney } from '../system/ColonyMoney';
 
 /**
  * Строка колонии в списке колоний империи — п. 4.1.1 и п. 10.
@@ -45,7 +48,7 @@ import { isCapitol } from '../system/buildingArt';
  * выстраивались в столбик и набор читался одним взглядом.
  */
 export const COLUMNS =
-  'grid grid-cols-[1.5rem_14rem_minmax(14rem,1fr)_4.5rem_4.5rem_4.5rem_4.5rem_15rem]'
+  'grid grid-cols-[1.5rem_14rem_minmax(14rem,1fr)_4.5rem_4.5rem_4.5rem_10rem_15rem]'
   + ' items-center gap-x-3 px-2';
 
 const JOB_ORDER: JobName[] = ['farmers', 'workers', 'scientists'];
@@ -71,6 +74,7 @@ export function ColonyRow({
   hoverZone,
   source,
   selected,
+  flag,
   credits,
   busy,
   rowRef,
@@ -105,6 +109,8 @@ export function ColonyRow({
   source: boolean;
   /** Колония в наборе: приказ стройкой достанется и ей — п. 10. */
   selected: boolean;
+  /** Колония снята с пометки проверкой групповой стройки — причина под названием, строка в красной рамке. */
+  flag?: string;
   rowRef: (element: HTMLDivElement | null) => void;
   /** Рамка группы занятия — приёмник броска внутри своей колонии. */
   zoneRef: (job: JobName) => (element: HTMLElement | null) => void;
@@ -136,14 +142,15 @@ export function ColonyRow({
   // выработку без них, пока группу не положат. Правило выработки — то же, что у экрана колонии
   // (`colonyRules.output`), а к серверным числам прибавляется только разница: подвоз, уборку и
   // доход сервер знает лучше одной строки.
+  // Сводка — то же правило, что у шапки экрана колонии (`liveStats`): прирост и запас терпимости
+  // идут за жителями вместе с едой и производством (21.10.2026).
   const working = { farmers: colony.farmers, workers: colony.workers, scientists: colony.scientists };
   const lifted = held ? { ...working, [held.job]: Math.max(0, working[held.job] - held.count) } : working;
-  const before = output(colony, working);
-  const after = output(colony, lifted);
-  const food = colony.food + after.food - before.food;
-  const production = colony.production + after.production - before.production;
-  const research = colony.research + after.research - before.research;
-  const balance = colony.foodBalance + after.food - before.food + colony.foodDelivered;
+  const live = liveStats(planet, colony, lifted);
+  const balance = live.foodBalance;
+  const food = colony.food + balance - colony.foodBalance - colony.foodDelivered;
+  const { production, research, pollution, headroom } = live;
+  const growth = live.growthK;
   // Последнего жителя увезти в другую колонию нельзя (колония без населения перестала бы
   // существовать) — но занятие он менять вправе, поэтому фигурка живая всегда, а отказ
   // на перевозке даёт сам экран.
@@ -154,7 +161,10 @@ export function ColonyRow({
       data-colony-row={planet.id}
       className={
         `${COLUMNS} border-b border-space-800 py-3 ` +
-        (hovered && !source && refused
+        (flag
+          ? 'outline outline-2 -outline-offset-2 outline-danger '
+          : '')
+        + (hovered && !source && refused
           ? 'bg-space-800 outline outline-1 -outline-offset-1 outline-danger'
           : hovered && !source
           ? 'bg-space-800'
@@ -190,16 +200,23 @@ export function ColonyRow({
       <button type="button" className="link min-w-0 text-left" onClick={onOpen}>
         {/* Население и предел планеты — у названия (12.10.2026, решение хозяина проекта). */}
         <span className="block truncate text-19 text-ink-bright"
-              title={t('colonyRow.population.title', { n: planet.population, max: colony.maxPopulation, growth: signed(colony.growthK) })}>
+              title={t('colonyRow.population.title', { n: planet.population, max: colony.maxPopulation, growth: signed(growth) })}>
           {planet.name}{' '}
           <span className="text-ink-soft">{planet.population}</span>
           <span className="text-ink-dim">/{colony.maxPopulation}</span>
+          {/* Прирост за ход — на виду (21.10.2026, решение хозяина проекта). */}
+          <span className={'ml-1.5 text-15 ' + (growth < 0 ? 'text-danger' : 'text-good')}>
+            {t('colony.growthShort', { n: signed(growth) })}
+          </span>
+          {/* Ходов до следующего колониста — как на экране колонии (24.10.2026). */}
+          <span className="ml-1 text-15"><NextColonist colony={colony} growth={growth} /></span>
         </span>
         <span className="block truncate text-15 text-ink-faint no-underline">
           {systemName} · {planetSizeName(planet.size, planet.sizeLabel)} · {climateName(planet.climate, planet.climateLabel)}
           {planet.homeworld ? t('colonyRow.homeworld') : ''}
           {isCapitol(colony) ? t('colonyRow.capitol') : ''}
         </span>
+        {flag ? <span className="block truncate text-15 text-danger no-underline">{flag}</span> : null}
       </button>
 
       {/*
@@ -208,9 +225,13 @@ export function ColonyRow({
         рабочие одной колонии стояли под фермерами другой, и столбцы занятий не читались
         сверху вниз. Не влезло в долю — фигурки переносятся строкой ниже внутри своей группы.
       */}
-      <div className="flex flex-col gap-0.5"
-           title={t('colonyRow.population.title', { n: planet.population, max: colony.maxPopulation, growth: signed(colony.growthK) })}>
-        <div className="grid grid-cols-3 gap-x-3">
+      {/*
+        Ячейка не шире своей колонки (22.10.2026): длинная полоса фигурок и бочек прежде вылезала за неё и
+        наезжала на числа и стройку справа. Справа в ячейке — «минимум еды и грязи» одним нажатием.
+      */}
+      <div className="flex min-w-0 items-start gap-1 overflow-hidden"
+           title={t('colonyRow.population.title', { n: planet.population, max: colony.maxPopulation, growth: signed(growth) })}>
+        <div className="grid min-w-0 flex-1 grid-cols-3 gap-x-3">
           {JOB_ORDER.map((job) => {
             // Фермеры там, где еду не вырастить (12.10.2026): группа гаснет и жителей не
             // принимает — без своей зоны бросок туда считается броском на строку колонии.
@@ -269,10 +290,20 @@ export function ColonyRow({
                   </button>
                 ))
               )}
+              {/*
+                Бочки отходов следом за рабочими — как в строке рабочих экрана колонии (22.10.2026,
+                решение хозяина проекта; `docs/moo2/colony.png`): видно, сколько добытого съедает уборка.
+              */}
+              {job === 'workers' && pollution > 0 ? (
+                <span className="flex flex-wrap items-center" title={t('colonyRow.production.cleanup', { n: pollution })}>
+                  <UnitIcons kind="barrel" count={pollution} className="h-[17px] w-[17px] shrink-0 text-warn" />
+                </span>
+              ) : null}
             </div>
             );
           })}
         </div>
+        <MinimalJobsButton planet={planet} small />
       </div>
 
       {/*
@@ -294,19 +325,21 @@ export function ColonyRow({
       */}
       <Value
         value={production}
-        warn={colony.pollution > 0}
-        title={colony.pollution > 0 ? t('colonyRow.production.cleanup', { n: colony.pollution }) : undefined}
+        warn={pollution > 0}
+        title={colony.pollutionFree
+          ? undefined
+          : pollution > 0
+            ? t('colonyRow.production.cleanup', { n: pollution })
+            : t('colony.stat.tolerates', { n: headroom })}
       />
 
       <Value value={research} />
 
       {/* Доход — единственная величина без своих жителей: она из налогов и содержания. */}
-      <Value
-        value={colony.income}
-        tone={signTone(colony.income)}
-        signedValue
-        title={colony.upkeep > 0 ? t('colonyRow.income.upkeep', { n: colony.upkeep }) : undefined}
-      />
+      {/* Доход, содержание и чистый баланс — тремя числами, как в шапке колонии (23.10.2026). */}
+      <div className="text-right">
+        <ColonyMoney colony={colony} accent="value" />
+      </div>
 
       {/*
         Стройка: что строится и сколько осталось — тот же срок, что на экране колонии, — а
@@ -314,7 +347,8 @@ export function ColonyRow({
         встык за названием: названия разной длины, и монетки плясали бы по строкам, тогда
         как в столбик они читаются одним взглядом.
       */}
-      <div className="flex min-w-0 items-center gap-2">
+      {/* Стройка отделена чертой (22.10.2026): столбец стоял вплотную к числам и читался их продолжением. */}
+      <div className="flex min-w-0 items-center gap-2 self-stretch border-l border-space-700 pl-3">
         {/*
           Щелчок по стройке открывает очередь колонии (07.10.2026): стройку меняют, глядя на
           всю империю, и путь «название → колония → сменить» был на два шага длиннее нужного.
@@ -374,6 +408,9 @@ const progress = (planet: Planet): React.ReactNode => {
   const colony = planet.colony;
   if (!colony?.projectCode) {
     return t('colonyRow.wasted');
+  }
+  if (colony.projectCode === STORAGE) {
+    return tf('colonyRow.storage', { n: <Figure accent="note">{colony.storedPoints}</Figure> });
   }
   if (colony.projectCost === undefined) {
     return colony.projectCode === 'HOUSING'

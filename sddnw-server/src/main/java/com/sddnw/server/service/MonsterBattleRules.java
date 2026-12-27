@@ -11,34 +11,35 @@ import java.util.List;
 /**
  * Из чего чудище собрано для тактического боя — п. 8, п. 11.1.
  * <p>
- * У чудища в игре есть ровно одно число — <b>сила</b> ({@link SpaceMonster#getStrength()},
- * та же мера, что у флота), и быстрый бой на подлёте сравнивает именно её. Тактическое же
- * поле умеет считать только корабль: корпус, броню и стволы. Поэтому чудище собирается
- * как корабль — телом, шкурой и когтями, — а число когтей подбирается так, чтобы
- * {@code ShipDesignRules.power} собранного совпал с его силой. Иначе игра отвечала бы на
- * один и тот же вопрос двумя разными числами: «дракон силой 800» на подлёте и «дракон
- * непонятно какой» на поле.
+ * <b>Состав — оригинала</b> (22.10.2026): лист monsters таблиц патча 1.50 ({@code MANUAL_150.xls}) и
+ * значения по умолчанию его {@code config.json} — прочность тела, боевая скорость, компьютер (BA),
+ * защита (BD), стволы с модификациями и особые системы. Лежит он данными: у тела в
+ * {@code ship-components.json} — поле {@code loadout}, части — компоненты с признаком {@code monster}.
+ * Прежде у всех чудищ были одни «когти» числом по силе — реконструкция тех времён, когда таблиц
+ * оригинала у проекта не было.
  * <p>
- * <b>Это реконструкция.</b> MOO II состава чудищ не публиковала — известно лишь, что
- * чудище бьёт больно, живёт долго и технологиями не улучшается. Тело, шкура и когти лежат
- * данными в {@code ship-components.json} (признак {@code monster}), а правило сборки —
- * здесь, и правится только здесь.
+ * <b>Сила следует из состава, а не наоборот.</b> Быстрый бой ИИ сравнивает силу ({@link
+ * SpaceMonster#getStrength()}, та же мера, что у флота), тактическое поле — корабль. Чтобы игра не
+ * отвечала на один вопрос двумя числами, сила чудища — это {@code ShipDesignRules.power} его
+ * состава ({@link #fullStrength}); число в {@code SpaceMonster} обязано с ней совпадать (держит
+ * {@code MonsterBattleRulesTest}).
  * <p>
- * <b>Рана чудища видна в ударе, а не в шкуре.</b> Ослабевшее чудище
- * ({@code star_system.monster_strength} ниже начальной силы) выходит на поле тем же телом,
- * но с меньшим числом когтей: тело у существа одно, а бить оно после боя может слабее.
- * Обратный перевод — после боя силой становится доля уцелевшего тела ({@link #leftAfter}).
+ * <b>Рана видна в теле, а не в ударе.</b> Ослабевшее чудище ({@code star_system.monster_strength}
+ * ниже полной силы) выходит на поле с теми же стволами, но с той долей прочности и брони, какая у
+ * него осталась ({@link #woundedBody}): у сторожа оригинала одно тело и один набор голов, и раненая
+ * гидра дышит всеми тремя. Обратный перевод — после боя силой становится доля уцелевшего тела
+ * ({@link #leftAfter}).
  */
 @Component
 public class MonsterBattleRules {
 
-    /** Тело чудища: когти. */
+    /** Прежнее тело чудища: когти — только ради проектов боёв, сыгранных до 22.10.2026. */
     public static final String CLAWS = "monster-claws";
 
-    /** Тело чудища: шкура вместо брони. */
+    /** Прежнее тело чудища: шкура — см. {@link #CLAWS}. */
     public static final String HIDE = "monster-hide";
 
-    /** Тело чудища: плавники вместо двигателя — они двигают его по полю боя. */
+    /** Прежнее тело чудища: плавники — см. {@link #CLAWS}. */
     public static final String FINS = "monster-fins";
 
     /**
@@ -63,56 +64,76 @@ public class MonsterBattleRules {
         return shipCatalog.monsterHull(kind.getHullCode());
     }
 
-    /**
-     * Состав чудища нынешней силы: плавники, шкура и столько когтей, чтобы сила
-     * собранного совпала с {@code strength}.
-     * <p>
-     * Когтей всегда хотя бы один: чудище без когтей не чудище, а мишень, — и бой с ним
-     * не кончился бы никогда.
-     */
-    public List<ShipDesignRules.Item> items(SpaceMonster kind, Integer strength) {
-        return List.of(
-                new ShipDesignRules.Item(shipCatalog.component(FINS), 1),
-                new ShipDesignRules.Item(shipCatalog.component(HIDE), 1),
-                new ShipDesignRules.Item(shipCatalog.component(CLAWS), claws(kind, strength)));
+    /** Что чудище несёт — состав оригинала из справочника (п. 11.1). */
+    public List<ShipDesignRules.Item> items(SpaceMonster kind) {
+        return shipCatalog.monsterLoadout(kind.getHullCode());
+    }
+
+    /** Характеристики целого чудища — по ним считаются и сила, и рана. */
+    public ShipStats stats(SpaceMonster kind) {
+        return shipDesignRules.stats(hull(kind), items(kind), RaceEffects.NONE);
+    }
+
+    /** Сила целого чудища: {@code ShipDesignRules.power} его состава — та же мера, что у флота. */
+    public Integer fullStrength(SpaceMonster kind) {
+        return shipDesignRules.power(stats(kind));
+    }
+
+    /** Прочность и броня, с которыми чудище выходит на поле. */
+    public record Body(Integer structure, Integer armour) {
     }
 
     /**
-     * Сколько когтей нужно, чтобы чудище весило ровно свою силу.
-     * <p>
-     * Сила корабля растёт с числом стволов ровно пропорционально (залп входит в неё
-     * множителем), поэтому счёт прямой: сила одного когтя на этом теле — и сколько их
-     * нужно до заданной. Место на теле при этом не проверяется: у тел его заведомо
-     * хватает, а чудище, которому когти «не влезли», было бы слабее собственной силы.
+     * С каким телом раненое чудище выходит на поле: доля прочности и брони, равная доле
+     * оставшейся силы. Целое — с полным телом; хоть единица прочности остаётся всегда: живое
+     * чудище на поле не может выйти мёртвым.
      */
-    public Integer claws(SpaceMonster kind, Integer strength) {
-        ShipHull hull = hull(kind);
-        List<ShipDesignRules.Item> single = List.of(
-                new ShipDesignRules.Item(shipCatalog.component(FINS), 1),
-                new ShipDesignRules.Item(shipCatalog.component(HIDE), 1),
-                new ShipDesignRules.Item(shipCatalog.component(CLAWS), 1));
-        Integer perClaw = shipDesignRules.power(
-                shipDesignRules.stats(hull, single, RaceEffects.NONE));
-        if (perClaw <= 0) {
-            return 1;
+    public Body woundedBody(SpaceMonster kind, Integer strength) {
+        ShipStats full = stats(kind);
+        int whole = kind.getStrength();
+        int left = Math.max(1, Math.min(whole, strength == null ? whole : strength));
+        return new Body(Math.max(1, (int) ((long) full.structure() * left / whole)),
+                (int) ((long) full.armour() * left / whole));
+    }
+
+    /**
+     * Прочность и броня целого тела по прежним когтям — бои, начатые до 22.10.2026: их корабль вышел
+     * на поле прежним телом (амёба 150 прочности и шкура 12 на множитель 3 …), а справочник тела с тех
+     * пор другой, и мерить такой бой новым телом значило бы ранить чудище, которого никто не ранил.
+     */
+    private static final java.util.Map<SpaceMonster, Integer> LEGACY_WHOLE = java.util.Map.of(
+            SpaceMonster.AMOEBA, 150 + 12 * 3, SpaceMonster.CRYSTAL, 300 + 12 * 4,
+            SpaceMonster.EEL, 380 + 12 * 4, SpaceMonster.HYDRA, 560 + 12 * 5,
+            SpaceMonster.DRAGON, 900 + 12 * 6, SpaceMonster.GUARDIAN, 1600 + 12 * 8);
+
+    /**
+     * Целое тело того проекта, которым чудище дралось (прочность с бронёй): по прежним когтям — тело
+     * тех времён ({@link #LEGACY_WHOLE}), иначе — нынешнее по составу.
+     */
+    public Integer wholeOf(SpaceMonster kind, List<ShipDesignRules.Item> fought) {
+        if (fought.stream().anyMatch(item -> CLAWS.equals(item.component().code()))) {
+            return LEGACY_WHOLE.get(kind);
         }
-        return Math.max(1, Math.round((float) Math.max(1, strength) / perClaw));
+        ShipStats full = shipDesignRules.stats(hull(kind), fought, RaceEffects.NONE);
+        return full.structure() + full.armour();
     }
 
     /**
-     * Сила, с которой чудище остаётся после боя: доля уцелевшего тела от целого.
+     * Сила, с которой чудище остаётся после боя: доля уцелевшего тела от целого — от ПОЛНОЙ силы
+     * чудища, а не от той, с какой оно вышло: раненое вышло уже с урезанным телом
+     * ({@link #woundedBody}), и счёт от раненой силы снял бы рану дважды.
      * <p>
-     * Это обратный перевод того же правила: на поле рана считается по корпусу и шкуре, а
-     * в игре чудище живёт одним числом силы. Разбитое наголову отдаёт ноль — тогда его
-     * в системе больше нет.
+     * Разбитое наголову отдаёт ноль — тогда его в системе больше нет.
+     *
+     * @param wholeBody прочность с бронёй целого тела того проекта, которым чудище дралось
+     *                  ({@link #wholeOf})
      */
-    public Integer leftAfter(Integer strength, ShipStats full,
-                             Integer structureLeft, Integer armourLeft) {
-        int whole = Math.max(1, full.structure() + full.armour());
+    public Integer leftAfter(SpaceMonster kind, Integer wholeBody, Integer structureLeft, Integer armourLeft) {
+        int whole = Math.max(1, wholeBody);
         int left = Math.max(0, structureLeft) + Math.max(0, armourLeft);
         if (left <= 0) {
             return 0;
         }
-        return Math.max(1, strength * left / whole);
+        return Math.max(1, (int) Math.min(kind.getStrength(), (long) kind.getStrength() * left / whole));
     }
 }

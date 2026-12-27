@@ -1,7 +1,6 @@
 package com.sddnw.server.service;
 
 import com.sddnw.server.domain.enums.FuelTech;
-import com.sddnw.server.domain.enums.GalaxySize;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -14,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Правила перелёта — п. 8: дальность, время в пути и смена курса.
  * <p>
- * Числа взяты из MOO II (4/6/9/12 парсеков и неограниченно), и опечатка в коде технологии
+ * Числа взяты из MOO II (4/7/9/12 парсеков; дейтериевые — 7 с 19.10.2026 и неограниченно), и опечатка в коде технологии
  * молча оставила бы империю с начальной дальностью навсегда — как это уже было со
  * сканерами, см. {@link ScannerTechTest}.
  */
@@ -73,38 +72,18 @@ class FlightRulesTest {
     }
 
     /**
-     * Карта и топливо меряются одним и тем же — п. 4.2, п. 8.
-     * <p>
-     * Раньше между ними стоял множитель ГРЕ→парсек, свой у каждого размера галактики, и
-     * от него зависело, дотянется ли империя до соседа. Теперь дальность одна на все
-     * галактики: четыре парсека Standard Fuel Cells — это четыре парсека карты.
+     * Окрестность родного мира держится на этих числах (HomeNeighbourhood): стартовое топливо —
+     * 4, с баками — 6, следующая технология — 7, она же с баками — 10. Сдвинь любое — и узор
+     * соседних звёзд перестанет делиться по кругам; сама раскладка проверяется в
+     * {@code HomeNeighbourhoodTest}.
      */
     @Test
-    @DisplayName("Начальной дальности хватает до соседей в любой галактике")
-    void reachesNeighbourInEveryGalaxy() {
-        for (GalaxySize size : GalaxySize.values()) {
-            double cell = Math.sqrt((double) size.getWidthParsecs() * size.getHeightParsecs()
-                    / size.getTotalStarCount());
-            double range = rules.rangeParsecs(Set.of());
-            assertTrue(range > cell,
-                    "в галактике " + size + " цепочка перелётов рвалась бы на первом же разрыве");
-            assertTrue(range < size.getHeightParsecs(),
-                    "в галактике " + size + " дальность перестала бы что-либо ограничивать");
-        }
-    }
-
-    @Test
-    @DisplayName("Размеры галактик — из оригинала, в парсеках")
-    void galaxySizesOfTheOriginal() {
-        assertEquals(20, GalaxySize.SMALL.getWidthParsecs());
-        assertEquals(27, GalaxySize.MEDIUM.getWidthParsecs());
-        assertEquals(33, GalaxySize.LARGE.getWidthParsecs());
-        assertEquals(38, GalaxySize.HUGE.getWidthParsecs());
-        for (GalaxySize size : GalaxySize.values()) {
-            double ratio = (double) size.getWidthParsecs() / size.getHeightParsecs();
-            assertTrue(ratio > 1.3 && ratio < 1.5,
-                    "пропорция карты MOO II — 1,4:1, у " + size + " вышло " + ratio);
-        }
+    @DisplayName("Круги окрестности: 4, с баками 6, дейтерий 7, дейтерий с баками 10")
+    void neighbourhoodRanges() {
+        assertEquals(4, rules.rangeParsecs(Set.of(), 0));
+        assertEquals(6, rules.rangeParsecs(Set.of(), 50));
+        assertEquals(7, rules.rangeParsecs(Set.of("deuterium-fuel-cells"), 0));
+        assertEquals(10, rules.rangeParsecs(Set.of("deuterium-fuel-cells"), 50));
     }
 
     @Test
@@ -153,15 +132,15 @@ class FlightRulesTest {
         Set<String> withTanks = Set.of(
                 FuelTech.DEUTERIUM_FUEL_CELLS.getCode(), FuelTech.EXTENDED_TANKS_CODE);
 
-        assertEquals(6, FuelTech.baseRangeParsecs(withTanks));
+        assertEquals(7, FuelTech.baseRangeParsecs(withTanks));
         // Изученная технология сама по себе не прибавляет ничего: баки надо поставить.
-        assertEquals(6, rules.rangeParsecs(withTanks));
+        assertEquals(7, rules.rangeParsecs(withTanks));
         // А кораблю с модулем прибавляет — но к знакомству это отношения не имеет.
-        assertEquals(9, rules.rangeParsecs(withTanks, 50));
+        assertEquals(10, rules.rangeParsecs(withTanks, 50));
 
         Set<String> plain = Set.of(FuelTech.DEUTERIUM_FUEL_CELLS.getCode());
-        assertEquals(6, FuelTech.baseRangeParsecs(plain));
-        assertEquals(6, rules.rangeParsecs(plain));
+        assertEquals(7, FuelTech.baseRangeParsecs(plain));
+        assertEquals(7, rules.rangeParsecs(plain));
 
         // Без топливных технологий — те же начальные 4 парсека.
         assertEquals(4, FuelTech.baseRangeParsecs(Set.of()));

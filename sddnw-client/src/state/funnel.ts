@@ -86,3 +86,21 @@ export const funnelStep = (
   }
   flushTimer = setTimeout(() => void flush(), FUNNEL_DELAY_MS);
 };
+
+/**
+ * Человек или автомат — backlog-promo, пункт 63: раздел «Visitors» отличает людей от ботов. Один раз за страницу:
+ * браузер, которым управляет программа, говорит это сам (`navigator.webdriver`), а первое движение мыши, касание
+ * или клавиша — живой человек. Что именно нажато, не пишется — только «был ввод». То же шлют страницы блога
+ * (scripts/build-blog.mjs).
+ */
+if (typeof window !== 'undefined') {
+  if (navigator.webdriver) {
+    funnelStep('env.webdriver');
+  }
+  const events = ['pointermove', 'pointerdown', 'touchstart', 'keydown', 'wheel'] as const;
+  const live = (): void => {
+    events.forEach((name) => window.removeEventListener(name, live, true));
+    funnelStep('human.input');
+  };
+  events.forEach((name) => window.addEventListener(name, live, { capture: true, passive: true }));
+}

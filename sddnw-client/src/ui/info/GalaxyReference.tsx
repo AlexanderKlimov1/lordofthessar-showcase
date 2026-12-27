@@ -8,6 +8,7 @@ import { t, tf } from '../../i18n';
 import { Figure } from '../Figure';
 import { figureLabelClass } from '../accent';
 import { VeteranRules } from './VeteranRules';
+import { administers } from '../../state/access';
 
 /**
  * Справочник по галактике — своя страница окна «Инфо», не из оригинала.
@@ -23,7 +24,7 @@ export function GalaxyReference() {
   return (
     <div>
       <EmpireSummary />
-      {readAccount()?.account.role === 'ADMIN' ? <RevealGalaxyOption /> : null}
+      {administers(readAccount()?.account) ? <RevealGalaxyOption /> : null}
 
       <div className="grid gap-8 text-xs leading-relaxed text-ink-soft lg:grid-cols-2">
         <section>

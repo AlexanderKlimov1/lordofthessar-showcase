@@ -62,6 +62,12 @@ public record AccountDto(
         /** Письма о ходе в партии с людьми (пункт 22): пусто — не согласился. */
         Boolean notifyMail,
         /** Открыты ли страницы прибора — баланс рас и «как сделано» (пункты 47, 70, 101). */
-        Boolean insider
+        Boolean insider,
+        /**
+         * Ступень доступа (ролевая модель, 25.10.2026): {@code AccessTier} — FOUNDER, CO_FOUNDER, ALPHA_TESTER,
+         * PLAYER, NOVICE, GUEST. Клиент по ней гасит недоступное; держит границу сервер.
+         */
+        String tier,
+        String tierLabel
 ) {
 }

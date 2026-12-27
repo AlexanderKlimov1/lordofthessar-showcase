@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Ход последнего захвата колонии — журнал задач, пункт 40 (18.10.2026).
+
+        Свежевзятую колонию ИИ держит флотом, пока рядом враг: половину захватов прежний хозяин отбивал за
+        2–15 ходов. Примета «на колонии живут подданные» не годится — в наземном бою они почти всегда гибнут
+        (в следе партии подданные были на одной колонии из 69 при 72 захватах), поэтому ход захвата помнит сама
+        планета. Пусто — колонию не захватывали (основана, заставлена или из старой партии).
+    -->
+    <changeSet id="151-01-planet-captured-turn" author="sddnw">
+        <addColumn tableName="planet">
+            <column name="captured_turn" type="INT"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

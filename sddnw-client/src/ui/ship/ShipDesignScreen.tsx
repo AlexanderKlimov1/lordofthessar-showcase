@@ -26,6 +26,7 @@ import { t, useT } from '../../i18n';
 import { Figure } from '../Figure';
 import { figureLabelClass } from '../accent';
 import { ActionError } from '../feedback/ActionError';
+import { savesLibrary } from '../../state/access';
 
 /**
  * Сцена дизайна кораблей — п. 8, окном Ship Design из MOO II во весь экран.
@@ -245,20 +246,35 @@ export function ShipDesignScreen({
     setHullCode(candidate.code);
   };
 
-  const addByCode = (code: string) => {
-    const component = components.find((candidate) => candidate.code === code);
-    if (component) {
-      add(component);
+  /**
+   * Счётчик строки оружия — «+» и «−» именно ЭТОЙ строки (22.10.2026): одинаковые стволы с разными
+   * модификациями стоят разными строками, и прежде «+» по коду компонента заводил новую строку без
+   * модификаций, а «−» снимал по стволу со всех строк этого оружия сразу.
+   */
+  const withCount = (current: Pick[], index: number, delta: number): Pick[] =>
+    current
+      .map((pick, at) => (at === index ? { ...pick, count: pick.count + delta } : pick))
+      .filter((pick) => pick.count > 0);
+
+  /** Влезет ли в строку ещё один ствол — с её модификациями: они меняют место. */
+  const rowFits = (index: number): boolean =>
+    hull === null || (() => {
+      const after = totals(hull, withCount(picks, index, 1), racePercent);
+      return after.spaceUsed <= after.space;
+    })();
+
+  const addAt = (index: number) => {
+    if (!rowFits(index)) {
+      setError(t('design.noRoom', { name: picks[index]?.component.name ?? '' }));
+      return;
     }
+    setError(null);
+    setPicks((current) => withCount(current, index, 1));
   };
 
-  const remove = (code: string) => {
+  const removeAt = (index: number) => {
     setError(null);
-    setPicks((current) =>
-      current
-        .map((pick) => (pick.component.code === code ? { ...pick, count: pick.count - 1 } : pick))
-        .filter((pick) => pick.count > 0),
-    );
+    setPicks((current) => withCount(current, index, -1));
   };
 
   /** Пустая строка окна выбора: освобождает одиночное гнездо. */
@@ -524,9 +540,9 @@ export function ShipDesignScreen({
           picks={picks}
           openSlot={openSlot}
           onOpenSlot={setOpenSlot}
-          onAdd={addByCode}
-          onRemove={remove}
-          canAdd={(pick) => hull === null || fitsMore(hull, picks, pick.component, racePercent)}
+          onAdd={addAt}
+          onRemove={removeAt}
+          canAdd={rowFits}
           onModify={setModifying}
         />
       </div>
@@ -563,7 +579,15 @@ export function ShipDesignScreen({
           <BarButton onClick={clearAll}>{t('design.clear')}</BarButton>
           {/* Библиотека проектов (пункт 96): собранное переживает партию. */}
           <BarButton onClick={() => setLibraryOpen(true)}>{t('library.open')}</BarButton>
-          <BarButton disabled={hull === null || picks.length === 0} onClick={toLibrary}>{t('library.store')}</BarButton>
+          {/*
+            Библиотека открыта ступенью «Игрок» и выше, а новичку её СКРЫЛИ (21.12.2026,
+            решение хозяина проекта по жалобе п. 12): погашенная кнопка звала нажать и
+            получить отказ — опции, которой нет, и показывать нечего.
+          */}
+          {savesLibrary() ? (
+            <BarButton disabled={hull === null || picks.length === 0}
+                       onClick={toLibrary}>{t('library.store')}</BarButton>
+          ) : null}
           <BarButton onClick={onClose}>{t('common.cancelEsc')}</BarButton>
           {/*
             Без двигателя проект не сохранить (сервер отказывает `ship.engineRequired`), а пустая

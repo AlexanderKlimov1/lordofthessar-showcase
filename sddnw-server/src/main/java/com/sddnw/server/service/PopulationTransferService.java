@@ -1,10 +1,14 @@
 package com.sddnw.server.service;
 
 import com.sddnw.server.domain.PopulationJobs;
+import com.sddnw.server.domain.ShipComponent;
 import com.sddnw.server.domain.entity.GameEntity;
 import com.sddnw.server.domain.enums.ColonistJob;
+import com.sddnw.server.domain.enums.ShipComponentSlot;
+import com.sddnw.server.domain.enums.ShipEffectType;
 import com.sddnw.server.domain.entity.PlanetEntity;
 import com.sddnw.server.domain.entity.PlayerEntity;
+import com.sddnw.server.domain.entity.PlayerTechnologyEntity;
 import com.sddnw.server.domain.entity.PopulationTransferEntity;
 import com.sddnw.server.repository.PlanetRepository;
 import com.sddnw.server.repository.PopulationTransferRepository;
@@ -35,13 +39,12 @@ import java.util.stream.Collectors;
  * населения.</b> Пока рейс в пути, эти грузовики заняты им и еду не возят: у империи их
  * столько, сколько она построила, и делить один грузовик между рейсом и подвозом нельзя.
  * <p>
- * Рейс занимает остаток хода: жители садятся на корабли сразу — колония-отправитель
- * теряет их в тот же момент, — и сходят на планету в конце этого же хода
- * ({@link TransferPhase}). Пока они в пути, грузовики заняты, и еду в этот ход не возят:
- * подвоз считается в начале расчёта хода, когда рейс ещё не пришёл.
- * <p>
- * Расстояний игра пока не считает, поэтому время в пути одинаковое для любых двух колоний;
- * когда появятся скорости, рейс станет длиннее одного хода, а правило резерва не изменится.
+ * <b>Рейс идёт по расстоянию и скорости двигателей империи</b> (п. 17, 21.12.2026) — той
+ * же механикой, что перелёты флотов: {@code FlightRules.travelTurns} от лучшего
+ * доступного привода, звёздные врата сводят путь к ходу, прыжковые прибавляют парсеки.
+ * Жители садятся на корабли сразу — колония-отправитель теряет их в тот же момент, — а
+ * сходят на планету концом хода ПРИБЫТИЯ ({@code TransferPhase}); до того грузовики
+ * заняты, и еду рейс не возит.
  * <p>
  * Если на планете назначения не хватило места, сходят те, кто помещается, а остальные
  * остаются на борту и ждут следующего хода — вместе со своими грузовиками. Так населению
@@ -57,17 +60,26 @@ public class PopulationTransferService {
     private final ColonyService colonyService;
     private final PopulationCalculator populationCalculator;
     private final PlayerEventService playerEvents;
+    private final com.sddnw.server.repository.PlayerTechnologyRepository playerTechnologyRepository;
+    private final ShipCatalog shipCatalog;
+    private final FlightRules flightRules;
 
     public PopulationTransferService(PopulationTransferRepository transferRepository,
                                      PlanetRepository planetRepository,
                                      ColonyService colonyService,
                                      PopulationCalculator populationCalculator,
-                                     PlayerEventService playerEvents) {
+                                     PlayerEventService playerEvents,
+                                     com.sddnw.server.repository.PlayerTechnologyRepository playerTechnologyRepository,
+                                     ShipCatalog shipCatalog,
+                                     FlightRules flightRules) {
         this.transferRepository = transferRepository;
         this.planetRepository = planetRepository;
         this.colonyService = colonyService;
         this.populationCalculator = populationCalculator;
         this.playerEvents = playerEvents;
+        this.playerTechnologyRepository = playerTechnologyRepository;
+        this.shipCatalog = shipCatalog;
+        this.flightRules = flightRules;
     }
 
     /**
@@ -129,12 +141,55 @@ public class PopulationTransferService {
         transfer.setToPlanetId(target.getId());
         transfer.setPopulation(population);
         transfer.setDepartedTurn(game.getTurn());
+        // Ход прибытия — по расстоянию и скорости двигателей (п. 17, 21.12.2026): та же
+        // механика, что у перелётов флотов, включая врата — звёздные сводят путь к ходу,
+        // прыжковые прибавляют парсеки. Одному ходу путь равен концу этого же хода —
+        // ближние колонии и прежде принимали жителей сразу, и это не меняется.
+        transfer.setArrivalTurn(game.getTurn() + travelTurns(game, player, from, target) - 1);
         transfer.setJob(landingJob);
         transferRepository.save(transfer);
 
-        log.info("Игрок {} отправил {} жителей с {} на {}: занято {} грузовиков",
-                player.getName(), population, from.getName(), target.getName(), needed);
+        log.info("Игрок {} отправил {} жителей с {} на {}: занято {} грузовиков, приход концом хода {}",
+                player.getName(), population, from.getName(), target.getName(), needed,
+                transfer.getArrivalTurn());
         return from;
+    }
+
+    /**
+     * Сколько ходов идёт рейс жителей (п. 17): от системы к системе — по расстоянию и
+     * скорости ЛУЧШЕГО доступного империи привода; грузовики строятся новыми, и новый
+     * заказ летит на новейших двигателях. Врата — как флотам: звёздные между своими
+     * колониями дают ход, прыжковые +3 парсека на ход.
+     */
+    private Integer travelTurns(GameEntity game, PlayerEntity player, PlanetEntity from, PlanetEntity target) {
+        if (from.getStarSystem() == null || target.getStarSystem() == null) {
+            return 1;
+        }
+        Double distance = flightRules.distanceParsecs(
+                from.getStarSystem().getXParsec(), from.getStarSystem().getYParsec(),
+                target.getStarSystem().getXParsec(), target.getStarSystem().getYParsec());
+        java.util.Set<String> technologies = playerTechnologyRepository
+                .findAllByPlayerIdOrderByCategoryCodeAscLevelOrderAsc(player.getId()).stream()
+                .map(PlayerTechnologyEntity::getOptionCode)
+                .collect(java.util.stream.Collectors.toSet());
+        return flightRules.travelTurns(distance, freighterSpeed(player.getId()), technologies,
+                Boolean.TRUE, Boolean.TRUE);
+    }
+
+    /**
+     * Скорость грузовика — парсеки за ход: лучший привод, доступный империи по её
+     * технологиям (п. 17). Привод без требования технологии доступен с начала партии.
+     */
+    private Integer freighterSpeed(UUID playerId) {
+        java.util.Set<String> technologies = playerTechnologyRepository
+                .findAllByPlayerIdOrderByCategoryCodeAscLevelOrderAsc(playerId).stream()
+                .map(PlayerTechnologyEntity::getOptionCode)
+                .collect(java.util.stream.Collectors.toSet());
+        return shipCatalog.components(ShipComponentSlot.ENGINE).stream()
+                .filter(component -> component.requiredTechCode() == null
+                        || technologies.contains(component.requiredTechCode()))
+                .mapToInt(component -> component.amount(ShipEffectType.SPEED))
+                .max().orElse(1);
     }
 
     /**
@@ -217,22 +272,31 @@ public class PopulationTransferService {
         transfer.setToPlanetId(target.getId());
         transfer.setPopulation(population);
         transfer.setDepartedTurn(context.game().getTurn());
+        // Срок — тот же, что у людей (п. 17): по расстоянию и двигателям империи ИИ.
+        transfer.setArrivalTurn(context.game().getTurn()
+                + travelTurns(context.game(), player, from, target) - 1);
         transferRepository.save(transfer);
-        log.debug("ИИ {}: {} жителей с {} на {} грузовиками",
-                player.getName(), population, from.getName(), target.getName());
+        log.debug("ИИ {}: {} жителей с {} на {} грузовиками, приход концом хода {}",
+                player.getName(), population, from.getName(), target.getName(), transfer.getArrivalTurn());
         return Boolean.TRUE;
     }
 
     /**
      * Высаживает прибывших — вызывается фазой конца хода.
      * <p>
-     * Отправленные в этом ходу сходят здесь же: рейс занимает остаток хода. Не
-     * поместившиеся остаются на борту вместе со своими грузовиками и ждут следующего хода.
+     * Рейс приходит концом СВОЕГО хода (п. 17): ближним — этот же, дальним — по расстоянию
+     * и двигателям. Не поместившиеся остаются на борту вместе со своими грузовиками и ждут
+     * следующего хода.
      */
     @Transactional
     public void arrive(TurnContext context) {
         List<PopulationTransferEntity> arriving =
-                transferRepository.findAllByGameId(context.game().getId());
+                transferRepository.findAllByGameId(context.game().getId()).stream()
+                        // Рейс приходит концом СВОЕГО хода (п. 17): дальним системам идти
+                        // дольше одного — по расстоянию и двигателям. Без срока (старые
+                        // строки) рейс приходит как прежде, концом текущего.
+                        .filter(transfer -> transfer.arrivesBy(context.game().getTurn()))
+                        .toList();
         if (arriving.isEmpty()) {
             return;
         }
@@ -342,9 +406,16 @@ public class PopulationTransferService {
                                 populationCalculator.freightersForTransfer(transfer.getPopulation()))));
     }
 
-    /** Грузовики, которыми империя может распорядиться: всего минус занятые рейсами. */
+    /**
+     * Грузовики, которыми империя может распорядиться для НОВОГО рейса жителей: всего минус
+     * занятые рейсами и минус РЕЗЕРВ ПОДВОЗА (п. 18, 21.12.2026, требование хозяина проекта).
+     * Резерв — сколько грузовиков нужно, чтобы развезти еду голодающим колониям этого хода:
+     * рейсы его не занимают, иначе при полном трюме еды колонии голодали бы лишь потому, что
+     * все грузовики ушли с пассажирами («+еда, +флот — а прирост минус», жалоба с хостинга).
+     */
     public Integer freeFreighters(PlayerEntity player) {
-        return Math.max(0, player.getFreighters() - reservedBy(player.getId()));
+        Integer forFood = colonyService.foodFreightersNeeded(player.getId());
+        return Math.max(0, player.getFreighters() - reservedBy(player.getId()) - forFood);
     }
 
     /** Рейсы игрока — для интерфейса: видно, кто куда едет и сколько грузовиков занято. */

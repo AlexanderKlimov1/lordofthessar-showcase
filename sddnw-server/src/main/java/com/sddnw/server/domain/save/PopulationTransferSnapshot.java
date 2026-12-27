@@ -14,6 +14,9 @@ import com.sddnw.server.domain.enums.ColonistJob;
  * <p>
  * {@code job} — дело, на которое жители встанут по прибытии; у слепков, снятых до этого
  * поля, его нет, и прибывших расставит колония назначения.
+ * <p>
+ * {@code arrivalTurn} — ход прихода по расстоянию и двигателям (п. 17, 21.12.2026); у
+ * старых слепков его нет — рейс приходит концом текущего хода, как было прежде.
  */
 public record PopulationTransferSnapshot(
         Integer ownerSlot,
@@ -23,6 +26,7 @@ public record PopulationTransferSnapshot(
         Integer toPlanetIndex,
         Integer population,
         Integer departedTurn,
-        ColonistJob job
+        ColonistJob job,
+        Integer arrivalTurn
 ) {
 }

@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -37,7 +38,9 @@ class GalacticEventTest {
             assertNotNull(event.getLabel(), event.name());
             assertTrue(event.getLabel().length() > 3, event.name() + ": пустое название");
             assertNotNull(event.getGood(), event.name());
-            assertTrue(event.getWeight() > 0, event.name() + ": нулевой вес не выпадет никогда");
+            // Блокада угря — след налёта чудища, а не событие жребия (22.10.2026): её вес нулевой нарочно.
+            assertTrue(event.getWeight() > 0 || event == GalacticEvent.EEL_BLOCKADE,
+                    event.name() + ": нулевой вес не выпадет никогда");
         }
     }
 
@@ -61,5 +64,25 @@ class GalacticEventTest {
                 .map(GalacticEvent::getLabel).distinct().count();
 
         assertEquals(GalacticEvent.values().length, distinct);
+    }
+
+    @Test
+    @DisplayName("Беды не находят везучую расу, будь она хоть лидером; удачи — находят")
+    void luckyRaceNeverSuffers() {
+        // Отсев идёт ДО раскладки по силе: первое место в галактике беду к везучим не притягивает.
+        assertFalse(GalacticEventService.eligible(Boolean.FALSE, Boolean.TRUE, true));
+        assertTrue(GalacticEventService.eligible(Boolean.TRUE, Boolean.TRUE, true));
+        assertTrue(GalacticEventService.eligible(Boolean.FALSE, Boolean.FALSE, true));
+        // Становление: без фабрики и лаборатории беды не приходят никому.
+        assertFalse(GalacticEventService.eligible(Boolean.FALSE, Boolean.FALSE, false));
+    }
+
+    @Test
+    @DisplayName("Налёт чудища — из самых редких бед")
+    void monsterRaidIsRare() {
+        int rarest = Arrays.stream(GalacticEvent.values())
+                .filter(event -> !event.getGood() && event.getWeight() > 0)
+                .mapToInt(GalacticEvent::getWeight).min().orElse(0);
+        assertEquals(rarest, GalacticEvent.MONSTER_RAID.getWeight());
     }
 }

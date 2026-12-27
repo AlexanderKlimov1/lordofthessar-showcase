@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Содержание флота за ход у игрока (21.12.2026, п. 14): перебор командных очков (10 gc
+        за очко, HELP.LBX патча 1.50) плюс содержание занятых грузовиков — те же деньги, что
+        фаза производства списывает из казны. Поле заполняется концом каждого хода
+        (ProductionPhase) и отдаётся в составе партии (PlayerDto.fleetUpkeep), чтобы Income/
+        Treasury на карте галактики и бюджет «Инфо» показывали честный доход. Прежние партии
+        получают 0 — их ход пересчитается и заполнит поле.
+    -->
+    <changeSet id="170-01-player-fleet-upkeep" author="sddnw">
+        <addColumn tableName="player">
+            <column name="fleet_upkeep" type="INT"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

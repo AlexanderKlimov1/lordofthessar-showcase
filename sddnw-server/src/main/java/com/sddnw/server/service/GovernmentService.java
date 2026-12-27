@@ -47,6 +47,15 @@ public class GovernmentService {
     }
 
     /**
+     * Код правительства игрока ({@code gov-feudal} и прочие); {@code null} — не выбрано.
+     * Уровень «Развитое правление» показывает империи только её собственный апгрейд
+     * (27.12.2026, как в MOO II): код и есть мерило «свой—чужой».
+     */
+    public String governmentCode(PlayerEntity player) {
+        return catalog.governmentCode(player.getRaceTraitCodes());
+    }
+
+    /**
      * Меняет строй игрока, если изученное содержит его развитие — п. 14.
      * <p>
      * Замена идёт прямо в наборе особенностей: строй это обычная особенность своей

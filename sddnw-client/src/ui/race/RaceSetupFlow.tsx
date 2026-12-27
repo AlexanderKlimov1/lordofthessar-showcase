@@ -56,6 +56,7 @@ export function RaceSetupFlow({
   takenColors,
   onConfirm,
   onClose,
+  customOnly = false,
 }: {
   /** Заголовок: экраны открываются и на создание партии, и на вход в чужую. */
   title: string;
@@ -72,9 +73,14 @@ export function RaceSetupFlow({
   takenColors: string[];
   onConfirm: (setup: PlayerSetup) => void;
   onClose: () => void;
+  /**
+   * Только своя раса — тестовая партия администратора (25.10.2026): выбора готовых нет, путь начинается со знамени,
+   * а «назад» со знамени закрывает окно.
+   */
+  customOnly?: boolean;
 }) {
   const { t } = useT();
-  const [step, setStep] = useState<'select' | 'banner' | 'names' | 'picks'>('select');
+  const [step, setStep] = useState<'select' | 'banner' | 'names' | 'picks'>(customOnly ? 'banner' : 'select');
   // Своё знамя (пункт 144): не выбрано в этом сеансе — предлагается то, что игрок выбирает
   // раз за разом, если оно свободно. Занятое знамя экран погасит сам.
   const own = readAccount()?.account.banner as BannerCode | undefined;
@@ -146,7 +152,7 @@ export function RaceSetupFlow({
             }
             setStep('names');
           }}
-          onBack={() => setStep('select')}
+          onBack={() => (customOnly ? onClose() : setStep('select'))}
         />
         {step === 'names' && chosenBanner ? (
           <RaceNameDialog

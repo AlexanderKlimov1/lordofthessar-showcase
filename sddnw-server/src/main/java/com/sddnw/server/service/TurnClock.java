@@ -54,5 +54,15 @@ public class TurnClock {
                 log.warn("Часы хода: партия {} не посчиталась: {}", gameId, e.toString());
             }
         }
+        // Лобби: засидевшемуся в выборе сервер спрашивает, нужно ли ещё время, и, не дождавшись
+        // ответа, помечает игрока AFK (20.12.2026) — см. LobbyReadyRules и GameService.lobbyTick.
+        for (UUID gameId : playerRepository.findLobbyGameIdsChoosing()) {
+            try {
+                ModScope.run(Boolean.TRUE.equals(gameMods.modded(gameId)) ? gameId : null,
+                        () -> gameService.lobbyTick(gameId));
+            } catch (RuntimeException e) {
+                log.warn("Часы лобби: партия {} не обошлась: {}", gameId, e.toString());
+            }
+        }
     }
 }

@@ -1,4 +1,5 @@
 import type { GalaxyMap, TurnReport } from '../api/types';
+import { idleColony } from './system/colonyRules';
 
 /**
  * Следующая цель сразу после достигнутой — field-backlog, пункт 55.
@@ -41,7 +42,7 @@ export function nextGoals(report: TurnReport | null, map: GalaxyMap | null, play
       continue;
     }
     const colony = found.planet.colony;
-    if (event.code === 'BUILDING' && colony && colony.projectCode === 'TRADE_GOODS' && colony.queue.length === 0) {
+    if (event.code === 'BUILDING' && colony && idleColony(colony)) {
       const best = [...colony.available]
         .filter((project) => project.paybackTurns !== undefined && project.paybackTurns !== null)
         .sort((a, b) => (a.paybackTurns ?? 0) - (b.paybackTurns ?? 0))[0];

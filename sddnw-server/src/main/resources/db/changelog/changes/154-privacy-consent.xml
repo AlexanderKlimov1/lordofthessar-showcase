@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Согласие с политикой конфиденциальности — 21.10.2026 (policy.html, «Данные игроков»).
+
+        Регистрация без согласия не проходит, а КОГДА оно дано, запись помнит: согласие обязано
+        быть доказуемым, и одной галочки на экране для этого мало. Записи, заведённые раньше,
+        остаются с пустым полем — согласия они не давали, и выдумывать его задним числом нельзя.
+    -->
+    <changeSet id="154-01-account-privacy-accepted-at" author="sddnw">
+        <addColumn tableName="account">
+            <column name="privacy_accepted_at" type="TIMESTAMP WITH TIME ZONE"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

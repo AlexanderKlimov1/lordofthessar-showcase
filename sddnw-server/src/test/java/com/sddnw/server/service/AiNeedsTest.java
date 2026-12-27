@@ -25,7 +25,7 @@ class AiNeedsTest {
      */
     private final AiEmpireService ai = new AiEmpireService(
             null, null, null, null, null, null, null, null, null, null, null, null, null, null,
-            null, null, null, null, null, null, null, null, null, null, null);
+            null, null, null, null, null, null, null, null, null, null, null, null, null);
 
     /** Основа кораблестроения — двигатель и топливо: без неё не строится ни один корабль. */
     private static final List<String> SHIPBUILDING =
@@ -169,5 +169,34 @@ class AiNeedsTest {
                 .doesNotContain(AiEmpireService.FIGHTER_BEAM_TECH);
         withBay.add(AiEmpireService.FIGHTER_BEAM_TECH);
         assertThat(ai.wantedTechnologies(withBay, Boolean.FALSE)).doesNotContain(AiEmpireService.FIGHTER_BEAM_TECH);
+    }
+
+    /** Ответ на оружие врага читает справочник кораблей — у этой службы он настоящий. */
+    private final AiEmpireService armed = new AiEmpireService(
+            null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+            null, null, null, null, null, null, null, null, null, null,
+            new ShipCatalog(new com.sddnw.server.config.GameProperties(8, 4, 1.5, "star-names.txt",
+                    "../resources/Technologies/tech.json",
+                    "../resources/Buildings/buildings.json",
+                    "../resources/Races/race-traits.json",
+                    "../resources/Ships/ship-components.json",
+                    "../resources/Leaders/leaders.json"),
+                    new com.fasterxml.jackson.databind.ObjectMapper()), null, null);
+
+    @Test
+    @DisplayName("Гаусс — ответ на ракеты и истребители врага, торпеды — на тяжёлые щиты (журнал, пункт 31)")
+    void counterWeaponsFollowWhatTheEnemyFlies() {
+        assertThat(armed.counterTechnologies(Set.of(), List.of(Set.of("laser-cannon"))))
+                .as("враг с лучами — гаусс и торпеды не нужны").isEmpty();
+        assertThat(armed.counterTechnologies(Set.of(), List.of(Set.of("merculite-missile"))))
+                .containsExactly(AiEmpireService.GAUSS_TECH);
+        assertThat(armed.counterTechnologies(Set.of(), List.of(Set.of("fighter-bays"))))
+                .containsExactly(AiEmpireService.GAUSS_TECH);
+        assertThat(armed.counterTechnologies(Set.of(), List.of(Set.of("class-iii-shield"))))
+                .as("лёгкий щит торпед не просит").isEmpty();
+        assertThat(armed.counterTechnologies(Set.of(), List.of(Set.of(), Set.of("class-v-shields"))))
+                .containsExactly(AiEmpireService.TORPEDO_TECH);
+        assertThat(armed.counterTechnologies(Set.of(AiEmpireService.GAUSS_TECH),
+                List.of(Set.of("nuclear-missile")))).as("изученное не просят").isEmpty();
     }
 }

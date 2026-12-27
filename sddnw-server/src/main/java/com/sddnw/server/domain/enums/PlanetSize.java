@@ -7,14 +7,19 @@ package com.sddnw.server.domain.enums;
  * маленькому миру некуда девать отходы, большому есть. Числа оригинала — 2, 4, 6, 8, 10
  * от крошечной до огромной (StrategyWiki, Calculations: в примере с планетой среднего
  * размера из грязного производства вычитается именно 6).
+ * <p>
+ * Вместимость райского мира — MOO II, патч 1.50, {@code pop_max}: «Defaults to classic values: 5, 10, 15, 20, 25»
+ * (сверено 25.10.2026, баг хозяина проекта: у нас стояло 6, 12, 18, 24, 30, и прирост водной расы на большом
+ * мире выходил +154 тыс. вместо +145). Действует на новые партии: вместимость записана на планете при рождении
+ * галактики.
  */
 public enum PlanetSize {
 
-    TINY("Tiny", 6, 2),
-    SMALL("Small", 12, 4),
-    MEDIUM("Medium", 18, 6),
-    LARGE("Large", 24, 8),
-    HUGE("Huge", 30, 10);
+    TINY("Tiny", 5, 2),
+    SMALL("Small", 10, 4),
+    MEDIUM("Medium", 15, 6),
+    LARGE("Large", 20, 8),
+    HUGE("Huge", 25, 10);
 
     private final String label;
     private final Integer basePopulation;

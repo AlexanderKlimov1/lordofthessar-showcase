@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Battle, BattleMissile, BattleShip } from '../../api/types';
-import { ShipDebris } from './ShipDebris';
+import { ShipDebris, type DeathKind } from './ShipDebris';
 import { WarpOut } from './WarpOut';
 
 /** Уход корабля в гиперпространство на поле — п. 8. */
@@ -57,11 +57,13 @@ export function BattleField({
   grid,
   showMoves,
   planet,
+  scanMode,
   onMove,
   onFire,
   onFireMissile,
   boarding,
   onScan,
+  onScanModeOff,
   onDebrisDone,
   onWarpDone,
   onShotDone,
@@ -71,7 +73,7 @@ export function BattleField({
   weaponRows: number[] | null;
   selectedTargetId: string | null;
   /** Погибшие корабли, чьи обломки ещё летят. */
-  debris: { id: string; x: number; y: number; hullSize: number; color: string }[];
+  debris: { id: string; x: number; y: number; hullSize: number; color: string; kind?: DeathKind }[];
   /** Ушедшие отходом, чей прыжок в гиперпространство ещё виден (п. 8). */
   warps: Warp[];
   /** Залпы, которые сейчас летят: по ним и видно, кто в кого стреляет. */
@@ -85,6 +87,12 @@ export function BattleField({
    * (`docs/moo2/battle-planet.png`). Пусто — бой в пустоте, и планеты нет.
    */
   planet: { name: string; color: string } | null;
+  /**
+   * Режим осмотра включён кнопкой «осмотр» (п. 13, 21.12.2026): клик по любому кораблю
+   * поля открывает его осмотр — так осматривают чудовище и на касании, где правого
+   * щелчка нет.
+   */
+  scanMode: boolean;
   onMove: (x: number, y: number) => void;
   onFire: (target: BattleShip) => void;
   /** Выстрел по залпу ракет в полёте (пункт 30) — щелчком по нему, когда ход ваш. */
@@ -95,8 +103,10 @@ export function BattleField({
    * Остальное решает сервер (щит, ход цели, пехота).
    */
   boarding: 'BOARD' | 'RAID' | null;
-  /** Осмотр корабля — правым щелчком по нему. */
+  /** Осмотр корабля — правым щелчком по нему; в режиме осмотра — любым щелчком. */
   onScan: (ship: BattleShip) => void;
+  /** Режим осмотра выключается щелчком по пустому полю — выбор отменён. */
+  onScanModeOff: () => void;
   onDebrisDone: (id: string) => void;
   onWarpDone: (id: string) => void;
   onShotDone: (id: string) => void;
@@ -131,6 +141,13 @@ export function BattleField({
       viewBox={`0 0 ${width} ${height}`}
       className="h-full w-full"
       style={{ maxHeight: '100%', background: '#05070f' }}
+      // Щелчок по пустому полю выключает режим осмотра (п. 13): клик по кораблю открывает
+      // его осмотр, мимо — отмена; событие дойдёт только если ни один корабль не взял его.
+      onClick={() => {
+        if (scanMode) {
+          onScanModeOff();
+        }
+      }}
     >
       <defs>
         <ShipDefs />
@@ -223,7 +240,19 @@ export function BattleField({
               className={enemy ? 'cursor-none' : 'cursor-pointer'}
               onMouseEnter={() => setAimed(candidate.id)}
               onMouseLeave={() => setAimed((current) => (current === candidate.id ? null : current))}
-              onClick={() => (reachableTarget ? onFire(candidate) : undefined)}
+              onClick={(event) => {
+                // Режим осмотра (п. 13): ЛЮБОЙ корабль поля осматривается кликом — и чудище,
+                // которого на касании правым щелчком не достать. Всплытие гасится: щелчок по
+                // кораблю — не «мимо», и пустое поле его не отменяет.
+                if (scanMode) {
+                  event.stopPropagation();
+                  onScan(candidate);
+                  return;
+                }
+                if (reachableTarget) {
+                  onFire(candidate);
+                }
+              }}
               onContextMenu={(event) => {
                 event.preventDefault();
                 onScan(candidate);
@@ -452,6 +481,7 @@ export function BattleField({
           y={piece.y}
           hullSize={piece.hullSize}
           color={piece.color}
+          kind={piece.kind}
           onDone={() => onDebrisDone(piece.id)}
         />
       ))}

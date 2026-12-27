@@ -58,6 +58,40 @@ public final class TurnContext {
      */
     private List<EmpireHistoryEntity> empireMeasure;
 
+    /** Действующие галактические события партии — одна выборка на ход ({@link #galacticEffects}). */
+    private List<com.sddnw.server.domain.entity.GalacticEffectEntity> galacticEffects;
+
+    /**
+     * Действующие галактические события (п. 11.1, 22.10.2026): их читают рост населения, стройка и фаза событий,
+     * и выборка делается один раз на ход.
+     */
+    public List<com.sddnw.server.domain.entity.GalacticEffectEntity> galacticEffects(
+            Supplier<List<com.sddnw.server.domain.entity.GalacticEffectEntity>> load) {
+        if (galacticEffects == null) {
+            galacticEffects = new java.util.ArrayList<>(load.get());
+        }
+        return galacticEffects;
+    }
+
+    /**
+     * Пары, заключившие мир на этом ходу (ответ человека на предложение, пункт 182), — ключ
+     * «меньший UUID:больший». ИИ не объявляет им войну тем же ходом: иначе согласие человека
+     * отменялось бы в той же фазе, и он видел бы мир, сменённый войной (16.10.2026, баг хозяина проекта).
+     */
+    private final java.util.Set<String> peaceMade = new java.util.HashSet<>();
+
+    public void peaceMade(UUID a, UUID b) {
+        peaceMade.add(pairKey(a, b));
+    }
+
+    public Boolean madePeace(UUID a, UUID b) {
+        return peaceMade.contains(pairKey(a, b));
+    }
+
+    private static String pairKey(UUID a, UUID b) {
+        return a.compareTo(b) < 0 ? a + ":" + b : b + ":" + a;
+    }
+
     public TurnContext(GameEntity game,
                        List<PlayerEntity> players,
                        List<StarSystemEntity> systems,

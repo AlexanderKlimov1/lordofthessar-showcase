@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Активный порядок стройки колонии (22.10.2026, решение хозяина проекта).
+
+        Порядок, заложенный колонии руками или при заселении, она помнит — кодами, как у шаблона
+        (`build_template.projects`), одной строкой через запятую, тем же преобразователем, что очередь
+        (`build_queue`). Здание из порядка, которому не хватало технологии, встаёт в очередь сразу после
+        прорыва — на своё место в порядке (`ColonyService.orderResearched`). Копия, а не ссылка на шаблон:
+        шаблоны живут в другом источнике данных (учётные записи), а фаза хода в него не ходит. Пусто —
+        активного порядка нет (колонии старых партий, колонии ИИ).
+    -->
+    <changeSet id="156-01-planet-build-order" author="sddnw">
+        <addColumn tableName="planet">
+            <column name="build_order" type="VARCHAR(1000)"/>
+        </addColumn>
+    </changeSet>
+
+    <!--
+        Новый первый уровень Социологии — «Логистика производства» (Improved Storage, Construction Cost
+        Efficiency; 22.10.2026, решение хозяина проекта). Уровни раздела сдвинулись на один, а номер уровня
+        хранят изученное (`player_technology.level_order`) и цель науки (`player.research_level_order`):
+        сдвигаем и их, иначе «Космическая академия» числилась бы на новом уровне, а следующий доступный
+        уровень раздела указывал бы не туда. Уникальность изученного — по коду технологии, поэтому сдвиг на
+        единицу ничему не мешает. Тот, кто уже изучал Социологию, новый уровень пропускает (следующий
+        доступный — за наибольшим изученным); об этом сказано в объявлении игрокам.
+    -->
+    <changeSet id="156-02-sociology-shift" author="sddnw">
+        <update tableName="player_technology">
+            <column name="level_order" valueComputed="level_order + 1"/>
+            <where>category_code = 'sociology'</where>
+        </update>
+        <update tableName="player">
+            <column name="research_level_order" valueComputed="research_level_order + 1"/>
+            <where>research_category_code = 'sociology' AND research_level_order IS NOT NULL</where>
+        </update>
+    </changeSet>
+
+</databaseChangeLog>

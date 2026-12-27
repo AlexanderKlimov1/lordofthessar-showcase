@@ -37,7 +37,8 @@ import { FirstTimeNote, firstMeetingsOf } from './FirstTimeNote';
 const SECTIONS: { codes: string[]; title: Key }[] = [
   // Угрозы — первыми (backlog-promo, пункт 9): это единственный раздел, по которому ещё
   // можно успеть что-то сделать до конца следующего хода, и прочесть его надо раньше всего.
-  { codes: ['THREAT'], title: 'turnResults.section.threats' },
+  // Блокада (п. 15, перенос MOO II) — та же угроза: пока враг стоит в системе, колонии голодают.
+  { codes: ['THREAT', 'BLOCKADE'], title: 'turnResults.section.threats' },
   // Переломы — пункт 142: обгон лидера или потеря первого места, удержанные три хода.
   { codes: ['TURNING'], title: 'turnResults.section.turning' },
   { codes: ['DIPLOMACY'], title: 'turnResults.section.diplomacy' },
@@ -45,7 +46,7 @@ const SECTIONS: { codes: string[]; title: Key }[] = [
   { codes: ['TRANSFER'], title: 'turnResults.section.transfers' },
   { codes: ['ESPIONAGE'], title: 'turnResults.section.espionage' },
   { codes: ['INVASION'], title: 'turnResults.section.invasions' },
-  { codes: ['GALACTIC'], title: 'turnResults.section.galaxy' },
+  { codes: ['GALACTIC', 'GNN'], title: 'turnResults.section.galaxy' },
   { codes: ['RESEARCH'], title: 'turnResults.section.research' },
   { codes: ['BUILDING', 'COLONY_BASE', 'SHIP', 'SPY', 'FREIGHTER'], title: 'turnResults.section.build' },
   { codes: ['POPULATION', 'LOSS', 'INCOME'], title: 'turnResults.section.empire' },
@@ -72,33 +73,6 @@ const ROUTINE = 'INCOME';
 export const worthShowing = (report: TurnReport): boolean =>
   report.events.some((event) => event.code !== ROUTINE);
 
-/**
- * Система, которую флот разведал на этом ходу, — п. 15; `undefined`, если разведки не было.
- *
- * Разведка это событие места: флот пришёл туда, где ещё не бывали, и сервер записал в
- * событие саму систему. Открыть её игроку нужно сразу — ради этого корабль и посылали, а
- * искать по карте, какая из звёзд перестала быть безымянной, ему негде.
- *
- * Берётся первая: за ход может разведаться несколько систем (флотов у империи много), и
- * открыть все разом всё равно нельзя. Остальные останутся в итогах хода строками.
- */
-export const exploredSystemId = (report: TurnReport | null): string | undefined => {
-  // Разведку флота на приказе «разведывать самим» экран системы не открывает (field-backlog,
-  // пункт 164): приказ и значит «не хочу следить сам», и находки такой разведки остаются
-  // строками итогов. Узнаётся она ключом события, а система — со всеми своими событиями.
-  const scouted = new Set(report?.events
-    .filter((event) => event.key === AUTO_EXPLORED && event.systemId)
-    .map((event) => event.systemId));
-  return report?.events.find((event) => event.code === EXPLORATION && event.systemId
-    && !scouted.has(event.systemId))?.systemId;
-};
-
-/** Ключ разведки флотом на свободном поиске — тот же, что у сервера (`FleetService.explore`). */
-const AUTO_EXPLORED = 'turn.fleet.exploredAuto';
-
-/** Код события разведки в отчёте хода — тот же, что у сервера. */
-const EXPLORATION = 'EXPLORATION';
-
 /** Значок вида события — тот же словарь, что у отчёта сервера. */
 const MARKS: Record<string, string> = {
   TURNING: '⚑',
@@ -122,6 +96,7 @@ const MARKS: Record<string, string> = {
   TRANSFER: '▣',
   GALACTIC: '✷',
   THREAT: '⚠',
+  BLOCKADE: '⚠',
 };
 
 /**
@@ -131,22 +106,28 @@ const MARKS: Record<string, string> = {
  * «хранит копию последнего итога хода», и копия обязана выглядеть так же, как сам итог, —
  * иначе одно и то же событие читалось бы в двух местах по-разному.
  */
+/** Строка выпуска Галактических новостей в итогах хода — заставка; прочее о выпуске показывает сцена. */
+const GNN_BROADCAST = 'turn.gnn.broadcast';
+
 export function eventSections(report: TurnReport): { title: Key; events: TurnEvent[] }[] {
   // Событие, вид которого в разделах не назван, всё равно должно быть видно: список
   // событий растёт, а пропасть из итогов не должно ничего.
   const known = new Set([...SECTIONS.flatMap((section) => section.codes), 'LEVER']);
+  // Выпуск GNN (22.10.2026) — в итогах одной строкой «в эфире новости»: рейтинг и заголовки показывает сама
+  // сцена, а строкой в итогах они повторяли бы её целиком.
+  const events = report.events.filter((event) => event.code !== 'GNN' || event.key === GNN_BROADCAST);
   // Потери — сразу за угрозами (field-backlog, пункт 165): привыкание оставляет заметным
   // только отличие, и потерянный флот или колония не должны тонуть среди достроенных зданий.
   // Слагаемые сил проигранного боя (пункт 102) идут с самой потерей: это её объяснение.
-  const lossSystems = new Set(report.events.filter(isLoss).map((event) => event.systemId));
+  const lossSystems = new Set(events.filter(isLoss).map((event) => event.systemId));
   const loss = (event: TurnEvent): boolean => isLoss(event)
     || (event.key === 'turn.battle.parts' && lossSystems.has(event.systemId));
-  const losses = report.events.filter(loss);
+  const losses = events.filter(loss);
   // Успехи — своим разделом сразу после угроз (field-backlog, пункт 88): игрок — герой своей
   // истории, и выигранный бой не должен стоять наравне с пополнением казны. Что успех, решает
   // сервер тем же правилом, что и летопись главных моментов (`MilestoneService.success`).
-  const successes = report.events.filter((event) => !loss(event) && event.success);
-  const rest = report.events.filter((event) => !loss(event) && !event.success);
+  const successes = events.filter((event) => !loss(event) && event.success);
+  const rest = events.filter((event) => !loss(event) && !event.success);
   const [threats, turning, ...others] = SECTIONS;
   return [
     { title: threats.title, events: rest.filter((event) => threats.codes.includes(event.code)) },
@@ -166,8 +147,10 @@ export function eventSections(report: TurnReport): { title: Key; events: TurnEve
 /**
  * Потеря ли это — пункт 165: по КЛЮЧУ события (разбитый флот, отнятая колония, украденная
  * технология, трофеи соперника) и по коду убыточной колонии. Меняя ключи на сервере, поправь.
+ * <p>
+ * Читается и журналом ({@code LogScreen}): убыль красится оттенком красного своего типа.
  */
-const isLoss = (event: TurnEvent): boolean =>
+export const isLoss = (event: TurnEvent): boolean =>
   event.code !== 'TURNING' && (event.code === 'LOSS' || /lost|Lost|stolenFromYou/.test(event.key ?? ''));
 
 /** С какого числа однотипных событий раздел сворачивает их в одну строку — пункт 165. */
@@ -182,7 +165,16 @@ function EventGroup({ events }: { events: TurnEvent[] }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const code = events[0].code;
-  const label = GROUPED[code] ?? 'turnResults.group.other';
+  /*
+    Группа населения со starving-колониями не зовётся «выросло» (п. 6, 21.12.2026, жалоба с
+    хостинга): убыль пряталась под подписью роста, и минус в итогах выглядел противоречием.
+    Смешавшаяся группа получает нейтральную подпись — у каждой строки под ней своя правда,
+    убыль теперь называет и число, и причину.
+  */
+  const starving = events.some((event) => (event.key ?? '').includes('osing'));
+  const label = code === 'POPULATION' && starving
+    ? 'turnResults.group.POPULATION_MIXED'
+    : GROUPED[code] ?? 'turnResults.group.other';
   return (
     <li className="py-1 text-22 leading-tight text-ink">
       <button type="button" className="link-quiet flex gap-2 text-left" aria-expanded={open} onClick={() => setOpen(!open)}>

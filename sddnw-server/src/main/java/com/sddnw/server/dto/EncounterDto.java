@@ -49,6 +49,12 @@ public record EncounterDto(
         /** Исход словами: LIKELY_WIN, UNCLEAR, LIKELY_LOSS или UNKNOWN ({@code EncounterForecastRules}). */
         String forecast,
         /** Сколько технологий на кораблях соперника ещё не увидено — то, что прогноз назвал неизвестным. */
-        Integer unseenTechnologies
+        Integer unseenTechnologies,
+        /**
+         * Оборона соперника в системе — названия платформ (звёздная база, батареи, щиты), п. 8, п. 11
+         * (15.10.2026). Встреча у колонии заводится и одной обороной, без флота, и окно, где у соперника
+         * «0 кораблей», не объясняло, с чем будет бой. Пусто — обороны нет.
+         */
+        java.util.List<String> opponentDefences
 ) {
 }

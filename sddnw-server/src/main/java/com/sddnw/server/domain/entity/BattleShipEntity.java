@@ -356,6 +356,17 @@ public class BattleShipEntity {
     }
 
     /**
+     * Чинит выбитую систему — кибернетическая раса между кругами боя (п. 7, 27.12.2026):
+     * в оригинале системы чинятся по 5% за круг, здесь система цела или выбита, и доля
+     * стала шансом возврата за круг.
+     */
+    public void repairSystem(String system) {
+        List<String> broken = new java.util.ArrayList<>(getDamagedSystems());
+        broken.remove(system);
+        setDamagedSystems(broken);
+    }
+
+    /**
      * На поле ли корабль — им и меряется, кончился ли бой. Ушедший отходом на поле больше
      * не стоит: по нему не стреляют, он не ходит и сторону на поле не держит.
      */

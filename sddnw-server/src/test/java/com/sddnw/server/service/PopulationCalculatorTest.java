@@ -48,7 +48,9 @@ class PopulationCalculatorTest {
     @Test
     @DisplayName("Производство и наука считаются от рабочих и учёных, а не от населения")
     void outputComesFromJobs() {
-        assertEquals(8, calculator.production(MineralRichness.AVERAGE, 2));
+        assertEquals(6, calculator.production(MineralRichness.AVERAGE, 2));
+        assertEquals(10, calculator.production(MineralRichness.RICH, 2));
+        assertEquals(16, calculator.production(MineralRichness.ULTRA_RICH, 2));
         assertEquals(6, calculator.research(2));
         assertEquals(3, calculator.researchPerScientist());
     }
@@ -82,10 +84,10 @@ class PopulationCalculatorTest {
         // вечная постройка, поэтому расчёты колонии их не различают» (ColonyContext.effects).
         // Поэтому здесь они стоят аргументом эффектов, а не расы.
         //
-        // Плохие фермеры: четверть еды долой — четверо дают шесть единиц вместо восьми, и
-        // прокормить восьмерых ими больше нельзя: нужно ШЕСТЬ.
-        BuildingEffects poor = new BuildingEffects(Map.of(BuildingEffectType.FOOD_PERCENT, -25), 0);
-        assertEquals(6, calculator.defaultJobs(PlanetClimate.TERRAN, 8,
+        // Плохие фермеры: по полторы единицы с фермера — четверо дают шесть вместо восьми, и
+        // восьмерых кормят ПЯТЕРО: 7,5 округляется до восьми (ROUND, как в MOO II).
+        BuildingEffects poor = new BuildingEffects(Map.of(BuildingEffectType.FOOD_HALF_PER_FARMER, -1), 0);
+        assertEquals(5, calculator.defaultJobs(PlanetClimate.TERRAN, 8,
                 poor, RaceEffects.NONE).farmers());
 
         // Великие фермеры: по две лишние единицы с каждого — хватает ДВОИХ, и шестеро
@@ -192,7 +194,7 @@ class PopulationCalculatorTest {
         BuildingEffects factory = BuildingEffects.sum(List.of(building(Map.of(
                 BuildingEffectType.PRODUCTION_FLAT, 5,
                 BuildingEffectType.PRODUCTION_PER_WORKER, 1))));
-        assertEquals(15, calculator.production(MineralRichness.AVERAGE, 2, factory));
+        assertEquals(13, calculator.production(MineralRichness.AVERAGE, 2, factory));
 
         // Исследовательская лаборатория: 5 очков и ещё по одному с учёного.
         BuildingEffects lab = BuildingEffects.sum(List.of(building(Map.of(
@@ -234,9 +236,9 @@ class PopulationCalculatorTest {
     }
 
     @Test
-    @DisplayName("Рейс между системами держит по грузовику на жителя — п. 4.1.1")
+    @DisplayName("Рейс между системами держит по пять грузовиков на жителя — п. 4.1.1, правило MOO II")
     void transferTakesFreighterPerColonist() {
-        assertEquals(3, calculator.freightersForTransfer(3));
+        assertEquals(15, calculator.freightersForTransfer(3));
         assertEquals(0, calculator.freightersForTransfer(0));
         assertEquals(0, calculator.freightersForTransfer(-2));
     }
@@ -246,11 +248,11 @@ class PopulationCalculatorTest {
     void recyclotronPaysPerColonistAndDoesNotPollute() {
         BuildingEffects recyclotron = BuildingEffects.sum(List.of(building(Map.of(
                 BuildingEffectType.PRODUCTION_PER_COLONIST, 1))));
-        // Колония из восьми жителей, двое из них рабочие: 2 × 4 с рабочего плюс 8 с
+        // Колония из восьми жителей, двое из них рабочие: 2 × 3 с рабочего плюс 8 с
         // переработки мусора — мусорят все, а не одни рабочие.
-        assertEquals(16, calculator.production(MineralRichness.AVERAGE, 2, 8, recyclotron));
-        // Та же колония без рециклотрона добыла бы восемь единиц.
-        assertEquals(8, calculator.production(MineralRichness.AVERAGE, 2, 8, BuildingEffects.NONE));
+        assertEquals(14, calculator.production(MineralRichness.AVERAGE, 2, 8, recyclotron));
+        // Та же колония без рециклотрона добыла бы шесть единиц.
+        assertEquals(6, calculator.production(MineralRichness.AVERAGE, 2, 8, BuildingEffects.NONE));
 
         // Грязным считается только добытое рабочими: на большой планете (терпимость 8)
         // восемь единиц рабочих грязи не дают вовсе, хотя добыто вдвое больше.
@@ -327,17 +329,46 @@ class PopulationCalculatorTest {
     @Test
     @DisplayName("Процент правительства берётся от выработки всех работников разом")
     void governmentPercentAppliesToTheWholeCrew() {
-        // Объединение MOO II: половина сверху к рабочему и фермеру. Четверо рабочих
-        // по 4 единицы дают 16, с объединением — 24.
+        // Объединение MOO II: половина сверху к рабочему и фермеру. Четверо рабочих на богатом мире
+        // по 5 единиц дают 20, с объединением — 30; один — 7,5, и ROUND даёт 8 (баг хозяина проекта
+        // 24.10.2026: объединение на богатом мире давало с рабочего 6).
         BuildingEffects unification = new BuildingEffects(
                 Map.of(BuildingEffectType.PRODUCTION_PERCENT, 50, BuildingEffectType.FOOD_PERCENT, 50), 0);
-        assertEquals(24, calculator.production(MineralRichness.AVERAGE, 4, unification));
+        assertEquals(30, calculator.production(MineralRichness.RICH, 4, unification));
+        assertEquals(8, calculator.production(MineralRichness.RICH, 1, unification));
+        assertEquals(18, calculator.production(MineralRichness.AVERAGE, 4, unification));
         assertEquals(12, calculator.food(PlanetClimate.TERRAN, 4, unification));
 
-        // Плохие фермеры MOO II роняют фермера с двух единиц до полутора. На одном
-        // фермере полторы записать нечем, а вчетвером они дают ровно шесть.
-        BuildingEffects poorFarmers = new BuildingEffects(Map.of(BuildingEffectType.FOOD_PERCENT, -25), 0);
+        // Плохие фермеры MOO II роняют фермера с двух единиц до полутора — половиной единицы, а не
+        // процентом. Вчетвером они дают ровно шесть, один — полторы, и ROUND даёт две.
+        BuildingEffects poorFarmers = new BuildingEffects(Map.of(BuildingEffectType.FOOD_HALF_PER_FARMER, -1), 0);
         assertEquals(6, calculator.food(PlanetClimate.TERRAN, 4, poorFarmers));
+        assertEquals(2, calculator.food(PlanetClimate.TERRAN, 1, poorFarmers));
+        // С объединением полторы становятся 2,25: (2 − ½) × 1,5 — процент берётся от суммы, а не наоборот.
+        BuildingEffects poorUnified = new BuildingEffects(Map.of(BuildingEffectType.FOOD_HALF_PER_FARMER, -1,
+                BuildingEffectType.FOOD_PERCENT, 50), 0);
+        assertEquals(9, calculator.food(PlanetClimate.TERRAN, 4, poorUnified));
+
+        // Мир без земледелия кормит только с биоморфными грибами: великие фермеры на токсичном мире без них
+        // не дают ничего, с ними — единица климата плюс две расы (24.10.2026).
+        BuildingEffects great = new BuildingEffects(Map.of(BuildingEffectType.FOOD_PER_FARMER, 2), 0);
+        assertEquals(0, calculator.food(PlanetClimate.TOXIC, 4, great));
+        BuildingEffects greatWithFungi = new BuildingEffects(Map.of(BuildingEffectType.FOOD_PER_FARMER, 2,
+                BuildingEffectType.FOOD_ON_LIFELESS, 1), 0);
+        assertEquals(12, calculator.food(PlanetClimate.TOXIC, 4, greatWithFungi));
+
+        // Андроиды — работники своего дела и ещё на 3 лучше (MOO II, 25.10.2026): рабочий-андроид на богатых недрах
+        // даёт 5 + 3 = 8, под процент колонии (объединение: 12) и в грязную часть добычи; фермер-андроид на земном
+        // мире — 2 + 3 = 5, на мире без земледелия — ничего; учёный-андроид — 3 + 3 = 6.
+        BuildingEffects androidWorker = new BuildingEffects(Map.of(BuildingEffectType.ANDROID_WORKERS, 1), 0);
+        assertEquals(8, calculator.production(MineralRichness.RICH, 0, androidWorker));
+        assertEquals(12, calculator.production(MineralRichness.RICH, 0, new BuildingEffects(
+                Map.of(BuildingEffectType.ANDROID_WORKERS, 1, BuildingEffectType.PRODUCTION_PERCENT, 50), 0)));
+        assertEquals(0, calculator.cleanProduction(1, androidWorker));
+        BuildingEffects androidFarmer = new BuildingEffects(Map.of(BuildingEffectType.ANDROID_FARMERS, 1), 0);
+        assertEquals(5, calculator.food(PlanetClimate.TERRAN, 0, androidFarmer));
+        assertEquals(0, calculator.food(PlanetClimate.BARREN, 0, androidFarmer));
+        assertEquals(6, calculator.research(0, new BuildingEffects(Map.of(BuildingEffectType.ANDROID_SCIENTISTS, 1), 0)));
 
         // Постройки под процент не попадают: феодализм не трогает науку лабораторий.
         BuildingEffects feudalWithLab = new BuildingEffects(
@@ -365,19 +396,30 @@ class PopulationCalculatorTest {
     @Test
     @DisplayName("Вместимость планеты меняют неприхотливые, водные и подземные")
     void raceChangesHowManyFit() {
-        // Обычная раса на тундре среднего размера: 18 × 50% = 9.
-        assertEquals(9, calculator.maxPopulation(PlanetSize.MEDIUM, PlanetClimate.TUNDRA));
+        // Таблицы оригинала (патч 1.50, pop_max и pop_climate; 25.10.2026): средняя Гайя — 15, тундра — 25 %.
+        // Обычная раса на тундре среднего размера: 15 × 25 % = 3,75 → 3.
+        assertEquals(3, calculator.maxPopulation(PlanetSize.MEDIUM, PlanetClimate.TUNDRA));
+        assertEquals(16, calculator.maxPopulation(PlanetSize.LARGE, PlanetClimate.TERRAN));
 
-        // Неприхотливым тундра пригодна на четверть больше: 18 × 75% = 13.5 → 14.
+        // Неприхотливым тундра пригодна на четверть больше: 15 × 50 % = 7,5 → 7.
         RaceEffects tolerant = new RaceEffects(BuildingEffects.NONE,
                 Map.of(RaceEffectType.HABITABILITY_PERCENT, 25));
-        assertEquals(14, calculator.maxPopulation(PlanetSize.MEDIUM, PlanetClimate.TUNDRA, tolerant));
+        assertEquals(7, calculator.maxPopulation(PlanetSize.MEDIUM, PlanetClimate.TUNDRA, tolerant));
         // На райской планете прибавки нет: выше сотни пригодность не поднимается.
-        assertEquals(18, calculator.maxPopulation(PlanetSize.MEDIUM, PlanetClimate.GAIA, tolerant));
+        assertEquals(15, calculator.maxPopulation(PlanetSize.MEDIUM, PlanetClimate.GAIA, tolerant));
 
-        // Водной расе тундра — что земной мир: 18 × 90% = 16.2 → 16, и фермер даёт лишнее.
+        // Водной расе тундра — что земной мир: 15 × 80 % = 12, и фермер даёт лишнее.
         RaceEffects aquatic = new RaceEffects(BuildingEffects.NONE, Map.of(RaceEffectType.AQUATIC, 1));
-        assertEquals(16, calculator.maxPopulation(PlanetSize.MEDIUM, PlanetClimate.TUNDRA, aquatic));
+        assertEquals(12, calculator.maxPopulation(PlanetSize.MEDIUM, PlanetClimate.TUNDRA, aquatic));
+        // А земной мир — что Гайя: большой вмещает 20, и восемь жителей с прибавкой +50 % растут на +145 тыс., как в
+        // оригинале (сверка хозяина проекта 25.10.2026: у нас было 24 места и +154).
+        assertEquals(20, calculator.maxPopulation(PlanetSize.LARGE, PlanetClimate.TERRAN, aquatic));
+        assertEquals(145, calculator.growthK(8, 20, 50, 0));
+
+        // Смена климата прибавляет разницу климатов к записанному, а не пересчитывает заново: большой земной мир
+        // партии, начатой до сверки таблиц, записан на 22 места, и Гайя делает из него 22 + (20 − 16) = 26, а не 20.
+        assertEquals(26, calculator.reclimated(22, PlanetSize.LARGE, PlanetClimate.TERRAN, PlanetClimate.GAIA));
+        assertEquals(20, calculator.reclimated(16, PlanetSize.LARGE, PlanetClimate.TERRAN, PlanetClimate.GAIA));
         assertEquals(2, calculator.foodPerFarmer(PlanetClimate.TUNDRA, aquatic));
         assertEquals(1, calculator.foodPerFarmer(PlanetClimate.TUNDRA, RaceEffects.NONE));
         // Сухие миры водной расе не дают ничего.

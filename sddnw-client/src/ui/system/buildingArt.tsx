@@ -59,10 +59,17 @@ export const CAPITOL = 'capitol';
 export const isCapitol = (colony: { buildings: { code: string }[] } | undefined): boolean =>
   Boolean(colony?.buildings.some((building) => building.code === CAPITOL));
 
+/**
+ * Оборона на орбите — ракетная база и гарнизон истребителей (решение хозяина проекта 22.10.2026, как в MOO II:
+ * ракеты и истребители стартуют с орбитальных платформ). Наземные батареи остаются на поверхности.
+ */
+export const ORBITAL_WEAPONS = ['missile-base', 'fighter-garrison'] as const;
+
 export const isOrbital = (code: string) => (ORBITAL as readonly string[]).includes(code);
+export const isOrbitalWeapon = (code: string) => (ORBITAL_WEAPONS as readonly string[]).includes(code);
 export const isShield = (code: string) => (SHIELDS as readonly string[]).includes(code);
 export const onGround = (code: string) =>
-  !isOrbital(code) && !isShield(code) && code !== MINEFIELD && code !== CAPITOL;
+  !isOrbital(code) && !isOrbitalWeapon(code) && !isShield(code) && code !== MINEFIELD && code !== CAPITOL;
 
 // --- свет ---------------------------------------------------------------------------------
 
@@ -760,6 +767,46 @@ export function OrbitalSprite({ level }: { level: 1 | 2 | 3 }) {
         const a = (i / (2 + level * 2)) * Math.PI * 2;
         return <circle key={i} cx={Math.cos(a) * r} cy={Math.sin(a) * r * 0.36} r={1.6} fill={i % 2 ? M.red : M.light} />;
       })}
+    </g>
+  );
+}
+
+/**
+ * Орбитальная оборона в небе ({@link ORBITAL_WEAPONS}): ракетная база — ферма с тремя ракетами в пусковых
+ * направляющих, гарнизон истребителей — ангарная платформа с открытым шлюзом и звеном истребителей у него.
+ * Меньше станции: это платформы при планете, а не крепость.
+ */
+export function OrbitalWeaponSprite({ code }: { code: string }) {
+  if (code === 'missile-base') {
+    return (
+      <g>
+        <rect x={-30} y={-3} width={60} height={6} fill="#8f897d" />
+        <rect x={-6} y={-8} width={12} height={16} fill={M.copper} />
+        {[-22, 14].map((x) => <rect key={x} x={x} y={-11} width={8} height={4} fill="#6b665c" />)}
+        {[-20, -2, 16].map((x, i) => (
+          <g key={x}>
+            <rect x={x} y={-24} width={4} height={14} fill={M.metalTop} />
+            <polygon points={`${x},-24 ${x + 4},-24 ${x + 2},-31`} fill={M.metalTop} />
+            <rect x={x} y={-14} width={4} height={2} fill={M.red} />
+            {i === 1 ? <circle cx={x + 2} cy={6} r={1.4} fill={M.light} /> : null}
+          </g>
+        ))}
+        <circle cx={-30} cy={0} r={1.6} fill={M.red} />
+        <circle cx={30} cy={0} r={1.6} fill={M.red} />
+      </g>
+    );
+  }
+  return (
+    <g>
+      <path d="M-26,6 L-20,-8 L20,-8 L26,6 Z" fill="#8f897d" />
+      <rect x={-12} y={-4} width={24} height={8} fill="#2b2824" />
+      <rect x={-12} y={-4} width={24} height={1.5} fill={M.light} opacity={0.6} />
+      <rect x={-3} y={-16} width={6} height={8} fill={M.copper} />
+      {[[34, -10], [44, -4], [40, 4]].map(([x, y]) => (
+        <polygon key={`${x}${y}`} points={`${x},${y - 2} ${x + 8},${y} ${x},${y + 2} ${x + 2},${y}`} fill={M.metalTop} />
+      ))}
+      <circle cx={-26} cy={6} r={1.6} fill={M.light} />
+      <circle cx={26} cy={6} r={1.6} fill={M.red} />
     </g>
   );
 }

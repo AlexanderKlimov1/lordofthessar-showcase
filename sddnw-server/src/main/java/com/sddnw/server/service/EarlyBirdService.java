@@ -23,8 +23,11 @@ import java.util.stream.Collectors;
 @Service
 public class EarlyBirdService {
 
-    /** Права, которые говорят «пришёл рано». */
-    public static final List<String> KINDS = List.of(EntitlementService.FOUNDER, "EARLY_ACCESS");
+    /**
+     * Права, которые говорят «пришёл рано». С ролевой моделью (25.10.2026) знак основателя — у отца-основателя и
+     * сооснователя (решение хозяина проекта: «иконка отца-основателя» — бонус сооснователя).
+     */
+    public static final List<String> KINDS = List.of(EntitlementService.FOUNDER, EntitlementService.CO_FOUNDER);
 
     private final AccountEntitlementRepository entitlements;
 

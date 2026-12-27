@@ -8,7 +8,7 @@ import java.util.UUID;
  * @param mission      задание кодом: HOME, STEAL_TECH, SABOTAGE
  * @param missionLabel то же по-русски
  * @param missionCost  во сколько очков обходится операция; у работы дома — ноль
- * @param points       накоплено очков на текущую операцию
+ * @param points       удача операции за ход в процентах (броски MOO II); пусто — агент дома или на защите
  * @param targetName   к кому отправлен; пусто — агент дома
  */
 public record SpyDto(

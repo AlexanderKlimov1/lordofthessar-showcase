@@ -32,18 +32,32 @@ public class LeaderBonusService {
     private final LeaderCatalog catalog;
     private final LeaderRules rules;
     private final PlayerLeaderRepository leaders;
+    private final com.sddnw.server.repository.PlayerRepository players;
 
     public LeaderBonusService(LeaderCatalog catalog, LeaderRules rules,
-                              PlayerLeaderRepository leaders) {
+                              PlayerLeaderRepository leaders, com.sddnw.server.repository.PlayerRepository players) {
         this.catalog = catalog;
         this.rules = rules;
         this.leaders = leaders;
+        this.players = players;
+    }
+
+    /** Ход партии каждого игрока — чтобы лидер в пути не помогал раньше прибытия (журнал, пункт 34). */
+    private Map<UUID, Integer> turns(Collection<UUID> playerIds) {
+        Map<UUID, Integer> turns = new HashMap<>();
+        if (playerIds.isEmpty() || players == null) {
+            return turns;
+        }
+        for (Object[] row : players.findTurnsByIds(playerIds)) {
+            turns.put((UUID) row[0], (Integer) row[1]);
+        }
+        return turns;
     }
 
     /** Прибавки одного игрока. */
     @Transactional(readOnly = true)
     public Bonuses of(UUID playerId) {
-        return from(leaders.findAllByPlayerId(playerId));
+        return from(leaders.findAllByPlayerId(playerId), turns(List.of(playerId)).get(playerId));
     }
 
     /**
@@ -62,8 +76,9 @@ public class LeaderBonusService {
         leaders.findAllByPlayerIdIn(playerIds).forEach(row ->
                 byPlayer.computeIfAbsent(row.getPlayerId(), id -> new java.util.ArrayList<>()).add(row));
 
+        Map<UUID, Integer> turns = turns(byPlayer.keySet());
         Map<UUID, Bonuses> result = new HashMap<>(byPlayer.size());
-        byPlayer.forEach((playerId, rows) -> result.put(playerId, from(rows)));
+        byPlayer.forEach((playerId, rows) -> result.put(playerId, from(rows, turns.get(playerId))));
         return result;
     }
 
@@ -83,7 +98,8 @@ public class LeaderBonusService {
      */
     @Transactional(readOnly = true)
     public Boolean guardsSystem(UUID playerId, UUID systemId, String ability) {
-        return guardsSystem(leaders.findAllByPlayerId(playerId), systemId, ability);
+        return guardsSystem(leaders.findAllByPlayerId(playerId), systemId, ability,
+                turns(List.of(playerId)).get(playerId));
     }
 
     /**
@@ -91,9 +107,14 @@ public class LeaderBonusService {
      * так правило проверяется тестом, без базы.
      */
     public Boolean guardsSystem(List<PlayerLeaderEntity> rows, UUID systemId, String ability) {
+        return guardsSystem(rows, systemId, ability, null);
+    }
+
+    /** То же на заданном ходу: лидер, который ещё в пути, колонию не охраняет. */
+    public Boolean guardsSystem(List<PlayerLeaderEntity> rows, UUID systemId, String ability, Integer turn) {
         for (PlayerLeaderEntity row : rows) {
             if (row.getState() != LeaderState.HIRED
-                    || row.getArrivesTurn() == null
+                    || !arrived(row, turn)
                     || !systemId.equals(row.getStarSystemId())) {
                 continue;
             }
@@ -105,8 +126,23 @@ public class LeaderBonusService {
         return Boolean.FALSE;
     }
 
-    /** Прибавки по уже прочитанным строкам службы. */
+    /**
+     * Добрался ли лидер до места службы — п. 6: назначенный не в родную систему едет
+     * {@code LeaderRules.TRAVEL_TURNS} ходов ({@code arrivesTurn}), и до того ни системе, ни флоту не помогает.
+     * Прежде сверялось только «назначен ли» — номера хода здесь не было, и губернатор работал с мига назначения
+     * (журнал, пункт 34, 16.10.2026). Ход не известен ({@code null}) — правило прежнее: проверкам правил по строкам.
+     */
+    private static boolean arrived(PlayerLeaderEntity row, Integer turn) {
+        return row.getArrivesTurn() != null && (turn == null || row.getArrivesTurn() <= turn);
+    }
+
+    /** Прибавки по уже прочитанным строкам службы, без сверки с ходом — так их проверяют тесты правил. */
     public Bonuses from(List<PlayerLeaderEntity> rows) {
+        return from(rows, null);
+    }
+
+    /** Прибавки по уже прочитанным строкам службы на этом ходу. */
+    public Bonuses from(List<PlayerLeaderEntity> rows, Integer turn) {
         Map<String, Integer> empire = new HashMap<>();
         Map<UUID, Map<String, Integer>> bySystem = new HashMap<>();
         Map<UUID, Map<String, Integer>> byFleet = new HashMap<>();
@@ -131,7 +167,7 @@ public class LeaderBonusService {
                     empire.merge(skill.ability(), value, Integer::sum);
                     continue;
                 }
-                if (row.getArrivesTurn() == null) {
+                if (!arrived(row, turn)) {
                     continue;
                 }
                 if (row.getStarSystemId() != null) {

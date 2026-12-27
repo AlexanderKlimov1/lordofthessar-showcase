@@ -33,8 +33,14 @@ public enum FuelTech {
     /** Chemistry, уровень 1: есть у всех с первого хода — им укомплектован любой корабль. */
     STANDARD_FUEL_CELLS("standard-fuel-cells", "Standard Fuel Cells", 4),
 
-    /** Chemistry, уровень 2 (250 ОИ). */
-    DEUTERIUM_FUEL_CELLS("deuterium-fuel-cells", "Deuterium Fuel Cells", 6),
+    /**
+     * Chemistry, уровень 2 (250 ОИ). <b>Семь парсеков, а не шесть</b> (19.10.2026, решение хозяина
+     * проекта): шесть давали ровно столько же, сколько стартовое топливо с дополнительными баками
+     * (4 × 1,5), и «следующая технология топлива» не открывала ничего сверх модуля, который уже
+     * можно поставить. Второй круг окрестности родного мира ({@code HomeNeighbourhood}) лежит
+     * между шестью и семью парсеками, и дотягивается до него именно эта технология.
+     */
+    DEUTERIUM_FUEL_CELLS("deuterium-fuel-cells", "Deuterium Fuel Cells", 7),
 
     /** Chemistry, уровень 4 (900 ОИ). */
     IRIDIUM_FUEL_CELLS("iridium-fuel-cells", "Iridium Fuel Cells", 9),

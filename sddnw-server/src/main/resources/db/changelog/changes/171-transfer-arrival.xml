@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Ход прибытия рейса жителей между системами (21.12.2026, п. 17, требование хозяина
+        проекта): рейс идёт столько ходов, сколько выходит по расстоянию и скорости
+        двигателей империи — той же механикой, что перелёты флотов (FlightRules.travelTurns:
+        звёздные врата — ход, прыжковые +3 парсека). Прежде любой рейс прибывал концом того же
+        хода. Пусто у старых строк — они прибывают как раньше; новые записи считают от
+        лучшего доступного привода империи.
+    -->
+    <changeSet id="171-01-transfer-arrival" author="sddnw">
+        <addColumn tableName="population_transfer">
+            <column name="arrival_turn" type="INT"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

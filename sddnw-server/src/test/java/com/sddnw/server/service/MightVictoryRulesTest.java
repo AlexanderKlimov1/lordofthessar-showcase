@@ -75,6 +75,6 @@ class MightVictoryRulesTest {
         assertThat(MightVictoryRules.due(100, 100)).isTrue();
         assertThat(MightVictoryRules.remind(90, 100)).isTrue();
         assertThat(MightVictoryRules.earlyFrom(300)).isEqualTo(100);
-        assertThat(MightVictoryRules.ALLOWED_TURNS).containsExactly(100, 200, 300);
+        assertThat(MightVictoryRules.ALLOWED_TURNS).containsExactly(100, 200, 300, 500);
     }
 }

@@ -11,6 +11,7 @@ import com.sddnw.server.domain.entity.ShipDesignEntity;
 import com.sddnw.server.domain.enums.GalacticEvent;
 import com.sddnw.server.domain.enums.MineralRichness;
 import com.sddnw.server.domain.enums.PlanetClimate;
+import com.sddnw.server.domain.enums.SpaceMonster;
 import com.sddnw.server.dto.AcquiredTechnologyDto;
 import com.sddnw.server.repository.DiplomacyRelationRepository;
 import com.sddnw.server.repository.FleetRepository;
@@ -97,6 +98,34 @@ public class GalacticEventService {
     private final PopulationCalculator populationCalculator;
     private final Messages messages;
     private final EmpireActivityService activity;
+    private final com.sddnw.server.repository.GalacticEffectRepository effectRepository;
+    private final GalacticEffects effects;
+    private final FleetService fleetService;
+
+    /** Сколько ходов длятся события с памятью (22.10.2026, перенос MOO II) — реконструкция: оригинал чисел не называет. */
+    static final int PLAGUE_TURNS = 8;
+    static final int BOOM_TURNS = 10;
+    static final int COMET_TURNS = 10;
+    static final int FLUX_TURNS = 5;
+    static final int SUPERNOVA_TURNS = 15;
+    static final int ANOMALY_TURNS = 5;
+    static final int BEAST_TURNS = 10;
+    static final int EEL_TURNS = 5;
+
+    /**
+     * Сколько ходов чудище налёта летит к колонии (журнал, пункт 45). <i>Реконструкция:</i> в оригинале бродячее
+     * чудище идёт по карте; у нас по карте оно не ходит, а объявляется с отсчётом, как комета, — три хода хватает,
+     * чтобы привести к колонии флот.
+     */
+    static final int RAID_APPROACH_TURNS = 3;
+
+    /** Откуп от дракона в золоте — 500 BC оригинала (журнал, пункт 45). */
+    public static final int DRAGON_BRIBE = 500;
+
+    /** Шанс варп-зверя за ход сожрать корабль империи в полёте, в процентах. */
+    static final int BEAST_BITE_PERCENT = 30;
+
+    private final com.sddnw.server.repository.PlayerRepository playerRepository;
 
     public GalacticEventService(EmpireInfoService empireInfoService,
                                 ResearchService researchService,
@@ -108,8 +137,16 @@ public class GalacticEventService {
                                 ShipDesignService shipDesignService,
                                 PopulationCalculator populationCalculator,
                                 Messages messages,
-                                EmpireActivityService activity) {
+                                EmpireActivityService activity,
+                                com.sddnw.server.repository.GalacticEffectRepository effectRepository,
+                                GalacticEffects effects,
+                                FleetService fleetService,
+                                com.sddnw.server.repository.PlayerRepository playerRepository) {
+        this.playerRepository = playerRepository;
         this.activity = activity;
+        this.effectRepository = effectRepository;
+        this.effects = effects;
+        this.fleetService = fleetService;
         this.empireInfoService = empireInfoService;
         this.researchService = researchService;
         this.raceService = raceService;
@@ -132,8 +169,9 @@ public class GalacticEventService {
      * ходом: событие и есть то, что его выселило.
      */
     private void changeClimate(TurnContext context, PlanetEntity colony, PlanetClimate climate) {
+        colony.setMaxPopulation(populationCalculator.reclimated(colony.getMaxPopulation(), colony.getPlanetSize(),
+                colony.getClimate(), climate));
         colony.setClimate(climate);
-        colony.setMaxPopulation(populationCalculator.maxPopulation(colony.getPlanetSize(), climate));
         ColonyService.ColonyContext colonies = context.colonyContext();
         int capacity = colony.getMaxPopulation()
                 + populationCalculator.raceCapacityBonus(colony.getPlanetSize(), climate, colonies.race(colony))
@@ -150,6 +188,10 @@ public class GalacticEventService {
         if (!Boolean.TRUE.equals(context.game().getGalacticEvents())) {
             return;
         }
+
+        // События, которые длятся, идут своим ходом раньше нового жребия — своим жребием, чтобы новый
+        // остался тем же, что и прежде.
+        lasting(context, new Random(context.game().getSeed() * 97L + context.turn() * 101L));
 
         // Жребий от зерна партии и хода: перезагруженное сохранение считается так же.
         Random random = new Random(context.game().getSeed() * 53L + context.turn() * 59L);
@@ -172,6 +214,8 @@ public class GalacticEventService {
         List<GalacticEvent> candidates = new ArrayList<>(
                 java.util.Arrays.stream(GalacticEvent.values())
                         .filter(event -> event.getGood().equals(good))
+                        // Блокада угря — след налёта, а не событие жребия (вес ноль).
+                        .filter(event -> event.getWeight() > 0)
                         .toList());
         while (!candidates.isEmpty()) {
             GalacticEvent event = weighted(candidates, random);
@@ -195,12 +239,17 @@ public class GalacticEventService {
      * Дурное тянется к ведущему, доброе — к отстающему, но жребий взвешенный: у первого в
      * галактике втрое больше шансов на беду, чем у последнего, а не полная неизбежность.
      * Везучая раса (п. 7) в списке бед не участвует вовсе, а в списке удач весит вдвое.
+     * <p>
+     * <b>Становление неприкосновенно</b> (22.10.2026, решение хозяина проекта, на любой сложности): пока у империи
+     * не построены и автоматизированная фабрика, и исследовательская лаборатория ({@link #established}), беды её
+     * не находят. Вирус, укравший 126 очков и обнуливший первое исследование, для старта — катастрофа, а не
+     * испытание. Начатые раньше беды (чума, комета) идут своим чередом.
      */
     private PlayerEntity pick(TurnContext context, Map<UUID, Integer> might, Boolean good,
                               Random random) {
         List<PlayerEntity> players = context.players().stream()
-                .filter(player -> Boolean.TRUE.equals(good)
-                        || !Boolean.TRUE.equals(raceService.effects(player).lucky()))
+                .filter(player -> eligible(good, raceService.effects(player).lucky(),
+                        Boolean.TRUE.equals(good) || established(context, player)))
                 .toList();
         if (players.isEmpty()) {
             return null;
@@ -254,6 +303,26 @@ public class GalacticEventService {
      * @param rank место от 0 (наименее вероятный) до {@code size - 1} (наиболее)
      * @param size сколько империй в жребии
      */
+    /**
+     * Может ли событие выпасть империи — п. 7, п. 11.1: удача — любой; беда — только не везучей расе (её беды не
+     * находят вовсе, будь она хоть первой в галактике: отсев идёт ДО раскладки по силе) и только вставшей на ноги.
+     */
+    static boolean eligible(Boolean good, Boolean lucky, boolean established) {
+        return Boolean.TRUE.equals(good) || (!Boolean.TRUE.equals(lucky) && established);
+    }
+
+    /** Здания, без которых империя ещё встаёт на ноги и бед не получает ({@link #pick}). */
+    static final java.util.Set<String> ESTABLISHED_BUILDINGS = java.util.Set.of("automated-factory", "research-laboratory");
+
+    /** Построены ли у империи и автоматизированная фабрика, и исследовательская лаборатория — хоть где-нибудь. */
+    private boolean established(TurnContext context, PlayerEntity player) {
+        java.util.Set<String> built = new java.util.HashSet<>();
+        for (PlanetEntity colony : context.coloniesOf(player.getId())) {
+            context.colonyContext().buildings(colony).forEach(building -> built.add(building.code()));
+        }
+        return built.containsAll(ESTABLISHED_BUILDINGS);
+    }
+
     static int standingWeight(int rank, int size) {
         if (size <= 1) {
             return 1;
@@ -399,7 +468,385 @@ public class GalacticEventService {
                 }
                 yield destroyShip(context, fleet, event, random);
             }
+
+            case POPULATION_BOOM -> {
+                PlanetEntity colony = any(colonies, random);
+                if (colony == null || lastingOn(context, colony.getId())) {
+                    yield null;
+                }
+                start(context, event, player, colony, BOOM_TURNS);
+                yield new MessageKey("turn.galactic.boom", event, colony.getName(), BOOM_TURNS);
+            }
+
+            case PLAGUE -> {
+                PlanetEntity colony = any(colonies, random);
+                if (colony == null || colony.getPopulation() <= 2 || lastingOn(context, colony.getId())) {
+                    yield null;
+                }
+                start(context, event, player, colony, PLAGUE_TURNS);
+                yield new MessageKey("turn.galactic.plague", event, colony.getName(), PLAGUE_TURNS);
+            }
+
+            case COMET -> {
+                PlanetEntity colony = any(colonies, random);
+                if (colony == null || lastingOn(context, colony.getId())) {
+                    yield null;
+                }
+                start(context, event, player, colony, COMET_TURNS);
+                yield new MessageKey("turn.galactic.comet", event, colony.getName(), COMET_TURNS);
+            }
+
+            case SUPERNOVA -> {
+                PlanetEntity colony = any(colonies, random);
+                if (colony == null || Boolean.TRUE.equals(colony.getHomeworld())
+                        || systemLasting(context, colony.getStarSystem().getId())) {
+                    yield null;
+                }
+                start(context, event, player, colony, SUPERNOVA_TURNS);
+                yield new MessageKey("turn.galactic.supernova", event, colony.getStarSystem().getName(), SUPERNOVA_TURNS);
+            }
+
+            case SPACETIME_ANOMALY -> {
+                PlanetEntity colony = any(colonies, random);
+                if (colony == null || systemLasting(context, colony.getStarSystem().getId())) {
+                    yield null;
+                }
+                start(context, event, player, colony, ANOMALY_TURNS);
+                yield new MessageKey("turn.galactic.anomaly", event, colony.getStarSystem().getName(), ANOMALY_TURNS);
+            }
+
+            case HYPERSPACE_FLUX -> {
+                if (effects.active(context).stream().anyMatch(one -> one.getKind() == GalacticEvent.HYPERSPACE_FLUX)) {
+                    yield null;
+                }
+                // Шторм — на всю галактику (MOO II: «preventing all ships from moving»): летящие задерживаются,
+                // новые вылеты ждут, пока он стихнет; новость — всем империям.
+                start(context, event, null, null, FLUX_TURNS);
+                fleetRepository.findAllByGameId(context.game().getId()).stream()
+                        .filter(fleet -> fleet.getTargetSystemId() != null && fleet.getArrivalTurn() != null)
+                        .forEach(fleet -> fleet.setArrivalTurn(fleet.getArrivalTurn() + FLUX_TURNS));
+                effects.forget(context.game().getId());
+                for (PlayerEntity other : context.players()) {
+                    if (!other.getId().equals(player.getId())) {
+                        context.report().add(other.getId(), "GALACTIC",
+                                new MessageKey("turn.galactic.flux", event, FLUX_TURNS));
+                    }
+                }
+                yield new MessageKey("turn.galactic.flux", event, FLUX_TURNS);
+            }
+
+            case WARP_BEAST -> {
+                if (effects.active(context).stream().anyMatch(one -> one.getKind() == GalacticEvent.WARP_BEAST
+                        && player.getId().equals(one.getPlayerId()))) {
+                    yield null;
+                }
+                start(context, event, player, null, BEAST_TURNS);
+                yield new MessageKey("turn.galactic.beast", event, BEAST_TURNS);
+            }
+
+            case MONSTER_RAID -> raid(context, player, colonies, event, random);
+
+            case EEL_BLOCKADE -> null;
         };
+    }
+
+    // ---------------------------------------------------------------------------------------------------------
+    // События, которые длятся — 22.10.2026, перенос MOO II (EVENTMSE.LBX). Память — GalacticEffectEntity.
+    // ---------------------------------------------------------------------------------------------------------
+
+    /** Заводит действующее событие: цель — империя, колония (и её система) или вся галактика. */
+    private void start(TurnContext context, GalacticEvent kind, PlayerEntity player, PlanetEntity colony, int turns) {
+        com.sddnw.server.domain.entity.GalacticEffectEntity effect = new com.sddnw.server.domain.entity.GalacticEffectEntity();
+        effect.setGameId(context.game().getId());
+        effect.setKind(kind);
+        effect.setPlayerId(player == null ? null : player.getId());
+        effect.setPlanetId(colony == null ? null : colony.getId());
+        effect.setStarSystemId(colony == null ? null : colony.getStarSystem().getId());
+        effect.setStartTurn(context.turn());
+        effect.setEndTurn(context.turn() + turns);
+        effectRepository.save(effect);
+        effects.active(context).add(effect);
+    }
+
+    /** На колонии уже идёт событие с памятью — второе на неё не ложится. */
+    private boolean lastingOn(TurnContext context, UUID planetId) {
+        return effects.active(context).stream().anyMatch(one -> planetId.equals(one.getPlanetId()));
+    }
+
+    /** В системе уже идёт событие на всю систему — сверхновая, аномалия или блокада. */
+    private boolean systemLasting(TurnContext context, UUID systemId) {
+        return effects.active(context).stream().anyMatch(one -> systemId.equals(one.getStarSystemId())
+                && (one.getKind() == GalacticEvent.SUPERNOVA || one.getKind() == GalacticEvent.SPACETIME_ANOMALY
+                || one.getKind() == GalacticEvent.EEL_BLOCKADE));
+    }
+
+    /**
+     * Ход действующих событий: чума уносит жителей через ход, варп-зверь охотится на корабли в полёте, а на
+     * последнем ходу событие срабатывает (комета, сверхновая) или кончается — и об этом говорится хозяину.
+     */
+    private void lasting(TurnContext context, Random random) {
+        List<com.sddnw.server.domain.entity.GalacticEffectEntity> running = new ArrayList<>(effects.active(context));
+        Map<UUID, PlanetEntity> colonies = context.colonies().stream()
+                .collect(Collectors.toMap(PlanetEntity::getId, planet -> planet, (a, b) -> a));
+        Map<UUID, PlayerEntity> players = context.players().stream()
+                .collect(Collectors.toMap(PlayerEntity::getId, player -> player, (a, b) -> a));
+        for (com.sddnw.server.domain.entity.GalacticEffectEntity effect : running) {
+            PlanetEntity colony = effect.getPlanetId() == null ? null : colonies.get(effect.getPlanetId());
+            PlayerEntity owner = effect.getPlayerId() == null ? null : players.get(effect.getPlayerId());
+            boolean last = context.turn() >= effect.getEndTurn();
+            switch (effect.getKind()) {
+                case PLAGUE -> {
+                    if (colony != null && (context.turn() - effect.getStartTurn()) % 2 == 0 && colony.getPopulation() > 1) {
+                        colony.setPopulation(colony.getPopulation() - 1);
+                    }
+                    if (last && colony != null) {
+                        report(context, colony.getOwnerPlayerId(), new MessageKey("turn.galactic.plagueCured",
+                                effect.getKind(), colony.getName()));
+                    }
+                }
+                case POPULATION_BOOM -> {
+                    if (last && colony != null) {
+                        report(context, colony.getOwnerPlayerId(), new MessageKey("turn.galactic.boomEnded",
+                                effect.getKind(), colony.getName()));
+                    }
+                }
+                case WARP_BEAST -> {
+                    if (owner != null && random.nextInt(100) < BEAST_BITE_PERCENT) {
+                        FleetEntity prey = travelling(context, owner, random);
+                        if (prey != null) {
+                            MessageKey lost = destroyShip(context, prey, GalacticEvent.WARP_BEAST, random);
+                            if (lost != null) {
+                                report(context, owner.getId(), lost);
+                            }
+                        }
+                    }
+                    if (last && owner != null) {
+                        report(context, owner.getId(), new MessageKey("turn.galactic.beastGone", effect.getKind()));
+                    }
+                }
+                case COMET -> {
+                    if (last && colony != null) {
+                        comet(context, effect, colony, random);
+                    }
+                }
+                case MONSTER_RAID -> {
+                    if (last && colony != null && effect.getMonster() != null) {
+                        MessageKey story = strike(context, effect, colony, random);
+                        if (story != null) {
+                            report(context, colony.getOwnerPlayerId(), story);
+                        }
+                    }
+                }
+                case SUPERNOVA -> {
+                    if (last) {
+                        supernova(context, effect);
+                    }
+                }
+                case HYPERSPACE_FLUX -> {
+                    if (last) {
+                        for (PlayerEntity player : context.players()) {
+                            report(context, player.getId(), new MessageKey("turn.galactic.fluxEnded", effect.getKind()));
+                        }
+                        effects.forget(context.game().getId());
+                    }
+                }
+                case SPACETIME_ANOMALY, EEL_BLOCKADE -> {
+                    if (last) {
+                        String system = systemName(context, effect.getStarSystemId());
+                        context.colonies().stream()
+                                .filter(planet -> effect.getStarSystemId().equals(planet.getStarSystem().getId()))
+                                .map(PlanetEntity::getOwnerPlayerId)
+                                .distinct()
+                                .forEach(id -> report(context, id, new MessageKey("turn.galactic.anomalyEnded",
+                                        effect.getKind(), system)));
+                    }
+                }
+                default -> {
+                }
+            }
+            if (last || (effect.getPlanetId() != null && colony == null)) {
+                // Сработало, кончилось или колонии больше нет — событие гасится.
+                effect.setActive(Boolean.FALSE);
+                effectRepository.save(effect);
+                effects.active(context).remove(effect);
+            }
+        }
+    }
+
+    private void report(TurnContext context, UUID playerId, MessageKey story) {
+        if (playerId != null) {
+            context.report().add(playerId, "GALACTIC", story);
+        }
+    }
+
+    /**
+     * Комета — MOO II: «Unless the Empire military can destroy it, the colony will be destroyed». Боевой флот хозяина
+     * в системе на последнем ходу разбивает её; иначе удар уносит половину жителей и одну постройку (колонию
+     * целиком событие не уничтожает — это было бы слишком для беды, которую нечем отвести без флота).
+     */
+    private void comet(TurnContext context, com.sddnw.server.domain.entity.GalacticEffectEntity effect,
+                       PlanetEntity colony, Random random) {
+        UUID owner = colony.getOwnerPlayerId();
+        if (armedPower(context, owner, colony.getStarSystem().getId()) > 0) {
+            report(context, owner, new MessageKey("turn.galactic.cometDestroyed", effect.getKind(), colony.getName()));
+            return;
+        }
+        int lost = Math.max(1, colony.getPopulation() / 2);
+        colony.setPopulation(Math.max(1, colony.getPopulation() - lost));
+        String ruined = ruin(colony, random);
+        report(context, owner, ruined == null
+                ? new MessageKey("turn.galactic.cometHit", effect.getKind(), colony.getName(), lost)
+                : new MessageKey("turn.galactic.cometHitRuined", effect.getKind(), colony.getName(), lost,
+                        CatalogTexts.building(ruined)));
+    }
+
+    /**
+     * Сверхновая — MOO II: «star has gone supernova, destroying most of the system and killing millions». Колонии
+     * системы теряют три четверти жителей, а их миры становятся облучёнными.
+     */
+    private void supernova(TurnContext context, com.sddnw.server.domain.entity.GalacticEffectEntity effect) {
+        String system = systemName(context, effect.getStarSystemId());
+        for (PlanetEntity colony : context.colonies().stream()
+                .filter(planet -> effect.getStarSystemId().equals(planet.getStarSystem().getId()))
+                .sorted(GameOrder.PLANETS)
+                .toList()) {
+            int lost = colony.getPopulation() * 3 / 4;
+            colony.setPopulation(Math.max(1, colony.getPopulation() - lost));
+            changeClimate(context, colony, PlanetClimate.RADIATED);
+            report(context, colony.getOwnerPlayerId(), new MessageKey("turn.galactic.supernovaHit",
+                    effect.getKind(), system, colony.getName(), lost));
+        }
+    }
+
+    /** Сила стоящих боевых флотов игрока в системе — та же, что у быстрого боя. */
+    private int armedPower(TurnContext context, UUID owner, UUID systemId) {
+        PlayerEntity player = context.players().stream().filter(one -> one.getId().equals(owner)).findFirst().orElse(null);
+        if (player == null) {
+            return 0;
+        }
+        return fleetRepository.findAllByOwnerPlayerId(owner).stream()
+                .filter(fleet -> systemId.equals(fleet.getStarSystemId()) && fleet.getTargetSystemId() == null)
+                .mapToInt(fleet -> fleetService.power(fleet, player))
+                .sum();
+    }
+
+    /**
+     * Налёт космического чудища — события MOO II: бродячие амёба, кристалл, угорь, гидра и дракон идут на колонию.
+     * С 23.10.2026 (журнал, пункт 45) чудище не бьёт сразу, а объявляется на подлёте: через
+     * {@link #RAID_APPROACH_TURNS} хода оно придёт ({@link #strike}), и за это время хозяин может поставить в систему
+     * флот или — от дракона — откупиться ({@link #bribe}). По карте оно не ходит: это отступление, см. константу.
+     */
+    private MessageKey raid(TurnContext context, PlayerEntity player, List<PlanetEntity> colonies,
+                            GalacticEvent event, Random random) {
+        // Родной мир налёт не трогает (решение хозяина проекта 22.10.2026): налёт амёбы на 28-м ходу делал столицу
+        // ядовитой, население падало до одного, и партия кончалась, не начавшись. Империя из одной столицы налёта
+        // не получает вовсе.
+        PlanetEntity colony = any(colonies.stream()
+                .filter(planet -> !Boolean.TRUE.equals(planet.getHomeworld()))
+                .toList(), random);
+        if (colony == null) {
+            return null;
+        }
+        List<SpaceMonster> raiders = SpaceMonster.all().stream().filter(kind -> kind != SpaceMonster.GUARDIAN).toList();
+        int total = raiders.stream().mapToInt(SpaceMonster::getWeight).sum();
+        int roll = random.nextInt(total);
+        SpaceMonster monster = raiders.get(raiders.size() - 1);
+        for (SpaceMonster kind : raiders) {
+            roll -= kind.getWeight();
+            if (roll < 0) {
+                monster = kind;
+                break;
+            }
+        }
+        if (lastingOn(context, colony.getId())) {
+            return null;
+        }
+        start(context, event, player, colony, RAID_APPROACH_TURNS);
+        effects.active(context).getLast().setMonster(monster);
+        return new MessageKey(monster == SpaceMonster.DRAGON ? "turn.galactic.raidApproachDragon" : "turn.galactic.raidApproach",
+                event, monster, colony.getName(), RAID_APPROACH_TURNS, DRAGON_BRIBE);
+    }
+
+    /**
+     * Чудище пришло — стоящий в системе флот хозяина сильнее него: оно повержено («In a glorious battle…»), слабее —
+     * колония несёт урон по нраву чудища (строки оригинала): амёба делает мир ядовитым, кристалл выкашивает жителей,
+     * оставляя постройки, гидра и дракон убивают половину, дракон ещё и рушит постройку, угорь блокирует систему —
+     * колонии там не строят.
+     */
+    private MessageKey strike(TurnContext context, com.sddnw.server.domain.entity.GalacticEffectEntity effect,
+                              PlanetEntity colony, Random random) {
+        GalacticEvent event = effect.getKind();
+        SpaceMonster monster = effect.getMonster();
+        UUID owner = colony.getOwnerPlayerId();
+        PlayerEntity player = context.players().stream().filter(one -> one.getId().equals(owner)).findFirst().orElse(null);
+        if (player == null) {
+            return null;
+        }
+        if (armedPower(context, player.getId(), colony.getStarSystem().getId()) > monster.getStrength()) {
+            activity.record(context.game().getId(), player.getId(), EmpireActivityService.MONSTER);
+            return new MessageKey("turn.galactic.raidRepelled", event, monster, colony.getName());
+        }
+        return switch (monster) {
+            case AMOEBA -> {
+                changeClimate(context, colony, PlanetClimate.TOXIC);
+                yield new MessageKey("turn.galactic.raidAmoeba", event, colony.getName());
+            }
+            case CRYSTAL -> {
+                int lost = Math.max(0, colony.getPopulation() - 1);
+                colony.setPopulation(colony.getPopulation() - lost);
+                yield new MessageKey("turn.galactic.raidCrystal", event, colony.getName(), lost);
+            }
+            case EEL -> {
+                if (systemLasting(context, colony.getStarSystem().getId())) {
+                    yield null;
+                }
+                start(context, GalacticEvent.EEL_BLOCKADE, player, colony, EEL_TURNS);
+                yield new MessageKey("turn.galactic.raidEel", event, colony.getStarSystem().getName(), EEL_TURNS);
+            }
+            default -> {
+                int lost = Math.max(1, colony.getPopulation() / 2);
+                colony.setPopulation(Math.max(1, colony.getPopulation() - lost));
+                String ruined = monster == SpaceMonster.DRAGON ? ruin(colony, random) : null;
+                yield ruined == null
+                        ? new MessageKey("turn.galactic.raidKilled", event, monster, colony.getName(), lost)
+                        : new MessageKey("turn.galactic.raidKilledRuined", event, monster, colony.getName(), lost,
+                                CatalogTexts.building(ruined));
+            }
+        };
+    }
+
+    /**
+     * Откуп от дракона — 500 gc (журнал, пункт 45, MOO II): дракон на подлёте берёт золото и улетает. Только хозяин
+     * колонии, только дракон, только пока он в пути и казна позволяет.
+     */
+    @org.springframework.transaction.annotation.Transactional
+    public void bribe(PlayerEntity player, UUID effectId) {
+        com.sddnw.server.domain.entity.GalacticEffectEntity effect = effectRepository.findById(effectId)
+                .filter(one -> Boolean.TRUE.equals(one.getActive()))
+                .filter(one -> one.getKind() == GalacticEvent.MONSTER_RAID && one.getMonster() == SpaceMonster.DRAGON)
+                .filter(one -> player.getId().equals(one.getPlayerId()))
+                .orElseThrow(() -> new com.sddnw.server.web.error.ConflictException("galactic.bribe.none"));
+        if (player.getCredits() < DRAGON_BRIBE) {
+            throw new com.sddnw.server.web.error.ConflictException("galactic.bribe.money", DRAGON_BRIBE);
+        }
+        player.setCredits(player.getCredits() - DRAGON_BRIBE);
+        // Игрок пришёл из контроллера вне этой транзакции — казну сохраняем явно.
+        playerRepository.save(player);
+        effect.setActive(Boolean.FALSE);
+        effectRepository.save(effect);
+        log.info("Игрок {} откупился от дракона за {} gc", player.getName(), DRAGON_BRIBE);
+    }
+
+    /** Чудища, идущие на колонии игрока, — для экрана колонии (журнал, пункт 45); имя — на языке запроса. */
+    public List<com.sddnw.server.dto.MonsterThreatDto> threats(PlayerEntity player, Integer turn,
+                                                               java.util.function.Function<SpaceMonster, String> label) {
+        return effectRepository.findAllByGameIdAndKindAndActiveTrue(player.getGame().getId(), GalacticEvent.MONSTER_RAID)
+                .stream()
+                .filter(one -> player.getId().equals(one.getPlayerId()) && one.getMonster() != null)
+                .map(one -> new com.sddnw.server.dto.MonsterThreatDto(one.getId(), one.getPlanetId(),
+                        one.getMonster().name(), label.apply(one.getMonster()), Math.max(1, one.getEndTurn() - turn),
+                        one.getMonster() == SpaceMonster.DRAGON ? DRAGON_BRIBE : null))
+                .toList();
     }
 
     /** Технология в подарок: находка древнего корабля и тайный эксперимент. */

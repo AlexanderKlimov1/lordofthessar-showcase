@@ -1,7 +1,6 @@
 package com.sddnw.server.dto;
 
 import java.util.List;
-import java.util.UUID;
 
 /**
  * Ответ на конец хода игрока — п. 11.1.
@@ -13,13 +12,15 @@ import java.util.UUID;
  *
  * @param state      состояние партии после действия
  * @param advanced   ход пересчитан; {@code false} — игрок отметился и ждёт остальных
- * @param waitingFor кого ещё ждут: игроки-люди, не закончившие ход
+ * @param waitingFor кого ещё ждут: ИМЕНА игроков-людей, не закончивших ход (п. 16,
+ *                   21.12.2026: прежде шли опознаватели, и над кнопкой хода стоял uuid
+ *                   вместо имени соседа)
  * @param report     что изменилось за ход; пусто, пока ход не пересчитан
  */
 public record EndTurnResponse(
         GameDetailsDto state,
         Boolean advanced,
-        List<UUID> waitingFor,
+        List<String> waitingFor,
         TurnReportDto report
 ) {
 }

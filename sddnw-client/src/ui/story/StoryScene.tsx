@@ -11,6 +11,7 @@ import { figureLabelClass } from '../accent';
 import { RuleNote } from '../RuleNote';
 import type { Story } from './storyEvents';
 import { playLeitmotifMoment } from '../../audio/music';
+import { GnnStory } from './GnnStory';
 
 /**
  * Сцена редкого события — backlog-promo, пункт 10.
@@ -81,6 +82,8 @@ export function StoryScene({
         <FindStory story={story} planet={planet} />
       ) : story.kind === 'trophy' ? (
         <TrophyStory story={story} />
+      ) : story.kind === 'gnn' ? (
+        <GnnStory story={story} />
       ) : story.kind === 'legacy' ? (
         <TechCardsStory title={t('story.legacy.title')} subtitle={t('story.legacy.subtitle', { system: story.system })}
           technologies={story.technologies} tree={tree} />

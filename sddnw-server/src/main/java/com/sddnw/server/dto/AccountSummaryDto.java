@@ -22,6 +22,9 @@ public record AccountSummaryDto(
         String role,
         String roleLabel,
         Boolean confirmed,
-        OffsetDateTime createdAt
+        OffsetDateTime createdAt,
+        /** Ступень доступа (ролевая модель, 25.10.2026): {@code AccessTier}. */
+        String tier,
+        String tierLabel
 ) {
 }

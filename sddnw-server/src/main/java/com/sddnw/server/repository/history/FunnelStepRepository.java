@@ -20,4 +20,18 @@ public interface FunnelStepRepository extends JpaRepository<FunnelStepEntity, UU
     List<FunnelStepEntity> findAllByCreatedAtAfterOrderByCreatedAtAsc(OffsetDateTime since);
 
     void deleteByAccountId(UUID accountId);
+
+    /** Браузеры, в которых входила запись: удаление записи уносит и их строки браузера (backlog-promo, пункт 63). */
+    @org.springframework.data.jpa.repository.Query(
+            "SELECT DISTINCT f.visitor FROM FunnelStepEntity f WHERE f.accountId = :accountId")
+    List<String> visitorsOf(UUID accountId);
+
+    /**
+     * Шаги посетителя, так и не вошедшего, старше срока (policy.html): привязать их не к кому,
+     * а хранить вечно незачем — воронку разбирают за недели, а не за годы.
+     */
+    @org.springframework.data.jpa.repository.Modifying
+    @org.springframework.data.jpa.repository.Query(
+            "DELETE FROM FunnelStepEntity f WHERE f.accountId IS NULL AND f.createdAt < :before")
+    int deleteAnonymousBefore(OffsetDateTime before);
 }

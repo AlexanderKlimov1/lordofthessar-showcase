@@ -65,17 +65,20 @@ public class MailService {
     private final Messages messages;
     private final String smtpHost;
     private final String smtpUser;
+    private final MailHealth health;
 
     public MailService(ObjectProvider<JavaMailSender> mailSender,
                        AuthProperties properties,
                        Messages messages,
                        @Value("${spring.mail.host:}") String smtpHost,
-                       @Value("${spring.mail.username:}") String smtpUser) {
+                       @Value("${spring.mail.username:}") String smtpUser,
+                       MailHealth health) {
         this.mailSender = mailSender;
         this.properties = properties;
         this.messages = messages;
         this.smtpHost = smtpHost;
         this.smtpUser = smtpUser;
+        this.health = health;
     }
 
     /**
@@ -143,9 +146,29 @@ public class MailService {
         }
     }
 
+    /**
+     * Письмо с паролем администратора — миграция 152: тем же путём, что прочие письма, но текст его в журнал
+     * сервера не попадает НИКОГДА — журнал читают и хранят дольше, чем живёт пароль. Сбой отправки — не отказ:
+     * пароль уже лежит в файле администратора, и уронить из-за почты запуск сервера было бы хуже.
+     *
+     * @return ушло ли письмо (или легло в исходящие, если почтового сервера нет)
+     */
+    public Boolean sendSecret(String to, String subject, String text, String html) {
+        try {
+            send(to, subject, text, html, false);
+            return Boolean.TRUE;
+        } catch (MailDeliveryException failure) {
+            return Boolean.FALSE;
+        }
+    }
+
     private String send(String to, String subject, String text, String html) {
+        return send(to, subject, text, html, true);
+    }
+
+    private String send(String to, String subject, String text, String html, boolean loggable) {
         if (!Boolean.TRUE.equals(sendsForReal())) {
-            return outbox(to, subject, text);
+            return outbox(to, subject, text, loggable);
         }
 
         try {
@@ -161,12 +184,15 @@ public class MailService {
             helper.setText(text, html);
             sender.send(message);
             log.info("Письмо «{}» отправлено на {} через {}", subject, to, smtpHost);
+            health.sent();
             return null;
         } catch (MailException | jakarta.mail.MessagingException failure) {
             // Копия остаётся в исходящих: письмо не ушло, но ссылка не потеряна —
             // администратор может передать её игроку, не заводя запись заново.
-            outbox(to, subject, text);
+            outbox(to, subject, text, loggable);
             log.error("Письмо на {} через {} не ушло: {}", to, smtpHost, failure.getMessage());
+            // Сломана ли почта целиком или отвергнут один адрес — скажет вход на SMTP (MailHealth, 27.10.2026).
+            health.failed(failure.getMessage());
             throw new MailDeliveryException(
                     "Письмо не удалось отправить: " + failure.getMessage(), failure);
         }
@@ -178,8 +204,12 @@ public class MailService {
      * @return путь к файлу; {@code null} — папка недоступна, и письмо осталось только
      *         в журнале
      */
-    private String outbox(String to, String subject, String text) {
-        log.info("Письмо для {} оставлено в исходящих:\n{}", to, text);
+    private String outbox(String to, String subject, String text, boolean loggable) {
+        if (loggable) {
+            log.info("Письмо для {} оставлено в исходящих:\n{}", to, text);
+        } else {
+            log.info("Письмо «{}» для {} оставлено в исходящих (текст в журнал не пишется)", subject, to);
+        }
         try {
             Path dir = Path.of(properties.mailOutboxDir());
             Files.createDirectories(dir);

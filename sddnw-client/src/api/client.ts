@@ -1,11 +1,19 @@
 import { beginAction, endAction } from '../state/pending';
 import type {
+  MonsterThreat,
   LiveStats,
+  DirectMessage,
+  SocialState,
+  SocialMessage,
+  SocialTab,
   MutationOption,
   ModSet,
   Account,
   AccountSession,
   AccountSummary,
+  TierSeats,
+  Issue,
+  EntitlementRecord,
   ApiError,
   CreateGamePayload,
   GalaxyMap,
@@ -14,6 +22,9 @@ import type {
   GameEvent,
   GameSave,
   RefusalCount,
+  BlogStats,
+  Visitor,
+  VisitorFilter,
   InvitePreview,
   FeedbackLiked,
   GameFeedback,
@@ -25,6 +36,7 @@ import type {
   ProblemAnswerKind,
   BuildingRef,
   BuildTemplate,
+  ColonyAcquisition,
   GameEnding,
   GameSummary,
   EndTurnResult,
@@ -89,6 +101,10 @@ import type {
   TurnUndo,
   MentorView,
   MapMark,
+  RegistrationHealth,
+  LogPage,
+  ReplayInfo,
+  ReplayImport,
 } from './types';
 import { locale, t } from '../i18n';
 import { recordFault } from '../state/faults';
@@ -364,12 +380,14 @@ export const gameApi = {
     email: string,
     name: string,
     password: string,
+    // Согласие с политикой конфиденциальности: без него сервер запись не заведёт (policy.html).
+    acceptPrivacy: boolean,
     challengeId?: string,
     challengeAnswer?: string,
   ) =>
     request<RegisterResult>('/api/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ email, name, password, challengeId, challengeAnswer }),
+      body: JSON.stringify({ email, name, password, challengeId, challengeAnswer, acceptPrivacy }),
     }),
 
   /**
@@ -517,6 +535,48 @@ export const gameApi = {
       body: JSON.stringify({ role }),
     }),
 
+  /** Ступень доступа руками — ролевая модель (25.10.2026), администратором. */
+  changeAccountTier: (accountId: string, tier: string) =>
+    request<AccountSummary>(`/api/auth/accounts/${accountId}/tier`, {
+      method: 'PUT',
+      headers: account(),
+      body: JSON.stringify({ tier }),
+    }),
+
+  /** Права записи со всей историей — профиль игрока (администратор и отец-основатель). */
+  accountEntitlements: (accountId: string) =>
+    request<EntitlementRecord[]>(`/api/auth/accounts/${accountId}/entitlements`, { headers: account() }),
+
+  /** История партий чужой записи — профиль игрока (администратор и отец-основатель). */
+  accountGameHistory: (accountId: string) =>
+    request<GameHistory>(`/api/auth/accounts/${accountId}/game-history`, { headers: account() }),
+
+  /** Трекер задач и ошибок `/issues` (25.10.2026). */
+  issues: () => request<Issue[]>('/api/issues', { headers: account() }),
+  issue: (id: number) => request<Issue>(`/api/issues/${id}`, { headers: account() }),
+  createIssue: (payload: {
+    kind: string; title: string; description: string; expected?: string; actual?: string; priority?: string;
+    gameId?: string; turn?: number; clientVersion?: string;
+  }) => request<Issue>('/api/issues', { method: 'POST', headers: account(), body: JSON.stringify(payload) }),
+  updateIssue: (id: number, change: { priority?: string; status?: string }) =>
+    request<Issue>(`/api/issues/${id}`, { method: 'PATCH', headers: account(), body: JSON.stringify(change) }),
+  attachIssueFile: (id: number, fileName: string, data: string) =>
+    request<Issue>(`/api/issues/${id}/files`, {
+      method: 'POST', headers: account(), body: JSON.stringify({ fileName, data }),
+    }),
+  deleteIssue: (id: number) => request<void>(`/api/issues/${id}`, { method: 'DELETE', headers: account() }),
+  /** Байты файла задачи: пропуск идёт заголовком, поэтому `<img src>` не годится — картинка становится ссылкой на blob. */
+  issueFile: async (id: number, fileId: string): Promise<Blob> => {
+    const response = await fetch(`/api/issues/${id}/files/${fileId}`, { headers: account() });
+    if (!response.ok) {
+      throw new GameApiError(response.status, response.statusText);
+    }
+    return response.blob();
+  },
+
+  /** Места ступеней — занято и всего. */
+  tierSeats: () => request<TierSeats[]>('/api/auth/tiers', { headers: account() }),
+
   deleteAccountByAdmin: (accountId: string) =>
     request<void>(`/api/auth/accounts/${accountId}`, {
       method: 'DELETE',
@@ -576,13 +636,15 @@ export const gameApi = {
     email: string,
     name: string,
     password: string,
+    // Согласие с политикой конфиденциальности: без него сервер запись не заведёт (policy.html).
+    acceptPrivacy: boolean,
     challengeId?: string,
     challengeAnswer?: string,
   ) =>
     request<RegisterResult>('/api/auth/guest/register', {
       method: 'POST',
       headers: account(),
-      body: JSON.stringify({ email, name, password, challengeId, challengeAnswer }),
+      body: JSON.stringify({ email, name, password, challengeId, challengeAnswer, acceptPrivacy }),
     }),
 
   /**
@@ -607,6 +669,22 @@ export const gameApi = {
 
   /** Запись прочитала объявления: больше их не показывать ни здесь, ни на другой машине. */
   markNoticesSeen: () => request<void>('/api/notices/seen', { method: 'POST', headers: account() }),
+
+  /**
+   * Работает ли регистрация (27.10.2026). Нерабочая отвечает 503 — так её видит и внешняя проверка, — поэтому
+   * ответ читается при любом коде; не дозвались до сервера — неизвестно, и предупреждать не о чем.
+   */
+  registrationHealth: async (): Promise<RegistrationHealth | undefined> => {
+    try {
+      const answer = await fetch(`${API_BASE}/api/health/registration`);
+      return answer.status === 200 || answer.status === 503 ? ((await answer.json()) as RegistrationHealth) : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+
+  /** Подробности о почте — администратору: с какого времени не работает и что ответил почтовый сервер. */
+  registrationHealthDetail: () => request<RegistrationHealth>('/api/health/registration/detail', { headers: account() }),
 
   /** Номер версии игры — field-backlog, пункт 159: в главном меню и в сообщении о проблеме. */
   release: () => request<{ version: string }>('/api/notices/release'),
@@ -649,6 +727,14 @@ export const gameApi = {
 
   /** Частые отказы живым игрокам (field-backlog, пункт 77) — только администратору. */
   listRefusals: () => request<RefusalCount[]>('/api/refusals', { headers: account() }),
+
+  /** Посетители блога за последние дни — раздел «Visitors» (backlog-promo, пункт 62); только администратору. */
+  blogStats: (days: number, filter: VisitorFilter = 'all') =>
+    request<BlogStats>(`/api/funnel/blog?days=${days}&filter=${filter}`, { headers: account() }),
+
+  /** Посетители поимённо: браузер, путь, человек или бот (backlog-promo, пункт 63); только администратору. */
+  visitors: (days: number, filter: VisitorFilter = 'all') =>
+    request<Visitor[]>(`/api/funnel/visitors?days=${days}&filter=${filter}`, { headers: account() }),
 
   /** Сколько сообщений ждут разбора — число у ссылки в меню хозяина. */
   pendingProblems: () => request<number>('/api/problems/pending', { headers: account() }),
@@ -789,12 +875,27 @@ export const gameApi = {
       body: JSON.stringify(payload),
     }),
 
+  /**
+   * Тестовая партия администратора — сверка формул с оригиналом (25.10.2026): своя раса, малая галактика без ИИ,
+   * родная система под сверку. Настройки назначает сервер (`GameService.createTestGame`).
+   */
+  createTestGame: (payload: CreateGamePayload) =>
+    request<JoinedGame>('/api/games/test', {
+      method: 'POST',
+      headers: account(),
+      body: JSON.stringify(payload),
+    }),
+
   getGame: (gameId: string) => request<GameDetails>(`/api/games/${gameId}`),
 
-  /** Присоединение к чужой игре — п. 3.2. */
+  /**
+   * Присоединение к чужой игре — п. 3.2. Вход — СРАЗУ, до выбора расы (20.12.2026): пустое
+   * имя берётся из учётной записи, раса и знамя — первые свободные, выбор доигрывается в
+   * лобби (`lobbySetup`). Полный набор полей, как прежде, помечает игрока готовым со входа.
+   */
   joinGame: (
     gameId: string,
-    playerName: string,
+    playerName?: string,
     homeStarName?: string,
     raceName?: string,
     raceTraits?: string[],
@@ -808,6 +909,47 @@ export const gameApi = {
       method: 'POST',
       headers: account(),
       body: JSON.stringify({ playerName, homeStarName, raceName, raceTraits, raceCode, banner, raceTemplateId }),
+    }),
+
+  /** Выбор империи в лобби (20.12.2026): закончив, игрок помечается готовым к старту. */
+  lobbySetup: (
+    gameId: string,
+    accessToken: string,
+    setup: {
+      playerName?: string;
+      homeStarName?: string;
+      raceName?: string;
+      raceTraits?: string[];
+      raceCode?: string;
+      banner?: string;
+    },
+  ) =>
+    request<GameDetails>(`/api/games/${gameId}/lobby/setup`, {
+      method: 'POST',
+      headers: { ...auth(accessToken), ...account() },
+      body: JSON.stringify(setup),
+    }),
+
+  /** Ставка налогов империи (20.12.2026): ступени 0…50 по десять, концом хода — в казну. */
+  setTaxRate: (gameId: string, accessToken: string, rate: number) =>
+    request<GameDetails>(`/api/games/${gameId}/tax`, {
+      method: 'POST',
+      headers: { ...auth(accessToken), ...account() },
+      body: JSON.stringify({ accessToken, rate }),
+    }),
+
+  /** Ответ «нужно ещё время» на вопрос сервера в лобби (20.12.2026). */
+  lobbyExtend: (gameId: string, accessToken: string) =>
+    request<GameDetails>(`/api/games/${gameId}/lobby/extend`, {
+      method: 'POST',
+      headers: { ...auth(accessToken), ...account() },
+    }),
+
+  /** Удалить молчащего (AFK) из лобби — создателю (20.12.2026). */
+  lobbyKick: (gameId: string, accessToken: string, playerId: string) =>
+    request<GameDetails>(`/api/games/${gameId}/lobby/${playerId}/kick`, {
+      method: 'POST',
+      headers: { ...auth(accessToken), ...account() },
     }),
 
   /** Свои в лобби — пункт 148: открытая партия → сколько партий сыграно вместе с её участниками. */
@@ -899,6 +1041,34 @@ export const gameApi = {
     }
     return () => source.close();
   },
+
+  /**
+   * Жители колонии — минимум еды и грязи (22.10.2026): фермеров на прокорм впритык, рабочих, пока грязь не
+   * растёт, остальные учёные. Считает сервер — он знает здания, расу, лидеров и подвоз еды.
+   */
+  /** Чудища налёта на подлёте к колониям игрока — п. 11.1 (журнал, пункт 45). */
+  getThreats: (gameId: string, accessToken: string) =>
+    request<MonsterThreat[]>(`/api/games/${gameId}/galactic/threats`, { headers: auth(accessToken) }),
+
+  /** Откуп от дракона на подлёте; ответ — что ещё идёт на колонии. */
+  bribeMonster: (gameId: string, effectId: string, accessToken: string) =>
+    request<MonsterThreat[]>(`/api/games/${gameId}/galactic/threats/${effectId}/bribe`, {
+      method: 'POST',
+      headers: auth(accessToken),
+    }),
+
+  minimalJobs: (gameId: string, planetId: string, accessToken: string) =>
+    request<Planet>(`/api/games/${gameId}/planets/${planetId}/jobs/minimal`, {
+      method: 'POST',
+      headers: auth(accessToken),
+    }),
+
+  /** «Расстановка по умолчанию» всем колониям разом — сцена «Колонии» (25.10.2026). */
+  minimalJobsAll: (gameId: string, accessToken: string) =>
+    request<Planet[]>(`/api/games/${gameId}/colonies/jobs/minimal`, {
+      method: 'POST',
+      headers: auth(accessToken),
+    }),
 
   /**
    * Перераспределение жителей колонии — п. 4.1. Присылаются все три занятия сразу:
@@ -1020,6 +1190,33 @@ export const gameApi = {
       body: JSON.stringify({ accessToken, planetIds, projectCode, top: true }),
     }),
 
+  /**
+   * Очередь окна стройки набору колоний — п. 10 (20.10.2026): проекты по порядку в конец очереди каждой
+   * колонии, всё или ничего.
+   */
+  enqueueProjectList: (gameId: string, planetIds: string[], accessToken: string, projectCodes: string[]) =>
+    request<Planet[]>(`/api/games/${gameId}/colonies/queue`, {
+      method: 'POST',
+      headers: auth(accessToken),
+      body: JSON.stringify({ accessToken, planetIds, projectCodes }),
+    }),
+
+  /** Изученное здание — текущей стройкой всем колониям, где оно по силам (сцена прорыва, «К постройке»). */
+  buildNowEverywhere: (gameId: string, accessToken: string, projectCode: string) =>
+    request<Planet[]>(`/api/games/${gameId}/colonies/build-now`, {
+      method: 'POST',
+      headers: auth(accessToken),
+      body: JSON.stringify({ accessToken, projectCode }),
+    }),
+
+  /** Выкуп стройки набору колоний — все или ни одной (п. 10, 20.10.2026). */
+  buyProjects: (gameId: string, planetIds: string[], accessToken: string) =>
+    request<Planet[]>(`/api/games/${gameId}/colonies/buy`, {
+      method: 'POST',
+      headers: auth(accessToken),
+      body: JSON.stringify({ accessToken, planetIds }),
+    }),
+
   /** Убрать проект из очереди стройки — п. 10. Вложенное производство остаётся колонии. */
   removeFromQueue: (gameId: string, planetId: string, accessToken: string, index: number) =>
     request<Planet>(`/api/games/${gameId}/planets/${planetId}/queue/${index}`, {
@@ -1046,11 +1243,12 @@ export const gameApi = {
    * построила базу, `targetPlanetId` — свободная планета той же системы. В ответ приходит
    * система целиком: планет в ней изменилось две.
    */
-  colonize: (gameId: string, planetId: string, accessToken: string, targetPlanetId: string) =>
+  colonize: (gameId: string, planetId: string, accessToken: string, targetPlanetId: string,
+             order: { buildTemplateId?: string; noBuildTemplate?: boolean } = {}) =>
     request<StarSystem>(`/api/games/${gameId}/planets/${planetId}/colonize`, {
       method: 'POST',
       headers: auth(accessToken),
-      body: JSON.stringify({ accessToken, targetPlanetId }),
+      body: JSON.stringify({ accessToken, targetPlanetId, ...order }),
     }),
 
   /**
@@ -1276,6 +1474,26 @@ export const gameApi = {
       headers: auth(accessToken),
     }),
 
+  /**
+   * Кнопка AUTO оригинала — п. 8: компьютер доигрывает бой за игрока до конца или до хода другого живого игрока.
+   * В ответе все события разом — экран проигрывает их подряд.
+   */
+  autoBattle: (gameId: string, battleId: string, accessToken: string) =>
+    request<Battle>(`/api/games/${gameId}/battles/${battleId}/auto`, {
+      method: 'POST',
+      headers: auth(accessToken),
+    }),
+
+  /**
+   * Один шаг режима AUTO — п. 8 (22.10.2026): компьютер ходит одним кораблём игрока, следом ходят ИИ и
+   * чудища. Экран зовёт шаг за шагом и рисует каждый, пока игрок не выключит режим.
+   */
+  autoBattleStep: (gameId: string, battleId: string, accessToken: string) =>
+    request<Battle>(`/api/games/${gameId}/battles/${battleId}/auto-step`, {
+      method: 'POST',
+      headers: auth(accessToken),
+    }),
+
   /** Корпуса и компоненты, доступные империи — п. 8. */
   getShipCatalog: (gameId: string, accessToken: string) =>
     request<ShipCatalog>(`/api/games/${gameId}/ship-designs/catalog`, { headers: auth(accessToken) }),
@@ -1353,11 +1571,12 @@ export const gameApi = {
    * В ответ приходит система целиком: в ней появилась колония, а во флоте стало на
    * корабль меньше.
    */
-  colonizeWithFleet: (gameId: string, fleetId: string, accessToken: string, targetPlanetId: string) =>
+  colonizeWithFleet: (gameId: string, fleetId: string, accessToken: string, targetPlanetId: string,
+                      order: { buildTemplateId?: string; noBuildTemplate?: boolean } = {}) =>
     request<StarSystem>(`/api/games/${gameId}/fleets/${fleetId}/colonize`, {
       method: 'POST',
       headers: auth(accessToken),
-      body: JSON.stringify({ accessToken, targetPlanetId }),
+      body: JSON.stringify({ accessToken, targetPlanetId, ...order }),
     }),
 
   /** Поставить заставу кораблём-заставой — п. 8: дальность империи растёт. */
@@ -1450,7 +1669,9 @@ export const gameApi = {
    */
   listBuildTemplates: () => request<BuildTemplate[]>('/api/build-templates', { headers: account() }),
 
-  saveBuildTemplate: (template: { id?: string; name: string; tier: number; projects: string[] }) =>
+  saveBuildTemplate: (template: {
+    id?: string; name: string; tier: number; projects: string[]; defaultFor?: ColonyAcquisition[];
+  }) =>
     request<BuildTemplate>('/api/build-templates', {
       method: 'POST',
       headers: account(),
@@ -1497,6 +1718,50 @@ export const gameApi = {
    * сообщал.
    */
   myGames: () => request<GameSummary[]>('/api/games/mine', { headers: account() }),
+
+  /**
+   * Соцблок входной сцены (22.12.2026): список игроков и новые сообщения чата — одним
+   * ответом на один пульс. Сам запрос и есть «действие» онлайн-окна: пока меню открыто,
+   * панель спрашивает раз в SocialRules.POLL_SECONDS, и игрок держится в окне трёх минут.
+   */
+  socialState: (tab: SocialTab, after?: number) =>
+    request<SocialState>(`/api/social/state?tab=${tab}${after ? `&after=${after}` : ''}`,
+      { headers: account() }),
+
+  /** Реплика в чат входной сцены. */
+  socialChat: (text: string) =>
+    request<SocialMessage>('/api/social/chat', {
+      method: 'POST',
+      headers: account(),
+      body: JSON.stringify({ text }),
+    }),
+
+  /** Добавить в друзей — односторонняя подписка; убрать — тем же адресом. */
+  socialFriend: (targetId: string, add: boolean) =>
+    request<void>(`/api/social/friends/${targetId}`, {
+      method: add ? 'POST' : 'DELETE',
+      headers: account(),
+    }),
+
+  /** Замьютить (сообщения игрока не приходят) и размьютить — тот же адрес. */
+  socialMute: (targetId: string, on: boolean) =>
+    request<void>(`/api/social/mute/${targetId}`, {
+      method: on ? 'POST' : 'DELETE',
+      headers: account(),
+    }),
+
+  /** Личная переписка двоих: история новоприбывшему или новые после идентификатора. */
+  socialDirect: (peerId: string, after?: number) =>
+    request<DirectMessage[]>(`/api/social/direct/${peerId}${after ? `?after=${after}` : ''}`,
+      { headers: account() }),
+
+  /** Личная реплика игроку — правый щелчок по строке списка открывает переписку. */
+  socialDirectSend: (peerId: string, text: string) =>
+    request<DirectMessage>(`/api/social/direct/${peerId}`, {
+      method: 'POST',
+      headers: account(),
+      body: JSON.stringify({ text }),
+    }),
 
   /** Сравнение с собой прошлым — field-backlog, пункт 115; пусто — сравнивать не с чем. */
   pastSelf: (gameId: string, accessToken: string) =>
@@ -1732,6 +1997,57 @@ export const gameApi = {
   /** Хроника партии — field-backlog, пункт 138: всё заметное по ходам, на языке читателя. */
   chronicle: (gameId: string, accessToken: string) =>
     request<EndingMoment[]>(`/api/games/${gameId}/chronicle`, { headers: auth(accessToken) }),
+
+  /**
+   * Журнал игрока по ходам — сцена «Журнал» (п. 10, 21.12.2026): страницы по 10 ходов от
+   * свежих к старым. Отбор — типы событий (`codes`, «поиск по типу») и номер хода
+   * (`turn` — прыжок к ходу); пустой список типов отбирает всё.
+   */
+  gameLog: (gameId: string, accessToken: string, page: number, codes?: string[], turn?: number) =>
+    request<LogPage>(`/api/games/${gameId}/log?page=${page}`
+      + (codes && codes.length > 0 ? `&codes=${codes.map((code) => encodeURIComponent(code)).join(',')}` : '')
+      + (turn !== undefined ? `&turn=${turn}` : ''),
+    { headers: auth(accessToken) }),
+
+  /** Есть ли у партии снапшоки ходов — реплей (п. 10): по ним решает и кнопка скачивания. */
+  replayInfo: (gameId: string, accessToken: string) =>
+    request<ReplayInfo>(`/api/games/${gameId}/replay`, { headers: auth(accessToken) }),
+
+  /**
+   * Файл реплея — ZIP на локальную машину (п. 10): тело бинарное, мимо JSON-запроса;
+   * имя файла сервер кладёт в Content-Disposition.
+   */
+  replayFile: async (gameId: string, accessToken: string): Promise<Blob> => {
+    const response = await fetch(`${API_BASE}/api/games/${gameId}/replay/file`,
+      { headers: auth(accessToken) });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null) as { message?: string } | null;
+      throw new GameApiError(response.status, body?.message ?? await faultMessage(false));
+    }
+    return response.blob();
+  },
+
+  /** Импорт файла реплея (п. 10): тело — ZIP, ответ — опознаватель и ходы со снапшоками. */
+  replayImport: (file: ArrayBuffer) =>
+    request<ReplayImport>('/api/replays/import', {
+      method: 'POST',
+      // ZIP телом: JSON-заголовок был бы ложью, а сервер про формат тела не спрашивает.
+      headers: { 'Content-Type': 'application/zip' },
+      body: file,
+    }),
+
+  /** Импортированные файлы реплеев — окно выбора точки подъёма (п. 10). */
+  replaysImported: () => request<ReplayImport[]>('/api/replays'),
+
+  /**
+   * Партия из реплея с выбранного хода (п. 10): ответ — как вход в партию, с пропуском
+   * поднятой; запись узнаёт сервер по заголовку учётной записи.
+   */
+  replayLoad: (replayId: string, turn: number) =>
+    request<JoinedGame>(`/api/replays/${replayId}/load`, {
+      method: 'POST',
+      body: JSON.stringify({ turn }),
+    }),
 
   /** Что ИИ сделал за вас — field-backlog, пункт 112: решения опекуна за время отсутствия. */
   stewardDecisions: (gameId: string, accessToken: string) =>

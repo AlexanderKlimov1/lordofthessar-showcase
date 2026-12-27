@@ -1,12 +1,14 @@
 import type { Colony, Planet } from '../../api/types';
+import { ColonyMoney } from './ColonyMoney';
 import { useGameStore } from '../../state/gameStore';
 import { useModalEscape } from '../useModalEscape';
 import { ColonyLeader } from './ColonyLeader';
-import { growthK } from './colonyRules';
+import { liveStats, nextColonistTurns, type Jobs } from './colonyRules';
 import { useColonyJobs } from './useColonyJobs';
 import { ColonyBuild } from './ColonyBuild';
 import { ColonyBuildings } from './ColonyBuildings';
 import { ColonyJobs } from './ColonyJobs';
+import { MinimalJobsButton } from './MinimalJobsButton';
 import { Colonist, ResourceIcon } from './colonyIcons';
 import { useState, type ReactNode } from 'react';
 import { gameApi } from '../../api/client';
@@ -14,6 +16,7 @@ import { isCapitol } from './buildingArt';
 import { Figure } from '../Figure';
 import { figureLabelClass, signTone, signed } from '../accent';
 import { t, useT } from '../../i18n';
+import { MonsterThreat } from './MonsterThreat';
 import { climateName, mineralsName, planetSizeName } from '../planetLabels';
 
 /**
@@ -101,8 +104,7 @@ function ColonyLayout({
   return (
     // Экран занимает окно целиком: в MOO II колония — полноэкранный вид, а не окошко.
     <div className="absolute inset-0 z-40 flex flex-col overflow-auto bg-space-950 p-4">
-      <ColonyHeader planet={planet} colony={colony} own={own}
-                    growth={colony ? growthK(planet, colony, working) : 0} />
+      <ColonyHeader planet={planet} colony={colony} own={own} working={working} />
 
       {/*
         Стройка — столбец во всю высоту справа: там же, где стояла выработка. Слева
@@ -113,20 +115,29 @@ function ColonyLayout({
         срезать нижнюю панель — со срезом стройка уезжала под нижнюю полосу.
       */}
       <div className="flex flex-1 gap-3">
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-hidden">
+          {/* Блокада (п. 15, перенос MOO II): строкой со знаком, а не одним цветом. */}
+          <MonsterThreat planetId={planet.id} own={own} />
+          {colony?.blockaded ? (
+            <p className="border border-warn px-3 py-1 text-14 text-warn" role="status">
+              ⚠ {t('colony.blockaded')}
+            </p>
+          ) : null}
           <ColonyJobs planet={planet} colony={colony} jobs={jobs} working={working} onLift={lift} move={move}
                       error={error} own={own} />
           <ColonyBuildings planet={planet} colony={colony} own={own}
                            governor={own && system ? <ColonyLeader systemId={system.id} turn={turn} compact /> : null} />
         </div>
 
-        <div className="flex w-[22rem] shrink-0 flex-col gap-3 2xl:w-[28rem]">
+        {/* Стройка отделена от жителей чертой и отступом (21.10.2026, решение хозяина проекта): у обоих
+            блоков одна рамка и один фон, и стоя вплотную они читались одной панелью. */}
+        <div className="ml-2 flex w-[22rem] shrink-0 flex-col gap-3 border-l-2 border-space-600 pl-4 2xl:w-[28rem]">
           <ColonyBuild planet={planet} own={own} />
         </div>
       </div>
 
       <div className="mt-3 flex justify-end border-t border-space-700 pt-2 text-24">
-        <button type="button" className="link-quiet" onClick={() => onOpen(null)}>
+        <button type="button" className="link-quiet" data-tutorial="close-colony" onClick={() => onOpen(null)}>
           {t('common.closeEsc')}
         </button>
       </div>
@@ -147,13 +158,16 @@ function ColonyHeader({
   planet,
   colony,
   own,
-  growth,
+  working,
 }: {
   planet: Planet;
   colony?: Colony;
   own: boolean;
-  growth: number;
+  /** Расстановка жителей сейчас — числа шапки идут за ней, не дожидаясь сервера. */
+  working: Jobs;
 }) {
+  const live = colony ? liveStats(planet, colony, working) : null;
+  const growth = live?.growthK ?? 0;
   /*
     Заголовок — одно название планеты (09.10.2026, решение хозяина проекта): слово «колония»,
     орбита и имя хозяина ничего не говорили — чужой колонией всё равно не управляют. Родной мир
@@ -172,6 +186,10 @@ function ColonyHeader({
               <Colonist color="rgb(var(--lamp))" className="h-5 w-[14px]" />
               <Figure accent="lead">{planet.population}</Figure>
               <span className="text-ink-dim">/{colony.maxPopulation}</span>
+              {/* Прирост за ход — на виду, а не только в подсказке (21.10.2026, решение хозяина проекта). */}
+              <Figure accent="value" tone={signTone(growth)}>{t('colony.growthShort', { n: signed(growth) })}</Figure>
+              {/* Ходов до следующего колониста — в скобках (24.10.2026, решение хозяина проекта). */}
+              <NextColonist colony={colony} growth={growth} />
             </span>
           ) : null}
           {planet.homeworld ? (
@@ -189,45 +207,58 @@ function ColonyHeader({
       {colony ? (
         <div className={'mt-2 flex flex-wrap items-center gap-x-6 gap-y-1 ' + figureLabelClass('lead')}>
           <HeaderStat title={t('colony.stat.food')} icon={<ResourceIcon kind="grain" className="h-6 w-6 text-lamp" />}>
-            <Figure accent="lead" tone={signTone(colony.foodBalance + colony.foodDelivered)}>
-              {signed(colony.foodBalance + colony.foodDelivered)}
+            <Figure accent="lead" tone={signTone(live!.foodBalance)}>
+              {signed(live!.foodBalance)}
             </Figure>
           </HeaderStat>
           <HeaderStat title={t('colony.stat.production')} icon={<ResourceIcon kind="hammer" className="h-6 w-6 text-lamp" />}>
-            <Figure accent="lead">{colony.production}</Figure>
+            <Figure accent="lead">{live!.production}</Figure>
           </HeaderStat>
           <HeaderStat title={t('colony.stat.research')} icon={<ResourceIcon kind="microscope" className="h-6 w-6 text-lamp" />}>
-            <Figure accent="lead">{colony.research}</Figure>
+            <Figure accent="lead">{live!.research}</Figure>
           </HeaderStat>
+          {/* Доход, содержание и чистый баланс — тремя числами (23.10.2026, ColonyMoney). */}
           <HeaderStat
-            title={t('colony.stat.income') + (colony.upkeep > 0 ? ' · ' + t('colony.stat.upkeep', { n: colony.upkeep }) : '')}
+            title={t('colony.stat.income')}
             icon={<ResourceIcon kind="coins" className="h-6 w-6 text-lamp" />}
           >
-            <Figure accent="lead" tone={signTone(colony.income)}>{signed(colony.income)}</Figure>
+            <ColonyMoney colony={colony} accent="lead" />
           </HeaderStat>
           <MoraleFigure colony={colony} />
           {/*
             Загрязнение (п. 10) — вторая постоянная утечка колонии: платит она производством.
             Пока грязи нет, значок говорит, сколько промышленности планета ещё стерпит.
           */}
+          {/* Запас — сколько ещё грязной добычи стерпит планета при этой расстановке (21.10.2026). */}
           <HeaderStat
             title={colony.pollutionFree
               ? t('colony.pollution.none')
-              : colony.pollution > 0
-                ? t('colony.stat.pollution', { n: colony.pollution })
-                : t('colony.stat.tolerates', { n: colony.pollutionTolerance })}
-            icon={<DropIcon warn={colony.pollution > 0} />}
+              : live!.pollution > 0
+                ? t('colony.stat.pollution', { n: live!.pollution })
+                : t('colony.stat.tolerates', { n: live!.headroom })}
+            icon={<DropIcon warn={live!.pollution > 0} />}
           >
             {colony.pollutionFree
               ? <span className="text-ink-dim">—</span>
-              : colony.pollution > 0
-                ? <Figure accent="lead" tone="warn">−{colony.pollution}</Figure>
-                : <span className="text-ink-dim">{colony.pollutionTolerance}</span>}
+              : live!.pollution > 0
+                ? <Figure accent="lead" tone="warn">−{live!.pollution}</Figure>
+                : <span className="text-ink-dim">{live!.headroom}</span>}
           </HeaderStat>
+          {own ? <MinimalJobsButton planet={planet} /> : null}
           {own ? <AutoJobsToggle planet={planet} colony={colony} /> : null}
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Ходов до следующего колониста в скобках; колонист не появится — ничего. */
+export function NextColonist({ colony, growth }: { colony: Colony; growth: number }) {
+  const turns = nextColonistTurns(colony.populationK, colony.maxPopulation, growth);
+  return turns === null ? null : (
+    <span className="text-ink-dim" title={t('colony.nextColonist.title', { n: turns })}>
+      {t('colony.nextColonist', { n: turns })}
+    </span>
   );
 }
 

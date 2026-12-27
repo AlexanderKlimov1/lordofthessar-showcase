@@ -46,6 +46,26 @@ public final class BombardmentRules {
     }
 
     /**
+     * Сколько жителей убивает одна биологическая бомба — пункт 25 (14.10.2026). Процент больше сотни — это целые жители
+     * наверняка и остаток шансом: споры смерти (100) убивают одного, биотерминатор (200) двоих — числа оригинала
+     * («kills one / two population units»). Прежде у бомб стояло 10 и 20 % на бомбу, и они были хуже даже ядерной
+     * (0,10 и 0,20 жителя против 0,24 на те же 10 клеток) — мёртвый выбор, который ИИ по праву не брал.
+     */
+    public static int bioKills(int chancePercent, java.util.Random random) {
+        int sure = chancePercent / 100;
+        int rest = chancePercent % 100;
+        return sure + (rest > 0 && random.nextInt(100) < rest ? 1 : 0);
+    }
+
+    /**
+     * Сколько жителей в сотых долях убивает бомба на одну бомбу без медицины жертвы — мерило, по которому
+     * бомбардировщик ИИ выбирает бомбу (пункт 25): у обычной — урон к цене жителя, у биологической — её процент.
+     */
+    public static int colonistsPerBombCentis(int damage, int bioPercent) {
+        return bioPercent > 0 ? bioPercent : damage * 100 / DAMAGE_PER_COLONIST;
+    }
+
+    /**
      * Насколько падает доверие жертвы к тому, кто применил биологическое оружие, — пункт 25:
      * «your diplomatic relations will suffer severely». Вдвое больше удавшейся диверсии
      * (реконструкция): это уже не кража, а мор.

@@ -21,6 +21,6 @@ public record RatingDto(
 ) {
 
     /** Строка списка: имя записи, рейтинг, партий, вы ли это и знак раннего доступа (пункт 147). */
-    public record Line(String name, Integer value, Integer games, Boolean you, Boolean earlyBird) {
+    public record Line(String name, Integer value, Integer games, Boolean you, Boolean earlyBird, String tier) {
     }
 }

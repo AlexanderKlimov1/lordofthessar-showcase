@@ -32,8 +32,11 @@ public class PopulationPhase implements TurnPhase {
 
     private final ColonyService colonyService;
 
-    public PopulationPhase(ColonyService colonyService) {
+    private final GalacticEffects galacticEvents;
+
+    public PopulationPhase(ColonyService colonyService, GalacticEffects galacticEvents) {
         this.colonyService = colonyService;
+        this.galacticEvents = galacticEvents;
     }
 
     @Override
@@ -50,9 +53,23 @@ public class PopulationPhase implements TurnPhase {
     public void apply(TurnContext context) {
         ColonyService.ColonyContext colonies = context.colonyContext();
 
+        java.util.Map<java.util.UUID, com.sddnw.server.domain.enums.GalacticEvent> lasting = new java.util.HashMap<>();
+        for (var effect : galacticEvents.active(context)) {
+            if (effect.getPlanetId() != null && (effect.getKind() == com.sddnw.server.domain.enums.GalacticEvent.PLAGUE
+                    || effect.getKind() == com.sddnw.server.domain.enums.GalacticEvent.POPULATION_BOOM)) {
+                lasting.put(effect.getPlanetId(), effect.getKind());
+            }
+        }
         for (PlanetEntity planet : context.colonies()) {
             Integer before = planet.getPopulation();
             Integer growthK = colonyService.growthK(planet, colonies);
+            // Демографический бум удваивает рост, чума его останавливает (п. 11.1, события MOO II, 22.10.2026).
+            var event = lasting.get(planet.getId());
+            if (event == com.sddnw.server.domain.enums.GalacticEvent.POPULATION_BOOM && growthK > 0) {
+                growthK = growthK * 2;
+            } else if (event == com.sddnw.server.domain.enums.GalacticEvent.PLAGUE) {
+                growthK = Math.min(growthK, 0);
+            }
             if (growthK == 0) {
                 continue;
             }
@@ -74,15 +91,27 @@ public class PopulationPhase implements TurnPhase {
             // Изменившимся колонию помечаем всегда: тысячи растут каждый ход, даже когда
             // целый житель ещё не набрался, и клиенту это видно в приросте.
             context.report().changed(planet.getOwnerPlayerId(), context.systemOf(planet), planet.getId());
+            /*
+              Убыль отмечаем словом и ПРИЧИНОЙ (п. 6, 21.12.2026, жалоба с хостинга): в итогах
+              хода минус прироста выглядел необъяснимым — на экране колонии после хода прирост
+              уже положительный, потому что счёт голода (грузовики под рейсом, блокада) был верен
+              только на миг расчёта. Минус в приросте даёт один лишь голод — штраф за каждую
+              недостающую единицу еды, — и его размер сейчас называют самой строкой: игрок
+              видит причину там же, где видит убыток.
+            */
             if (!before.equals(planet.getPopulation())) {
-                // Убыль отмечаем словом: «жителей 5 → 4» и «4 → 5» отличаются одной
-                // стрелкой, а голод игрок должен видеть с первого взгляда.
-                context.report().add(planet.getOwnerPlayerId(), "POPULATION",
-                        new MessageKey(growthK < 0
-                                ? "turn.population.changedLosing"
-                                : "turn.population.changed",
-                                planet.getName(), before, planet.getPopulation()),
-                        context.systemOf(planet), planet.getId());
+                if (growthK < 0) {
+                    context.report().add(planet.getOwnerPlayerId(), "POPULATION",
+                            new MessageKey("turn.population.changedLosing",
+                                    planet.getName(), before, planet.getPopulation(),
+                                    colonyService.foodLack(planet, colonies)),
+                            context.systemOf(planet), planet.getId());
+                } else {
+                    context.report().add(planet.getOwnerPlayerId(), "POPULATION",
+                            new MessageKey("turn.population.changed",
+                                    planet.getName(), before, planet.getPopulation()),
+                            context.systemOf(planet), planet.getId());
+                }
                 log.debug("Колония {}: жителей {} → {}", planet.getName(), before, planet.getPopulation());
             } else if (growthK < 0) {
                 /*
@@ -91,7 +120,8 @@ public class PopulationPhase implements TurnPhase {
                   ходов, когда житель пропадёт, — голод лечится до потерь, а не после.
                 */
                 context.report().add(planet.getOwnerPlayerId(), "POPULATION",
-                        new MessageKey("turn.population.losing", planet.getName(), growthK),
+                        new MessageKey("turn.population.losing",
+                                planet.getName(), growthK, colonyService.foodLack(planet, colonies)),
                         context.systemOf(planet), planet.getId());
             }
         }

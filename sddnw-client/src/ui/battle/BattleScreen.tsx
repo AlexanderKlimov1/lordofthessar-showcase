@@ -11,6 +11,8 @@ import { BattleField, type Warp } from './BattleField';
 import { BattleOptions, readBattleOptions, type BattleOptionsState } from './BattleOptions';
 import { BattleScanDialog } from './BattleScanDialog';
 import { RecordBattleButton } from './RecordBattleButton';
+import { BattleResult, type BattleDeath } from './BattleResult';
+import { deathKind, type DeathKind } from './ShipDebris';
 import type { Shot } from './ShotEffect';
 import { currentShip, liveWeaponRows, onField, sideColor } from './battleVisuals';
 import { t, useT } from '../../i18n';
@@ -65,15 +67,35 @@ export function BattleScreen({
   const fieldRef = useRef<HTMLDivElement>(null);
 
   const [battle, setBattle] = useState<Battle>(initial);
+  /** Наибольшая сила сторон за бой — окну итога: сервер присылает силу уцелевших (BattlePeak). */
+  const peak = useRef({ attacker: initial.attackerPower ?? 0, defender: initial.defenderPower ?? 0 });
+  // Бой из списка боёв приходит без сил: при открытии спрашиваем его целиком — только ради них.
+  useEffect(() => {
+    if (demo || !game || !credentials) {
+      return;
+    }
+    gameApi.getBattle(game.id, initial.id, credentials.accessToken).then((full) => {
+      peak.current = {
+        attacker: Math.max(peak.current.attacker, full.attackerPower ?? 0),
+        defender: Math.max(peak.current.defender, full.defenderPower ?? 0),
+      };
+    }).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initial.id]);
   const [log, setLog] = useState<string[]>([]);
   /*
     Потери с причиной — field-backlog, пункт 204: каждый DESTROYED несёт, от чего погиб
     корабль. Копятся за весь бой — их называет окно итога, а не только журнал на пять строк.
   */
-  const [deaths, setDeaths] = useState<{ shipId: string; text: string; cause?: string }[]>([]);
+  const [deaths, setDeaths] = useState<BattleDeath[]>([]);
   const [debris, setDebris] = useState<
-    { id: string; x: number; y: number; hullSize: number; color: string }[]
+    { id: string; x: number; y: number; hullSize: number; color: string; kind: DeathKind }[]
   >([]);
+  /**
+   * Режим AUTO (решение хозяина проекта 22.10.2026): компьютер ходит за игрока шаг за шагом, и каждый шаг
+   * рисуется, как ход живого игрока; повторное нажатие возвращает управление.
+   */
+  const [auto, setAuto] = useState(false);
   const [shots, setShots] = useState<Shot[]>([]);
   /** Ушедшие отходом, чей прыжок ещё виден (п. 8): окно итога ждёт и их. */
   const [warps, setWarps] = useState<Warp[]>([]);
@@ -96,6 +118,14 @@ export function BattleScreen({
   }, [initial.id]);
   /** Корабль, которого осматривают, — окно `SCAN`; пусто — окна нет. */
   const [scanned, setScanned] = useState<BattleShip | null>(null);
+  /*
+    Режим осмотра (п. 13, 21.12.2026, жалоба хозяина): кнопка «осмотр» прежде показывала
+    только корабль, чей сейчас ход, — своего; монстра осматривал правый щелчок, которого
+    на касании нет вовсе. Теперь кнопка ВКЛЮЧАЕТ выбор: щелчок (правый или левый) по любому
+    кораблю поля открывает его осмотр — и чудище в том числе; Esc или повторная кнопка
+    выключают режим.
+  */
+  const [scanMode, setScanMode] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [options, setOptions] = useState<BattleOptionsState>(readBattleOptions);
 
@@ -141,8 +171,12 @@ export function BattleScreen({
   }, [map, battle.starSystemId]);
 
   /** Погибшие в этой пачке событий взрываются, а их строки уходят в журнал. */
-  const applyEvents = useCallback((next: Battle) => {
+  const applyEvents = useCallback((next: Battle, animate = true) => {
     setBattle(next);
+    peak.current = {
+      attacker: Math.max(peak.current.attacker, next.attackerPower ?? 0),
+      defender: Math.max(peak.current.defender, next.defenderPower ?? 0),
+    };
     // Демонстрация живёт сама по себе: партии за ней нет, и хранилищу о ней знать нечего.
     /*
       Конец боя не убирает сцену сам — field-backlog, пункт 204. Прежде здесь стояло
@@ -178,8 +212,13 @@ export function BattleScreen({
     const died = next.events.filter((event) => event.type === 'DESTROYED' && event.shipId);
     if (died.length > 0) {
       setDeaths((current) => [...current, ...died.map((event) => ({
-        shipId: event.shipId!, text: event.text, cause: event.cause,
+        shipId: event.shipId!, text: event.text, cause: event.cause, by: event.targetShipId ?? undefined,
       }))]);
+    }
+    // Быстрый бой показывает итог сразу (22.10.2026): весь бой разом проигрывался бы залп за залпом
+    // полминуты, а «быстрым» его зовут ради того, чтобы не смотреть.
+    if (!animate) {
+      return;
     }
 
     /*
@@ -242,6 +281,40 @@ export function BattleScreen({
             delayMs: index * step + missile * (step / 2),
             spread: missiles > 1 ? missile - (missiles - 1) / 2 : 0,
           }));
+        }),
+      ]);
+    }
+
+    /*
+      Задетые взрывом (журнал, пункт 44): корабль с разбитым двигателем рвётся и бьёт соседей, и прежде это было
+      видно только строкой журнала. Теперь задетый вспыхивает на своей клетке, как от попадания, — следом за
+      взрывом: трассера нет, источник уже разлетелся.
+    */
+    const blasted = next.events.filter((event) => event.type === 'BLAST_HIT');
+    if (blasted.length > 0) {
+      const step = optionsRef.current.fast ? 70 : 160;
+      setShots((current) => [
+        ...current,
+        ...blasted.flatMap((event, index) => {
+          const to = next.ships.find((candidate) => candidate.id === event.targetShipId);
+          const x = to?.x ?? event.x;
+          const y = to?.y ?? event.y;
+          if (x === undefined || y === undefined) {
+            return [];
+          }
+          return [{
+            id: `blast-${event.shipId}-${event.targetShipId}-${Date.now()}-${index}`,
+            kind: 'PROJECTILE' as const,
+            fromX: x,
+            fromY: y,
+            toX: x,
+            toY: y,
+            hit: (event.damage ?? 0) > 0,
+            leg: false,
+            color: '#fb923c',
+            delayMs: (fired.length + index) * step,
+            spread: 0,
+          }];
         }),
       ]);
     }
@@ -320,6 +393,8 @@ export function BattleScreen({
             y: event.y ?? dead?.y ?? 0,
             hullSize: dead?.hullSize ?? 1,
             color: dead ? sideColor(dead) : '#f87171',
+            // Разлом, взрыв или смерть чудища — по причине и телу (решение хозяина проекта 22.10.2026).
+            kind: deathKind(event.cause, dead?.hullCode),
           };
         }),
       ]);
@@ -350,6 +425,27 @@ export function BattleScreen({
     return () => window.clearTimeout(timer);
   }, [demo, battle, applyEvents, options.fast]);
 
+  /**
+   * Быстрый бой (Quick Combat, 22.10.2026): сервер ведёт корабли игрока тем же разумом, что ИИ, до конца боя
+   * разом, и экран сразу показывает итог. Прежде так работала кнопка AUTO.
+   */
+  const quickCombat = useCallback(() => {
+    if (!game || !credentials || busy) {
+      return;
+    }
+    setAuto(false);
+    setBusy(true);
+    setError(null);
+    gameApi
+      .autoBattle(game.id, battle.id, credentials.accessToken)
+      .then((next) => {
+        applyEvents(next, false);
+        setTarget(null);
+      })
+      .catch((failure: Error) => setError(failure.message))
+      .finally(() => setBusy(false));
+  }, [game, credentials, busy, battle.id, applyEvents]);
+
   const act = useCallback(
     (payload: Parameters<typeof gameApi.battleAction>[3]) => {
       if (!game || !credentials || busy) {
@@ -368,6 +464,40 @@ export function BattleScreen({
     },
     [game, credentials, busy, battle.id, applyEvents],
   );
+
+  /*
+    Режим AUTO: в свой ход, когда отыграли залпы и взрывы прошлого шага, экран просит сервер сходить
+    одним своим кораблём (следом сервер ходит ИИ и чудищами) и рисует ответ. Чужой ход ведут прежние
+    пути — опрос поля и ходы ИИ. Кончился бой или пришла ошибка — режим гаснет.
+  */
+  useEffect(() => {
+    if (!auto || demo || !mine || busy || !game || !credentials
+      || shots.length > 0 || debris.length > 0 || warps.length > 0) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setBusy(true);
+      setError(null);
+      gameApi
+        .autoBattleStep(game.id, battle.id, credentials.accessToken)
+        .then((next) => {
+          applyEvents(next);
+          setTarget(null);
+        })
+        .catch((failure: Error) => {
+          setError(failure.message);
+          setAuto(false);
+        })
+        .finally(() => setBusy(false));
+    }, options.fast ? 250 : 500);
+    return () => window.clearTimeout(timer);
+  }, [auto, demo, mine, busy, game, credentials, shots.length, debris.length, warps.length, battle.id,
+    battle.currentShipId, applyEvents, options.fast]);
+  useEffect(() => {
+    if (battle.state !== 'IN_PROGRESS') {
+      setAuto(false);
+    }
+  }, [battle.state]);
 
   // Пока ход у соперника-человека, поле переспрашивается: событий боя сервер пока не
   // рассылает, а стоять с устаревшим полем хуже, чем спросить раз в две секунды.
@@ -459,15 +589,29 @@ export function BattleScreen({
           grid={options.grid}
           showMoves={options.moves}
           planet={planet}
+          scanMode={scanMode}
+          onScan={(one) => {
+            setScanned(one);
+            setScanMode(false);
+          }}
+          onScanModeOff={() => setScanMode(false)}
           onMove={(x, y) => act({ shipId: ship?.id ?? '', action: 'MOVE', x, y })}
           onFire={fire}
           onFireMissile={fireMissile}
           boarding={boarding}
-          onScan={setScanned}
           onDebrisDone={(id) => setDebris((current) => current.filter((piece) => piece.id !== id))}
           onWarpDone={(id) => setWarps((current) => current.filter((warp) => warp.id !== id))}
           onShotDone={(id) => setShots((current) => current.filter((shot) => shot.id !== id))}
         />
+        {/*
+          Подсказка режима осмотра (п. 13): враг — цель залпа, и без подсказки клик по чудищу
+          выглядел бы «сбитым выстрелом», а не осмотром.
+        */}
+        {scanMode ? (
+          <p className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 bg-space-950/80 px-2 py-0.5 text-12 text-accent">
+            {t('battle.scan.pick')}
+          </p>
+        ) : null}
 
         {/*
           Журнал боя в углу поля: что сделал чужой залп, из самого поля не всегда видно —
@@ -517,26 +661,30 @@ export function BattleScreen({
           name={'battle-' + battle.systemName.replace(/[^\p{L}\p{N}]+/gu, '-') + '-' + battle.round + '.gif'}
         />
 
-        {/* Бой кончился — исход посередине поля, как окно итога в оригинале. */}
         {/*
           Окно итога — после того, как отыграли последние залпы и взрывы (пункт 204): прежде оно
-          ложилось поверх поля сразу и закрывало ровно то, ради чего бой смотрели.
+          ложилось поверх поля сразу и закрывало ровно то, ради чего бой смотрели. С 22.10.2026 это
+          модальное окно с одной кнопкой «Ок» (решение хозяина проекта): победитель, потери, уничтоженные
+          враги и коротко — почему бой проигран. У демонстрации своих кораблей нет — у неё прежняя плашка.
         */}
         {battle.state !== 'IN_PROGRESS' && shots.length === 0 && debris.length === 0 && warps.length === 0 ? (
-          <div className="absolute inset-0 flex items-center justify-center">
-            <div className="panel max-w-[min(36rem,90vw)] p-4 text-center text-14">
-              <p className="mb-3 text-accent">{battle.stateLabel}</p>
-              <p className="mb-3 text-ink">{battle.outcome}</p>
-              <BattleLosses battle={battle} deaths={deaths} />
-              <button
-                type="button"
-                className="border border-space-600 bg-space-900 px-6 py-1 text-13 uppercase tracking-[0.2em] text-ink hover:text-accent"
-                onClick={onClose}
-              >
-                {t('common.close')}
-              </button>
+          demo ? (
+            <div className="absolute inset-0 flex items-center justify-center">
+              <div className="panel max-w-[min(36rem,90vw)] p-4 text-center text-14">
+                <p className="mb-3 text-accent">{battle.stateLabel}</p>
+                <p className="mb-3 text-ink">{battle.outcome}</p>
+                <button
+                  type="button"
+                  className="border border-space-600 bg-space-900 px-6 py-1 text-13 uppercase tracking-[0.2em] text-ink hover:text-accent"
+                  onClick={onClose}
+                >
+                  {t('common.close')}
+                </button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <BattleResult battle={battle} peak={peak.current} deaths={deaths} onOk={onClose} />
+          )
         ) : null}
       </div>
 
@@ -549,11 +697,19 @@ export function BattleScreen({
         weaponRows={weaponRows}
         onToggleWeapon={toggleWeapon}
         onPass={() => act({ shipId: ship?.id ?? '', action: 'PASS' })}
+        onAuto={() => setAuto((current) => !current)}
+        auto={auto}
+        scanMode={scanMode}
+        onQuick={quickCombat}
         onRetreat={() => act({ shipId: ship?.id ?? '', action: 'RETREAT' })}
         onSelfDestruct={() => act({ shipId: ship?.id ?? '', action: 'SELF_DESTRUCT' })}
         boarding={boarding}
         onBoard={(mode) => setBoarding((current) => (current === mode ? null : mode))}
-        onScan={() => setScanned(ship)}
+        onScan={() => {
+          // Кнопка включает выбор цели осмотра (п. 13): прежний показ «текущего корабля»
+          // остаётся у правого щелчка по своему — а монстра и на касании теперь видно.
+          setScanMode((current) => !current);
+        }}
         onOptions={() => setOptionsOpen(true)}
         onClose={onClose}
       />
@@ -568,47 +724,6 @@ export function BattleScreen({
           onChange={setOptions}
           onClose={() => setOptionsOpen(false)}
         />
-      ) : null}
-    </div>
-  );
-}
-
-/**
- * Итог боя — что погибло и от чего (field-backlog, пункт 204): своих — поимённо с причиной,
- * чужих — числом; у чудища — сколько сил у него осталось. Причины приходят с сервера в событиях
- * гибели, а выдумывать их на клиенте нечем.
- */
-function BattleLosses({ battle, deaths }: {
-  battle: Battle;
-  deaths: { shipId: string; text: string; cause?: string }[];
-}) {
-  useT();
-  const own = deaths.filter((death) => battle.ships.find((ship) => ship.id === death.shipId)?.yours);
-  const theirs = deaths.length - own.length;
-  // Ушедшие отходом (п. 8) — не потери: они живы и улетели со своим флотом.
-  const gone = battle.ships.filter((ship) => ship.yours && ship.retreated).length;
-  const monster = battle.ships.find((ship) => ship.monster);
-  const monsterLeft = monster && !monster.destroyed && monster.maxStructure > 0
-    ? Math.round((100 * (monster.structure + monster.armour)) / (monster.maxStructure + monster.maxArmour))
-    : null;
-  return (
-    <div className="mb-4 space-y-1 text-left text-13">
-      {own.length > 0 ? (
-        <>
-          <p className="text-ink-dim">{t('battle.losses.yours')}</p>
-          <ul className="space-y-0.5">
-            {own.map((death, index) => <li key={index} className="text-danger">✕ {death.text}</li>)}
-          </ul>
-        </>
-      ) : (
-        <p className="text-good">{t('battle.losses.none')}</p>
-      )}
-      {gone > 0 ? <p className="text-ink-soft">{t('battle.losses.retreated', { n: gone })}</p> : null}
-      {theirs > 0 ? <p className="text-ink-soft">{t('battle.losses.theirs', { n: theirs })}</p> : null}
-      {monster ? (
-        <p className="text-lamp">
-          {monsterLeft === null ? t('battle.losses.monsterSlain') : t('battle.losses.monsterLeft', { n: monsterLeft })}
-        </p>
       ) : null}
     </div>
   );

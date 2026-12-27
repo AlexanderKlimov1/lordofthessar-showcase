@@ -1,10 +1,16 @@
 package com.sddnw.server.service;
 
 import com.sddnw.server.domain.entity.history.AccountEntitlementEntity;
+import com.sddnw.server.domain.entity.history.AccountEntity;
+import com.sddnw.server.domain.enums.AccessTier;
+import com.sddnw.server.domain.enums.AccountRole;
+import com.sddnw.server.dto.AccountSummaryDto;
+import com.sddnw.server.dto.TierSeatsDto;
 import com.sddnw.server.dto.EntitlementDto;
 import com.sddnw.server.repository.history.AccountEntitlementRepository;
 import com.sddnw.server.repository.history.AccountRepository;
 import com.sddnw.server.web.error.BadRequestException;
+import com.sddnw.server.web.error.ConflictException;
 import com.sddnw.server.web.error.NotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,18 +37,23 @@ public class EntitlementService {
 
     /**
      * Виды прав. Новый вид — строка здесь, а не новая колонка: прав будет больше.
-     * <ul>
-     *   <li>{@code FOUNDER} — основатель: пакет за 100 $ или пожертвование от 100 $ (08.10.2026,
-     *       решение хозяина проекта; прежде это право звалось EARLY_ACCESS, миграция 135). Открывает
-     *       страницы прибора — баланс рас и «как сделано» ({@link #FOUNDER});</li>
-     *   <li>{@code EARLY_ACCESS} — ранний доступ: дешевле пакета и сверх обычного игрока не даёт ничего;</li>
-     *   <li>{@code SUPPORTER} — поддержал игру.</li>
-     * </ul>
+     * <p>
+     * Ролевая модель (25.10.2026, решение хозяина проекта): права-ступени носят имена {@link AccessTier} —
+     * {@code FOUNDER} (отец-основатель), {@code CO_FOUNDER} (сооснователь, пакет за 100 $; прежнее право FOUNDER,
+     * миграция 164), {@code ALPHA_TESTER}, {@code PLAYER} (игра без ограничений, 25 $; прежнее EARLY_ACCESS).
+     * {@code SUPPORTER} — поддержал игру, ступени не даёт.
      */
-    public static final Set<String> KINDS = Set.of("FOUNDER", "EARLY_ACCESS", "SUPPORTER");
+    public static final Set<String> KINDS = Set.of("FOUNDER", "CO_FOUNDER", "ALPHA_TESTER", "PLAYER", "SUPPORTER");
 
-    /** Право основателя — field-backlog, пункты 47, 70, 101: оно открывает страницы прибора. */
+    /** Право отца-основателя. */
     public static final String FOUNDER = "FOUNDER";
+
+    /** Право сооснователя — с ним приходит знак основателя ({@code EarlyBirdService}). */
+    public static final String CO_FOUNDER = "CO_FOUNDER";
+
+    /** Виды прав, которые и есть ступени. */
+    private static final Set<String> TIER_KINDS = java.util.Arrays.stream(AccessTier.values())
+            .filter(AccessTier::granted).map(Enum::name).collect(java.util.stream.Collectors.toSet());
 
     public static final String SOURCE_ADMIN = "ADMIN";
     public static final String SOURCE_PURCHASE = "PURCHASE";
@@ -84,6 +95,7 @@ public class EntitlementService {
             throw new BadRequestException("entitlement.kind", kind);
         }
         accounts.findById(accountId).orElseThrow(() -> new NotFoundException("auth.accountNotFound", accountId));
+        requireSeat(accountId, kind);
         // Начало — с точностью до секунды НАЗАД (13.10.2026, трек техдолга, пункт 30): база хранит
         // время, округлённое до микросекунд, и право, выданное ровно «сейчас», при чтении следующим
         // же запросом бывало «в будущем» на доли миллисекунды — запись его не видела.
@@ -98,6 +110,86 @@ public class EntitlementService {
         entitlements.save(row);
         log.info("Записи {} выдано право {} руками{}", accountId, kind, days == null ? "" : " на " + days + " дн.");
         return dto(row, now);
+    }
+
+    /**
+     * Назначить ступень руками — ролевая модель (25.10.2026): прочие действующие права-ступени записи отзываются,
+     * выдаётся навсегда новая; «Новичок» — только отзыв. Строки не стираются: история прав остаётся.
+     */
+    @Transactional("historyTransactionManager")
+    public AccountSummaryDto setTier(String adminToken, UUID accountId, AccessTier tier) {
+        accountService.requireAdmin(adminToken);
+        AccountEntity account = accounts.findById(accountId)
+                .orElseThrow(() -> new NotFoundException("auth.accountNotFound", accountId));
+        if (tier == AccessTier.GUEST || account.getRole() == AccountRole.GUEST
+                || account.getRole() == AccountRole.ADMIN) {
+            // Гостя сперва регистрируют; администратор — отец-основатель по роли, и право ему ничего не прибавит.
+            throw new ConflictException("entitlement.tierNotAssignable");
+        }
+        if (tier.granted()) {
+            requireSeat(accountId, tier.name());
+        }
+        OffsetDateTime now = OffsetDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+        boolean has = false;
+        for (AccountEntitlementEntity row : entitlements.findAllByAccountIdOrderByStartsAtDesc(accountId)) {
+            if (!row.activeAt(now) || !TIER_KINDS.contains(row.getKind())) {
+                continue;
+            }
+            if (row.getKind().equals(tier.name()) && row.getEndsAt() == null) {
+                has = true;
+                continue;
+            }
+            row.setRevokedAt(now);
+            entitlements.save(row);
+        }
+        if (tier.granted() && !has) {
+            AccountEntitlementEntity row = new AccountEntitlementEntity();
+            row.setAccountId(accountId);
+            row.setKind(tier.name());
+            row.setSource(SOURCE_ADMIN);
+            row.setStartsAt(now);
+            entitlements.save(row);
+        }
+        entitlements.flush();
+        log.info("Записи {} назначена ступень {}", account.getLogin(), tier);
+        return accountService.summary(account);
+    }
+
+    /** Ступени со счётом мест — занято и всего, для списка записей администратора. */
+    @Transactional(value = "historyTransactionManager", readOnly = true)
+    public List<TierSeatsDto> seats(String adminToken) {
+        accountService.requireAdmin(adminToken);
+        List<TierSeatsDto> result = new java.util.ArrayList<>();
+        for (AccessTier tier : AccessTier.values()) {
+            if (tier.granted()) {
+                result.add(new TierSeatsDto(tier.name(), taken(tier.name(), null), tier.seats()));
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Места ступени (сто сооснователей, десять альфа-тестеров) — считаются записи с действующим правом, кроме
+     * той, кому выдают: продление своего места места не занимает.
+     */
+    private void requireSeat(UUID accountId, String kind) {
+        AccessTier tier = TIER_KINDS.contains(kind) ? AccessTier.valueOf(kind) : null;
+        if (tier == null || tier.seats() == null) {
+            return;
+        }
+        if (taken(kind, accountId) >= tier.seats()) {
+            throw new ConflictException("entitlement.seatsFull", tier.seats());
+        }
+    }
+
+    private int taken(String kind, UUID except) {
+        OffsetDateTime now = OffsetDateTime.now();
+        return (int) entitlements.findAllByKind(kind).stream()
+                .filter(row -> row.activeAt(now))
+                .map(AccountEntitlementEntity::getAccountId)
+                .filter(id -> !id.equals(except))
+                .distinct()
+                .count();
     }
 
     /** Отозвать право: строка остаётся, отмечается миг отзыва. */

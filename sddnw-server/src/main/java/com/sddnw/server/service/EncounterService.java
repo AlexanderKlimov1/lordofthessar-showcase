@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -332,6 +333,29 @@ public class EncounterService {
      */
     public Integer colonyDefencePower(PlayerEntity owner, UUID systemId) {
         return platformPower(owner, platformsAt(owner, systemId));
+    }
+
+    /**
+     * Сила обороны чужой колонии, какой её оценит тот, кто видит только её постройки, — поход на
+     * крепость (15.10.2026). Изученного защитником со стороны не видно, поэтому его платформы
+     * считаются СВОИМИ проектами того же корпуса — то же допущение, что у оценки десанта
+     * ({@code AiEmpireService.troopsFor}: чужая техника полагается равной своей).
+     *
+     * @param estimator кто оценивает
+     * @param seen      видимые постройки обороны колоний системы
+     */
+    public Integer estimatedDefencePower(PlayerEntity estimator, Collection<String> seen) {
+        List<String> hulls = orbitalDefenceRules.platformsOf(seen);
+        if (hulls.isEmpty()) {
+            return 0;
+        }
+        Map<String, ShipDesignEntity> designs = shipDesignService.platformDesigns(estimator);
+        List<UUID> platforms = hulls.stream()
+                .map(designs::get)
+                .filter(Objects::nonNull)
+                .map(ShipDesignEntity::getId)
+                .toList();
+        return platformPower(estimator, platforms);
     }
 
     /** Сила платформ обороны — для быстрого «авто»: та же мера, что у флотов. */
@@ -642,9 +666,7 @@ public class EncounterService {
         if (!bio.isEmpty()) {
             java.util.Set<String> medicine = shipDesignService.technologies(players.get(opponentId));
             for (Integer percent : bio) {
-                if (random.nextInt(100) < BombardmentRules.bioChancePercent(percent, medicine)) {
-                    poisoned++;
-                }
+                poisoned += BombardmentRules.bioKills(BombardmentRules.bioChancePercent(percent, medicine), random);
             }
             killed = Math.min(colony.getPopulation(), killed + poisoned);
             diplomacyService.incident(opponentId, player.getId(), BombardmentRules.BIO_TRUST_PENALTY);
@@ -658,6 +680,7 @@ public class EncounterService {
         if (razed) {
             standing.forEach(planetBuildingRepository::delete);
             colony.setOwnerPlayerId(null);
+            colony.setCapturedTurn(null);
             colony.setPopulation(0);
             colony.setAlienPopulation(0);
             colony.setAlienOwnerPlayerId(null);
@@ -1131,7 +1154,50 @@ public class EncounterService {
                 forecast.yours(),
                 forecast.theirs(),
                 forecast.verdict().name(),
-                forecast.unseen());
+                forecast.unseen(),
+                defenceNames(players.get(opponentId), encounter));
+    }
+
+    /** Названия платформ обороны игрока в системе — на языке читателя, по корпусу платформы. */
+    private List<String> defenceNames(PlayerEntity owner, FleetEncounterEntity encounter) {
+        if (owner == null) {
+            return List.of();
+        }
+        List<UUID> platforms = platformsAt(owner, encounter.getStarSystemId());
+        if (platforms.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, ShipDesignEntity> designs = shipDesignService.designsOfGame(encounter.getGameId());
+        return platforms.stream()
+                .map(designs::get)
+                .filter(Objects::nonNull)
+                .map(design -> shipCatalog.hull(design.getHullCode()).name())
+                .toList();
+    }
+
+    /**
+     * Силы встречи, если нападёт {@code attacker}, — мера быстрого боя: его флот в системе против флота и
+     * обороны колоний соперника (п. 8). ИИ спрашивает её, прежде чем напасть: самоубийственный бой против
+     * заведомо сильнейшего — не война, а подарок (22.10.2026).
+     *
+     * @return {@code [нападающий, защитник]}
+     */
+    public int[] strengths(FleetEncounterEntity encounter, PlayerEntity attacker, Map<UUID, PlayerEntity> players) {
+        UUID opponentId = encounter.opponentOf(attacker.getId());
+        PlayerEntity opponent = players.get(opponentId);
+        FleetEntity mine = fleetService.fleetAt(attacker.getId(), encounter.getStarSystemId());
+        FleetEntity theirs = opponentId == null ? null : fleetService.fleetAt(opponentId, encounter.getStarSystemId());
+        int attack = mine == null ? 0 : power(mine, players);
+        int defence = (theirs == null ? 0 : power(theirs, players))
+                + (opponent == null ? 0 : platformPower(opponent, platformsAt(opponent, encounter.getStarSystemId())));
+        return new int[] {attack, defence};
+    }
+
+    /** Системы партии, где идёт тактический бой: второго там не начинают. */
+    public Set<UUID> battleSystems(UUID gameId) {
+        return tacticalBattles.active(gameId).stream()
+                .map(com.sddnw.server.domain.entity.SpaceBattleEntity::getStarSystemId)
+                .collect(Collectors.toSet());
     }
 
     /** Прогноз встречи со стороны игрока — пункты 84 и 153; {@code theirs} пуст, когда сила не видна. */
@@ -1147,8 +1213,10 @@ public class EncounterService {
     private Forecast forecast(FleetEncounterEntity encounter, PlayerEntity player, PlayerEntity opponent,
                               FleetEntity mine, FleetEntity theirs, Map<UUID, PlayerEntity> players) {
         UUID systemId = encounter.getStarSystemId();
-        Integer yours = (mine == null ? 0 : power(mine, players))
-                + platformPower(player, platformsAt(player, systemId));
+        // Свои платформы в прогноз нападающего не входят: напавший первым бьётся одним флотом, оборона колонии
+        // держит только чужое нападение (решение хозяина проекта 22.10.2026; {@link #attack} так и считал, а
+        // прогноз прибавлял их и обещал лишнее).
+        Integer yours = mine == null ? 0 : power(mine, players);
         if (opponent == null) {
             return new Forecast(yours, 0, EncounterForecastRules.forecast(yours, 0), 0);
         }

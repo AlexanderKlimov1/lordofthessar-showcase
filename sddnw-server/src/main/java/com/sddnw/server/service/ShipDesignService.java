@@ -1,5 +1,6 @@
 package com.sddnw.server.service;
 
+import com.sddnw.server.domain.BuildingEffects;
 import com.sddnw.server.domain.RaceEffects;
 import com.sddnw.server.domain.ShipComponent;
 import com.sddnw.server.domain.WeaponModification;
@@ -9,6 +10,7 @@ import com.sddnw.server.domain.entity.GameEntity;
 import com.sddnw.server.domain.entity.PlayerEntity;
 import com.sddnw.server.domain.entity.ShipDesignComponentEntity;
 import com.sddnw.server.domain.entity.ShipDesignEntity;
+import com.sddnw.server.domain.enums.AiPersonality;
 import com.sddnw.server.domain.enums.FuelTech;
 import com.sddnw.server.domain.enums.ShipComponentSlot;
 import com.sddnw.server.domain.enums.ShipEffectType;
@@ -131,6 +133,7 @@ public class ShipDesignService {
     private final ShipDesignRepository shipDesignRepository;
     private final ShipDesignComponentRepository shipDesignComponentRepository;
     private final PlayerTechnologyRepository playerTechnologyRepository;
+    private final com.sddnw.server.repository.ObservedTechRepository observedTechRepository;
     private final RaceService raceService;
 
     /** Правила обороны колонии — п. 8, п. 11: какие корпуса бывают платформами и в каких ячейках. */
@@ -157,7 +160,9 @@ public class ShipDesignService {
                              PlayerTechnologyRepository playerTechnologyRepository,
                              RaceService raceService,
                              OrbitalDefenceRules orbitalDefenceRules,
-                             ResearchCatalog researchCatalog) {
+                             ResearchCatalog researchCatalog,
+                             com.sddnw.server.repository.ObservedTechRepository observedTechRepository) {
+        this.observedTechRepository = observedTechRepository;
         this.orbitalDefenceRules = orbitalDefenceRules;
         this.researchCatalog = researchCatalog;
         this.messages = messages;
@@ -285,9 +290,13 @@ public class ShipDesignService {
      * ушёл конец хода.
      *
      * @param races расы владельцев: атака и защита проекта у разных рас разные — п. 7
+     * @param techEffects изученное владельцев: Ship Construction Cost (27.12.2026) снимает
+     *                    свою поправку при постройке — расовая уже сидит в самой цене проекта,
+     *                    и обе видны в списке стройки сразу
      */
     @Transactional(readOnly = true)
-    public Map<UUID, List<ShipBuildOption>> buildOptions(Map<UUID, RaceEffects> races) {
+    public Map<UUID, List<ShipBuildOption>> buildOptions(Map<UUID, RaceEffects> races,
+                                                         Map<UUID, BuildingEffects> techEffects) {
         if (races.isEmpty()) {
             return Map.of();
         }
@@ -309,9 +318,11 @@ public class ShipDesignService {
                     hull,
                     items.getOrDefault(design.getId(), List.of()),
                     races.getOrDefault(design.getOwnerPlayerId(), RaceEffects.NONE));
+            Integer cost = Math.max(1, stats.cost() * (100 + techEffects
+                    .getOrDefault(design.getOwnerPlayerId(), BuildingEffects.NONE).shipCostPercent()) / 100);
             options.computeIfAbsent(design.getOwnerPlayerId(), key -> new ArrayList<>())
                     .add(new ShipBuildOption(design.getId(), messages.shown(design.getName()), hull.name(),
-                            hull.sortOrder(), stats.cost(), stats.attack(), stats.defense(),
+                            hull.sortOrder(), cost, stats.attack(), stats.defense(),
                             design.getMission(),
                             missilePercent(items.getOrDefault(design.getId(), List.of()))));
         }
@@ -470,7 +481,22 @@ public class ShipDesignService {
         Map<UUID, List<ShipDesignRules.Item>> current = itemsOf(designs);
 
         int next = 0;
-        for (Plan plan : plans(player, hulls, technologies, AUTO_DESIGNS - taken.size())) {
+        // Доктрина модулей империи ИИ — по характеру правителя (14.10.2026): порядок особых модулей ставится на время
+        // сборки её проектов и снимается сразу после ({@link #SPECIAL_ORDER}).
+        List<Plan> planned;
+        SPECIAL_ORDER.set(specialOrder(player.getAiPersonality()));
+        // Угрозы — только для ИИ (22.10.2026): его проекты меряют стволы тем, чем их встретят враги.
+        // Проекты, которые игра держит человеку, остаются прежними — он собирает свои сам.
+        if (player.getPlayerType() == PlayerType.AI) {
+            THREATS.set(threats(player));
+        }
+        try {
+            planned = plans(player, hulls, technologies, AUTO_DESIGNS - taken.size());
+        } finally {
+            SPECIAL_ORDER.remove();
+            THREATS.remove();
+        }
+        for (Plan plan : planned) {
             ShipHull hull = plan.hull();
             // Ячейки игрока не трогаем вовсе: он их и занял. Проект игры под этот корпус
             // либо обновляется до нынешних технологий, либо заводится заново.
@@ -636,18 +662,22 @@ public class ShipDesignService {
         ShipDesignRules.Item best = null;
         int bestSalvo = 0;
         for (ShipComponent weapon : shipCatalog.components(ShipComponentSlot.WEAPON)) {
+            // Встроенная ближняя оборона (гаусс, 16.10.2026, журнал, пункт 31) годится без модификации: её у такого
+            // ствола в списке нет вовсе, и прежде эскорт гаусса не видел совсем.
+            boolean native_ = weapon.amount(com.sddnw.server.domain.enums.ShipEffectType.POINT_DEFENCE) > 0;
             if (!researched(weapon.requiredTechCode(), technologies)
                     || weapon.weaponKind() == WeaponKind.MISSILE
                     || weapon.weaponKind() == WeaponKind.BOMB
-                    || !Boolean.TRUE.equals(weapon.carries(pointDefence))
-                    || !researched(pointDefence.requiredTechCode(), technologies)) {
+                    || (!native_ && (!Boolean.TRUE.equals(weapon.carries(pointDefence))
+                            || !researched(pointDefence.requiredTechCode(), technologies)))) {
                 continue;
             }
-            ShipDesignRules.Item one = new ShipDesignRules.Item(weapon, 1, List.of(pointDefence));
+            List<WeaponModification> mods = native_ ? List.of() : List.of(pointDefence);
+            ShipDesignRules.Item one = new ShipDesignRules.Item(weapon, 1, mods);
             int guns = left / Math.max(1, one.spaceOn(hull));
             int salvo = guns * damage(weapon);
             if (guns >= 1 && salvo > bestSalvo) {
-                best = new ShipDesignRules.Item(weapon, guns, List.of(pointDefence));
+                best = new ShipDesignRules.Item(weapon, guns, mods);
                 bestSalvo = salvo;
             }
         }
@@ -802,7 +832,13 @@ public class ShipDesignService {
         ShipComponent bomb = shipCatalog.components(ShipComponentSlot.WEAPON).stream()
                 .filter(component -> component.weaponKind() == WeaponKind.BOMB)
                 .filter(component -> researched(component.requiredTechCode(), technologies))
-                .max(Comparator.comparingInt(this::shotDamage))
+                // Мерило — убитые жители на бомбу (14.10.2026), а не урон: у биологической урона нет, а жителей она
+                // убивает больше обычной. При равенстве — обычная: она вдобавок рушит постройки.
+                .max(Comparator.comparingInt((ShipComponent option) -> BombardmentRules.colonistsPerBombCentis(
+                                option.effects().getOrDefault(ShipEffectType.WEAPON_DAMAGE, 0),
+                                option.effects().getOrDefault(ShipEffectType.BIO_KILL_PERCENT, 0)))
+                        .thenComparingInt(option -> option.effects().getOrDefault(ShipEffectType.BIO_KILL_PERCENT, 0) > 0
+                                ? 0 : 1))
                 .orElse(null);
         if (bomb == null || bomb.spaceOn(hull) > left) {
             return null;
@@ -822,8 +858,9 @@ public class ShipDesignService {
 
     /** Урон ОДНОГО выстрела ствола — то, что решает, пробьёт ли он щит платформы. */
     private int shotDamage(ShipComponent weapon) {
-        int sides = Boolean.TRUE.equals(weapon.envelops()) ? ShipDesignRules.ENVELOPING_SIDES : 1;
-        return weapon.effects().getOrDefault(ShipEffectType.WEAPON_DAMAGE, 0) * sides;
+        // Против щита платформы обволакивающий удар вдвое сильнее (ENVELOPING_SHIELD_FACTOR, 15.10.2026).
+        int factor = Boolean.TRUE.equals(weapon.envelops()) ? ShipDesignRules.ENVELOPING_SHIELD_FACTOR : 1;
+        return weapon.effects().getOrDefault(ShipEffectType.WEAPON_DAMAGE, 0) * factor;
     }
 
     /**
@@ -1212,6 +1249,20 @@ public class ShipDesignService {
                 .collect(Collectors.toMap(ShipDesignEntity::getId, design -> design));
     }
 
+    /**
+     * Проекты по идентификаторам, чьи бы они ни были, — для корабля, чьего проекта нет среди проектов его
+     * хозяина (05.11.2026, ошибка с хостинга: в окне флота вместо названия всплывал UUID, а «Разведывать самим»
+     * у фрегата отвечало «разведывают только боевые»). Спрашивается одной выборкой и только о таких кораблях.
+     */
+    @Transactional(readOnly = true)
+    public Map<UUID, ShipDesignEntity> byIds(Collection<UUID> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return shipDesignRepository.findAllById(ids).stream()
+                .collect(Collectors.toMap(ShipDesignEntity::getId, design -> design));
+    }
+
     /** Проекты партии по идентификатору — их спрашивают флоты и слепок. */
     @Transactional(readOnly = true)
     public Map<UUID, ShipDesignEntity> designsOfGame(UUID gameId) {
@@ -1476,6 +1527,15 @@ public class ShipDesignService {
         }
         int guns = Math.max(1, left / Math.max(1, weapon.spaceOn(hull)));
         items.add(new ShipDesignRules.Item(weapon, guns));
+        List<WeaponModification> counters = missileCounters(weapon);
+        if (!counters.isEmpty()) {
+            ShipDesignRules.Item modded = new ShipDesignRules.Item(weapon, 1, counters);
+            int moddedGuns = left / Math.max(1, modded.spaceOn(hull));
+            // Модификация против защиты врага стоит места; берётся, пока стволов остаётся хотя бы две трети.
+            if (moddedGuns >= 1 && moddedGuns * 3 >= guns * 2) {
+                items.set(items.size() - 1, new ShipDesignRules.Item(weapon, moddedGuns, counters));
+            }
+        }
 
         /*
           Противоракеты (backlog-promo, пункт 30): ИИ своих проектов не собирает, и без этой
@@ -1489,9 +1549,10 @@ public class ShipDesignService {
                 ? shipCatalog.component(ANTI_MISSILE_ROCKETS)
                 : null;
         if (antiMissile != null && antiMissile.spaceOn(hull) <= left) {
-            int kept = (left - antiMissile.spaceOn(hull)) / Math.max(1, weapon.spaceOn(hull));
+            ShipDesignRules.Item gun = items.get(items.size() - 1);
+            int kept = (left - antiMissile.spaceOn(hull)) / Math.max(1, gun.spaceOn(hull));
             if (kept >= 1) {
-                items.set(items.size() - 1, new ShipDesignRules.Item(weapon, kept));
+                items.set(items.size() - 1, new ShipDesignRules.Item(weapon, kept, gun.modifications()));
                 items.add(new ShipDesignRules.Item(antiMissile, 1));
             }
         }
@@ -1505,7 +1566,9 @@ public class ShipDesignService {
      * (14.10.2026: их не было ни в одном проекте — бюджет съедали смещение и уклонение), смещение, уклонение,
      * щиты, живучесть, станции безопасности (дешёвая защита от абордажа), затем модули под вид оружия,
      * устройства, разведлаборатория (наука и меткость против чудищ) и маскировка. Из взаимоисключающих
-     * (стабилизатор и нейтрализатор) берётся первый изученный.
+     * (стабилизатор и нейтрализатор, три ступени маскировки) берётся первый изученный. Подпространственный
+     * телепорт и фазовый плащ (14.10.2026) прежде в списке не стояли вовсе — изучали их пять империй из семи, а в
+     * проектах не было ни одного (замер tools/ai_unused.py на 500 ходов).
      */
     private static final List<String> SPECIAL_PRIORITY = List.of(
             "battle-pods", "time-warp-facilitator", "heavy-fighters", "fighter-bays", "lightning-field",
@@ -1513,7 +1576,48 @@ public class ShipDesignService {
             "shield-capacitor", "energy-absorber", "automated-repair-unit", "heavy-armor", "reinforced-hull",
             "security-stations", "high-energy-focus", "hyper-x-capacitors", "fast-missile-racks",
             "achilles-targeting-unit", "rangemaster-targeting-unit", "battle-scanner", "augmented-engines",
-            "plasma-web", "gyro-destabilizer", "pulsar", "scout-lab", "cloaking-device", "stealth-field");
+            "subspace-teleporter", "plasma-web", "gyro-destabilizer", "pulsar", "scout-lab", "phasing-cloak",
+            "cloaking-device", "stealth-field");
+
+    /**
+     * Доктрины модулей по характеру правителя — разнообразие флотов ИИ (14.10.2026, решение хозяина проекта). Модулям
+     * отведена треть места, и при одном порядке на всех её съедали первые 4–5 изученных: фазовый плащ, многофазные щиты,
+     * стазисное поле, гиродестабилизатор и полтора десятка других за 500 ходов не вставали ни в один проект (замер
+     * tools/ai_unused.py). Доктрина ставит свои модули ВПЕРЁД общего списка, сразу за боевыми отсеками (они дают место
+     * всем): беспощадный и агрессивный — натиск (усиление стволов, устройства урона), ксенофоб — крепость (щиты,
+     * живучесть), благородный — носители и поле молний, непредсказуемый — призрак (маскировка, телепорт, смещение),
+     * миролюбивый — уклонение и ремонт. <i>Реконструкция</i>: в MOO II у ИИ свои проекты по расе, их состав не
+     * публиковался. Ограничения модулей (щит, вид ствола, взаимоисключение) действуют по-прежнему.
+     */
+    private static final Map<AiPersonality, List<String>> DOCTRINES = Map.of(
+            AiPersonality.RUTHLESS, List.of("high-energy-focus", "hyper-x-capacitors", "achilles-targeting-unit",
+                    "pulsar", "gyro-destabilizer", "plasma-web", "fast-missile-racks"),
+            AiPersonality.AGGRESSIVE, List.of("time-warp-facilitator", "achilles-targeting-unit", "high-energy-focus",
+                    "plasma-web", "pulsar", "fast-missile-racks"),
+            AiPersonality.XENOPHOBIC, List.of("hard-shields", "multi-phased-shields", "shield-capacitor",
+                    "energy-absorber", "automated-repair-unit", "heavy-armor", "reinforced-hull"),
+            AiPersonality.HONORABLE, List.of("heavy-fighters", "fighter-bays", "lightning-field", "stasis-field",
+                    "security-stations"),
+            AiPersonality.ERRATIC, List.of("phasing-cloak", "cloaking-device", "subspace-teleporter",
+                    "displacement-device", "stasis-field"),
+            AiPersonality.PACIFISTIC, List.of("inertial-nullifier", "displacement-device", "automated-repair-unit",
+                    "lightning-field", "scout-lab", "augmented-engines"));
+
+    /** Порядок особых модулей для сборки проектов текущей империи; вне сборки — общий ({@link #SPECIAL_PRIORITY}). */
+    private static final ThreadLocal<List<String>> SPECIAL_ORDER = ThreadLocal.withInitial(() -> SPECIAL_PRIORITY);
+
+    /** Боевые отсеки, затем модули доктрины, затем общий список без повторов. Без характера (человек) — общий. */
+    static List<String> specialOrder(AiPersonality personality) {
+        List<String> doctrine = personality == null ? List.of() : DOCTRINES.getOrDefault(personality, List.of());
+        if (doctrine.isEmpty()) {
+            return SPECIAL_PRIORITY;
+        }
+        java.util.LinkedHashSet<String> order = new java.util.LinkedHashSet<>();
+        order.add("battle-pods");
+        order.addAll(doctrine);
+        order.addAll(SPECIAL_PRIORITY);
+        return List.copyOf(order);
+    }
 
     /** Изучен ли ствол, которым бьют истребители, — луч или снаряд с ближней обороной (п. 8). */
     private boolean fighterBeam(Set<String> technologies) {
@@ -1531,9 +1635,10 @@ public class ShipDesignService {
     private static final Set<String> NEEDS_SHIELD = Set.of("hard-shields", "multi-phased-shields", "shield-capacitor");
 
     /** Взаимоисключающие пары: второй не берётся, если взят первый. */
-    private static final Map<String, String> SUPERSEDES = Map.of(
-            "inertial-stabilizer", "inertial-nullifier",
-            "stealth-field", "cloaking-device");
+    private static final Map<String, Set<String>> SUPERSEDES = Map.of(
+            "inertial-stabilizer", Set.of("inertial-nullifier"),
+            "cloaking-device", Set.of("phasing-cloak"),
+            "stealth-field", Set.of("cloaking-device", "phasing-cloak"));
 
     /**
      * Особые модули проекта, который собирает игра, — в пределах трети места после двигателя,
@@ -1552,7 +1657,7 @@ public class ShipDesignService {
         shipCatalog.components(ShipComponentSlot.SPECIAL).forEach(one -> catalog.put(one.code(), one));
         Set<String> taken = new java.util.HashSet<>();
         List<ShipDesignRules.Item> chosen = new ArrayList<>();
-        for (String code : SPECIAL_PRIORITY) {
+        for (String code : SPECIAL_ORDER.get()) {
             ShipComponent component = catalog.get(code);
             if (component == null || !researched(component.requiredTechCode(), technologies)) {
                 continue;
@@ -1560,7 +1665,7 @@ public class ShipDesignService {
             if (NEEDS_SHIELD.contains(code) && !shield) {
                 continue;
             }
-            if (SUPERSEDES.containsKey(code) && taken.contains(SUPERSEDES.get(code))) {
+            if (SUPERSEDES.getOrDefault(code, Set.of()).stream().anyMatch(taken::contains)) {
                 continue;
             }
             // Истребители бьют лучшим лучом или снарядом ИМПЕРИИ с ближней обороной (п. 8,
@@ -1687,28 +1792,133 @@ public class ShipDesignService {
         if (open.isEmpty()) {
             return null;
         }
+        Threats threats = THREATS.get();
+        int combatSpeed = engineSpeed(technologies);
         return open.stream()
                 .max(Comparator
                         .comparingInt((ShipComponent one) ->
-                                (space / Math.max(1, one.spaceOn(hull))) * damage(one))
+                                (space / Math.max(1, one.spaceOn(hull)))
+                                        * (threats == null ? engagedDamage(one) : threatenedDamage(one, threats, combatSpeed)))
                         // При равном залпе берётся более убойный ствол: одним выстрелом
                         // проще пробить щит, чем двумя слабыми (п. 8).
-                        .thenComparingInt(this::damage))
+                        .thenComparingInt(ShipDesignService::damage))
                 .orElse(null);
     }
 
     /**
-     * Урон ствола за залп — п. 8: сколько бьёт, сколькими выстрелами и на сколько сторон.
-     * <p>
-     * Обволакивающий удар считается вчетверо тем же множителем, каким его считают бой и
-     * сила проекта ({@link ShipDesignRules#ENVELOPING_SIDES}): иначе «лучшее оружие» у
-     * автоматического проекта значило бы не то, что «сильнее» в остальной игре.
+     * На каком расстоянии ИИ ждёт боя, выбирая ствол, — 15.10.2026, решение хозяина проекта («научи ИИ учитывать
+     * дальность»). <i>Реконструкция</i>: свой луч ИИ подводит на две клетки ({@code preferredDistance}), но чужой
+     * строй сам выбирает дистанцию, и бой идёт между краем поля и упором; шесть клеток — пятая часть ослабления
+     * луча (80 %). Правится вдвое.
      */
-    private int damage(ShipComponent weapon) {
-        int sides = Boolean.TRUE.equals(weapon.envelops()) ? ShipDesignRules.ENVELOPING_SIDES : 1;
+    static final int AI_ENGAGEMENT_CELLS = 6;
+
+    /**
+     * Залп ствола на дистанции боя ({@link #AI_ENGAGEMENT_CELLS}): луч слабеет с расстоянием тем же правилом, что в
+     * бою ({@link BattleRules#beamPercentAt}), а снаряд, ракета и ствол без ослабления (дисраптор,
+     * {@code NO_RANGE_PENALTY}) бьют в полную силу. Без этого дисраптор был для ИИ хуже плазмы при любом уроне.
+     */
+    static int engagedDamage(ShipComponent weapon) {
+        boolean fades = weapon.weaponKind() == WeaponKind.BEAM
+                && weapon.amount(ShipEffectType.NO_RANGE_PENALTY) == 0;
+        return fades ? damage(weapon) * BattleRules.beamPercentAt(AI_ENGAGEMENT_CELLS) / 100 : damage(weapon);
+    }
+
+    /**
+     * Чем враги встретят корабли ИИ — п. 15, по увиденным у них технологиям (решение хозяина проекта
+     * 22.10.2026: «ИИ должен делать дизайн кораблей с учётом дальности ракетного оружия и предполагаемых
+     * угроз»). Лучший щит врага срезает урон с каждого выстрела; противоракеты, поле молний и пульсар
+     * сбивают ракеты; постановщики помех уводят их мимо. Ничего не видели — угроз не знаем.
+     */
+    record Threats(int shieldClass, boolean antiMissile, boolean jammers) {
+    }
+
+    /** Угрозы империи на время сборки её проектов, как {@link #SPECIAL_ORDER}; пусто — проект не ИИ. */
+    private static final ThreadLocal<Threats> THREATS = new ThreadLocal<>();
+
+    /**
+     * Какая доля ракет доходит сквозь противоракетную оборону врага — <i>реконструкция</i>: противоракеты
+     * сбивают 60 % (их число в справочнике), а ближняя оборона и поле молний — ещё часть; половина —
+     * первый шаг по правилу «вдвое или пополам».
+     */
+    static final int MISSILES_THROUGH_DEFENCE_PERCENT = 50;
+
+    private Threats threats(PlayerEntity player) {
+        Set<String> seen = observedTechRepository.findAllByPlayerId(player.getId()).stream()
+                .map(com.sddnw.server.domain.entity.ObservedTechEntity::getTechCode)
+                .collect(Collectors.toSet());
+        int shield = 0;
+        boolean antiMissile = false;
+        boolean jammers = false;
+        for (ShipComponent component : shipCatalog.components()) {
+            if (component.requiredTechCode() == null || !seen.contains(component.requiredTechCode())) {
+                continue;
+            }
+            shield = Math.max(shield, component.amount(ShipEffectType.SHIELD));
+            antiMissile |= component.amount(ShipEffectType.ANTI_MISSILE) > 0
+                    || component.amount(ShipEffectType.LIGHTNING_PERCENT) > 0
+                    || component.amount(ShipEffectType.PULSAR) > 0;
+            jammers |= component.amount(ShipEffectType.MISSILE_EVASION) > 0;
+        }
+        return new Threats(shield, antiMissile, jammers);
+    }
+
+    /** Боевая скорость лучшего изученного двигателя — от неё дальность ракет корабля. */
+    private int engineSpeed(Set<String> technologies) {
+        ShipComponent engine = bestAvailable(ShipComponentSlot.ENGINE, technologies);
+        return engine == null ? 0 : engine.amount(ShipEffectType.COMBAT_SPEED);
+    }
+
+    /**
+     * Залп ствола против известных угроз — п. 8, п. 15 (22.10.2026). Щит врага срезает свой класс с каждого
+     * выстрела, поэтому против щитов выигрывают тяжёлые выстрелы. Ракета, не достающая дальше луча
+     * ({@link BattleRules#missileRange} меньше {@link BattleRules#WEAPON_RANGE}), весит меньше во столько же раз:
+     * пока она летит в упор, чужие лучи уже бьют. Ракета против противоракетной обороны доходит лишь
+     * {@link #MISSILES_THROUGH_DEFENCE_PERCENT} процентов.
+     */
+    static int threatenedDamage(ShipComponent weapon, Threats threats, int combatSpeed) {
+        int shots = Math.max(1, weapon.effects().getOrDefault(ShipEffectType.WEAPON_SHOTS, 1));
+        int perShot = weapon.effects().getOrDefault(ShipEffectType.WEAPON_DAMAGE, 0);
+        if (weapon.weaponKind() == WeaponKind.MISSILE) {
+            int value = Math.max(0, perShot - threats.shieldClass()) * shots;
+            int reach = Math.min(100, BattleRules.missileRange(combatSpeed) * 100 / BattleRules.WEAPON_RANGE);
+            value = value * reach / 100;
+            return threats.antiMissile() ? value * MISSILES_THROUGH_DEFENCE_PERCENT / 100 : value;
+        }
+        int engaged = engagedDamage(weapon) / shots;
+        return Math.max(0, engaged - threats.shieldClass()) * shots;
+    }
+
+    /**
+     * Модификации ракеты против защиты врага — п. 8 (22.10.2026): помехозащита (ECCM), если враг ставит
+     * постановщики помех, и быстрые ракеты (FST), если сбивает их на подлёте. Не ракета или угроз нет — пусто.
+     */
+    private List<WeaponModification> missileCounters(ShipComponent weapon) {
+        Threats threats = THREATS.get();
+        if (threats == null || weapon.weaponKind() != WeaponKind.MISSILE) {
+            return List.of();
+        }
+        List<WeaponModification> counters = new ArrayList<>(2);
+        if (threats.jammers()) {
+            counters.add(shipCatalog.modification("eccm"));
+        }
+        if (threats.antiMissile()) {
+            counters.add(shipCatalog.modification("fast-missile"));
+        }
+        return counters.stream()
+                .filter(mod -> mod.appliesTo().contains(WeaponKind.MISSILE))
+                .filter(mod -> weapon.modifications() == null || weapon.modifications().contains(mod.code()))
+                .toList();
+    }
+
+    /**
+     * Урон ствола за залп — п. 8: сколько бьёт и сколькими выстрелами. Обволакивание урон не множит
+     * ({@link ShipDesignRules#ENVELOPING_SHIELD_FACTOR} — оно против щита), как и в силе проекта.
+     */
+    static int damage(ShipComponent weapon) {
+        // Залп своим уроном: обволакивание действует против щита, а не множит удар (15.10.2026).
         return weapon.effects().getOrDefault(ShipEffectType.WEAPON_DAMAGE, 0)
-                * Math.max(1, weapon.effects().getOrDefault(ShipEffectType.WEAPON_SHOTS, 1))
-                * sides;
+                * Math.max(1, weapon.effects().getOrDefault(ShipEffectType.WEAPON_SHOTS, 1));
     }
 
     private void saveComponents(ShipDesignEntity design, List<ShipDesignRules.Item> items) {
@@ -1844,7 +2054,8 @@ public class ShipDesignService {
         for (var planet : planetRepository.findAllByOwnerPlayerId(ownerPlayerId)) {
             if (obsoleteId.equals(planet.getProjectDesignId())) {
                 if (freshId == null) {
-                    planet.setProjectCode(com.sddnw.server.domain.ColonyProject.TRADE_GOODS);
+                    // Строить нечего — колония копит, вложенное остаётся в запасе (21.10.2026).
+                    planet.setProjectCode(com.sddnw.server.domain.ColonyProject.STORAGE);
                     planet.setProjectDesignId(null);
                 } else {
                     planet.setProjectDesignId(freshId);

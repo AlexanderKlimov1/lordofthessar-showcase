@@ -19,6 +19,7 @@ import com.sddnw.server.dto.GameSummaryDto;
 import com.sddnw.server.dto.JoinGameRequest;
 import com.sddnw.server.dto.SaveGameRequest;
 import com.sddnw.server.dto.StartGameRequest;
+import com.sddnw.server.dto.TaxRequest;
 import com.sddnw.server.dto.TurnReportDto;
 import com.sddnw.server.service.AccountService;
 import com.sddnw.server.service.BalanceTelemetryService;
@@ -65,6 +66,10 @@ public class GameController {
     private final com.sddnw.server.service.VacationService vacationService;
     private final com.sddnw.server.service.RematchService rematchService;
     private final com.sddnw.server.service.ModService modService;
+
+    /** Граница ступеней доступа — ролевая модель (25.10.2026). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sddnw.server.service.AccessGuard accessGuard;
 
     public GameController(GameService gameService, AccountService accountService,
                           BalanceTelemetryService balanceTelemetryService,
@@ -126,12 +131,27 @@ public class GameController {
             }
             mod = modService.own(accountService.requireFounder(accountToken).getId(), request.modId());
         }
+        // Ступень доступа (ролевая модель, 25.10.2026): новичку — малая и средняя галактика.
+        accessGuard.requireGalaxy(account, effective.galaxySizeOrDefault());
         CreateGameResponse created = gameService.createGame(effective, account.getId(), guestRules);
         if (mod != null) {
             gameService.makeModded(created.game().id());
             modService.attach(created.game().id(), mod);
         }
         return created;
+    }
+
+    /**
+     * Тестовая партия — сверка формул производства и населения с оригиналом (25.10.2026, решение хозяина проекта):
+     * только администратору. Своя раса из окна, малая галактика без ИИ, родная система под сверку
+     * ({@code GameService.createTestGame}).
+     */
+    @PostMapping("/test")
+    @ResponseStatus(HttpStatus.CREATED)
+    public CreateGameResponse createTestGame(@RequestBody CreateGameRequest request,
+                                             @AccountToken String accountToken) {
+        AccountEntity account = accountService.requireAdmin(accountToken);
+        return gameService.createTestGame(request, account.getId());
     }
 
     @GetMapping("/{gameId}")
@@ -284,11 +304,48 @@ public class GameController {
                                        @Valid @RequestBody JoinGameRequest request,
                                        @AccountToken String accountToken) {
         // В чужую партию гость не входит (backlog-promo, пункт 1): там другие настройки и
-        // живые люди, которые вправе знать, с кем играют.
-        return gameService.joinGame(gameId, request, accountService.requireRegistered(accountToken).getId());
+        // живые люди, которые вправе знать, с кем играют. Вход — СРАЗУ, до выбора расы
+        // (20.12.2026): не назвавшийся получает имя учётной записи, расу и знамя — первые
+        // свободные — и выбирает их уже в лобби.
+        AccountEntity account = accountService.requireRegistered(accountToken);
+        return gameService.joinGame(gameId, request, account.getId(), account.getName());
     }
 
-    /** Старт игры: свободные слоты добираются ИИ-игроками до восьми — п. 3.2. */
+    /**
+     * Выбор империи в лобби (20.12.2026): раса, знамя, имена — уже сидя за столом. Завершённый
+     * выбор помечает игрока готовым; пропуск — его место в партии.
+     */
+    @PostMapping("/{gameId}/lobby/setup")
+    public GameDetailsDto lobbySetup(@PathVariable UUID gameId,
+                                     @Valid @RequestBody JoinGameRequest request,
+                                     @AccessToken String accessToken) {
+        return gameService.lobbySetup(gameId, request, accessToken);
+    }
+
+    /** Ответ «нужно ещё время» на вопрос сервера в лобби (20.12.2026). */
+    @PostMapping("/{gameId}/lobby/extend")
+    public GameDetailsDto lobbyExtend(@PathVariable UUID gameId,
+                                      @AccessToken String accessToken) {
+        return gameService.lobbyExtend(gameId, accessToken);
+    }
+
+    /** Удалить молчащего (AFK) из лобби — только создателю (20.12.2026). */
+    @PostMapping("/{gameId}/lobby/{playerId}/kick")
+    public GameDetailsDto lobbyKick(@PathVariable UUID gameId, @PathVariable UUID playerId,
+                                    @AccessToken String accessToken) {
+        return gameService.kickLobbyPlayer(gameId, playerId, accessToken);
+    }
+
+    /**
+     * Ставка налогов империи (20.12.2026): доля производства колоний, уходящая в казну, —
+     * ступени 0…50 по десять. Правит свою империю в идущей партии.
+     */
+    @PostMapping("/{gameId}/tax")
+    public GameDetailsDto tax(@PathVariable UUID gameId, @Valid @RequestBody TaxRequest request) {
+        return gameService.setTaxRate(gameId, request.rate(), request.accessToken());
+    }
+
+    /** Старт игры: свободные слоты добираются ИИ-игроками до восьми — п. 3.2; готовность всех — условие (20.12.2026). */
     @PostMapping("/{gameId}/start")
     public GameDetailsDto startGame(@PathVariable UUID gameId,
                                     @Valid @RequestBody StartGameRequest request) {
@@ -397,7 +454,8 @@ public class GameController {
     @DeleteMapping("/{gameId}/admin")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteByAdmin(@PathVariable UUID gameId, @AccountToken String accountToken) {
-        accountService.requireAdmin(accountToken);
+        // Удаление — только у роли администратора, не у отца-основателя (25.10.2026).
+        accountService.requireOwner(accountToken);
         gameService.deleteByAdmin(gameId);
     }
 }

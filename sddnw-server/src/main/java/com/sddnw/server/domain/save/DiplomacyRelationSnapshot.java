@@ -19,6 +19,13 @@ public record DiplomacyRelationSnapshot(
         List<DiplomacyTreaty> treaties,
         Integer metTurn,
         /** Знакомство действует — п. 15; {@code null} в старых слепках, и тогда «да». */
-        Boolean inContact
+        Boolean inContact,
+        /** Память о последнем предложении договора и обмена (ProposalMemoryRules); в старых слепках пусто. */
+        Integer treatyAskedTurn,
+        Integer treatyAskedTrust,
+        Boolean treatyAskedAccepted,
+        Integer exchangeAskedTurn,
+        Integer exchangeAskedTrust,
+        Boolean exchangeAskedAccepted
 ) {
 }

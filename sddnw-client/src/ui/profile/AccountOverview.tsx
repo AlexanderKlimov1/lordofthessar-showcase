@@ -64,6 +64,8 @@ export function AccountOverview() {
   const rows: { label: string; value: string }[] = [
     { label: t('profile.account.code'), value: account.playerCode !== undefined ? `#${account.playerCode}` : '—' },
     { label: t('profile.account.role'), value: account.roleLabel },
+    // Ступень доступа (ролевая модель, 25.10.2026): что открыто в игре.
+    ...(account.tierLabel ? [{ label: t('profile.account.tier'), value: account.tierLabel }] : []),
     { label: t('profile.account.email'), value: guest ? t('profile.account.noEmail') : account.email ?? account.login },
     {
       label: t('profile.account.created'),

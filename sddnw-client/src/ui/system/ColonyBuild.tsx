@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { gameApi } from '../../api/client';
 import type { Colony, ColonyProject, Planet } from '../../api/types';
 import { selectSelf, useGameStore } from '../../state/gameStore';
 import { ColonyBuildScreen } from './ColonyBuildScreen';
 import { ColonyBuyDialog } from './ColonyBuyDialog';
+import { TemplatePicker } from './TemplatePicker';
+import { useQuickBuildHotkeys, type QuickBuild } from './useBuildHotkeys';
 import { buyState } from '../colonies/BuyCoin';
 import { ColonyQueue } from './ColonyQueue';
-import { turnsLeft } from './colonyRules';
+import { STORAGE, housingGrowthK, switchLoss, turnsLeft, usesStorage } from './colonyRules';
+import { SwitchWarning } from './SwitchWarning';
 import { t, tf, useT } from '../../i18n';
 import { Figure } from '../Figure';
 import { figureLabelClass } from '../accent';
@@ -51,6 +54,13 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
    */
   const [selectedQueue, setSelectedQueue] = useState<number | null>(null);
   const [buying, setBuying] = useState(false);
+  // Окно «заложить порядок стройки» (21.10.2026): зовут его и ряд значков, и окно стройки.
+  const [templating, setTemplating] = useState(false);
+  /**
+   * Смена стройки, ждущая согласия игрока (22.10.2026): запас при смене переходит не целиком, и
+   * сколько пропадёт, игрок видит до нажатия (`SwitchWarning`).
+   */
+  const [switching, setSwitching] = useState<{ to: string; toName: string; run: () => void } | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Пропущенное из шаблона стройки — пункт 97; гаснет со следующим действием.
   useT();
@@ -63,6 +73,12 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
     setSelectedQueue(null);
     setError(null);
   }, [planet.id]);
+
+  // H, F, S — дома, грузовой флот и шпион наверх очереди (21.10.2026). Хук стоит до раннего выхода:
+  // хуки не зовут после условия; обработчик берётся по ссылке, назначенной ниже.
+  const quick = useRef<(project: QuickBuild) => void>(() => undefined);
+  const onQuick = useCallback((project: QuickBuild) => quick.current(project), []);
+  useQuickBuildHotkeys(own && !!colony && !buying && !templating, onQuick);
 
   if (!colony) {
     return null;
@@ -87,7 +103,25 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
       .finally(() => setSaving(false));
   };
 
+  /**
+   * Сменит ли действие текущую стройку с потерей запаса — тогда сперва предупреждение. Колония на
+   * бесконечной стройке (дома, товары, накопление) берёт поставленное в очередь сразу на стапель, и
+   * это тоже смена.
+   */
+  const guard = (to: string, toName: string, run: () => void) => {
+    if (switchLoss(colony, to) > 0) {
+      setSwitching({ to, toName, run });
+    } else {
+      run();
+    }
+  };
+  const endlessNow = colony.projectCode === 'HOUSING' || colony.projectCode === 'TRADE_GOODS'
+    || colony.projectCode === STORAGE;
+
   const choose = (project: ColonyProject, keepCurrent?: boolean) =>
+    guard(project.code, project.name, () => chooseNow(project, keepCurrent));
+
+  const chooseNow = (project: ColonyProject, keepCurrent?: boolean) =>
     act(
       () => gameApi.setProject(game!.id, planet.id, credentials!.accessToken, project.code, keepCurrent),
       // Перестановка перетаскиванием окна не закрывает: игрок ещё правит очередь.
@@ -103,6 +137,10 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
     * а кнопка «в конец очереди» дописывает в хвост.
     */
   const enqueue = (project: ColonyProject, top?: boolean, at?: number) =>
+    (endlessNow ? (run: () => void) => guard(project.code, project.name, run) : (run: () => void) => run())(
+      () => enqueueNow(project, top, at));
+
+  const enqueueNow = (project: ColonyProject, top?: boolean, at?: number) =>
     act(async () => {
       const placed = await gameApi.enqueueProject(game!.id, planet.id, credentials!.accessToken,
         project.code, top);
@@ -120,6 +158,29 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
       }
       return gameApi.moveInQueue(game!.id, planet.id, credentials!.accessToken, last, at);
     });
+
+  quick.current = (code: QuickBuild) => {
+    const project = colony.available.find((one) => one.code === code);
+    if (!project) {
+      setError(t('build.quick.unavailable', { name: t(`build.quick.${code}` as const) }));
+      return;
+    }
+    // В окне стройки клавиши те же: наверх очереди, как у приказа из списка колоний. Нажатия идут
+    // ЦЕПОЧКОЙ (`pending`): H и F подряд иначе столкнулись бы на версии планеты.
+    const run = () => gameApi.enqueueProject(game!.id, planet.id, credentials!.accessToken, project.code, true)
+      .then(updatePlanet)
+      .catch((failure: Error) => setError(failure.message));
+    setError(null);
+    const queueIt = () => {
+      pending.current = pending.current.then(run, run);
+    };
+    // На бесконечной стройке поставленное встаёт на стапель — это смена, и о потере предупреждаем.
+    if (endlessNow) {
+      guard(project.code, project.name, queueIt);
+    } else {
+      queueIt();
+    }
+  };
 
   /**
    * Выкуп идёт своей дорогой: он тратит казну, а казна — состояние игрока, и клиент
@@ -149,13 +210,14 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
 
   /**
    * Снять текущую стройку (07.10.2026): на стапель встаёт первое из очереди — тот же запрос,
-   * что у «▸», без возврата прежней в очередь; при пустой очереди — товары. Окно стройки при
-   * этом не закрывается: игрок правит очередь.
+   * что у «▸», без возврата прежней в очередь; при пустой очереди — накопление (21.10.2026; прежде
+   * товары): вложенное остаётся в запасе. Окно стройки при этом не закрывается: игрок правит очередь.
    */
   const dropCurrent = () => {
     const next = colony.queue[0];
-    act(() => gameApi.setProject(game!.id, planet.id, credentials!.accessToken,
-      next ? next.code : 'TRADE_GOODS'));
+    const storageName = colony.available.find((one) => one.code === STORAGE)?.name ?? STORAGE;
+    guard(next ? next.code : STORAGE, next ? next.name : storageName,
+      () => act(() => gameApi.setProject(game!.id, planet.id, credentials!.accessToken, next ? next.code : STORAGE)));
   };
 
   const dequeue = (index: number) =>
@@ -195,7 +257,8 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
 
   return (
     <section className="flex min-h-0 flex-1 flex-col border border-space-700 bg-space-950/60">
-      <div className="border-b border-space-800 px-2 py-1 text-20 uppercase tracking-[0.2em] text-ink-dim">
+      <div className="border-b border-space-800 px-2 py-1 text-20 uppercase tracking-[0.2em] text-ink-dim"
+           title={own ? t('build.quick.hint') : undefined}>
         {t('build.title')}
       </div>
 
@@ -220,7 +283,7 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
             {colony.projectName ?? t('build.nothing')}
           </span>
           <BuildHeadline colony={colony} />
-          <span className={figureLabelClass('value')}>{progress(colony)}</span>
+          <span className={figureLabelClass('value')}>{progress(planet, colony)}</span>
           {colony.projectCost ? (
             <div className="h-1.5 w-full bg-space-700" aria-hidden>
               <div className="h-full bg-accent"
@@ -261,7 +324,7 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
           */
           // Ряд кнопок — на всю ширину панели, кнопки вдвое крупнее (09.10.2026, решение хозяина проекта).
           <span className="mt-auto grid w-full auto-cols-fr grid-flow-col gap-2">
-            <ToolButton label={t('build.change')} onClick={() => setPicking(true)}>
+            <ToolButton label={t('build.change')} tutorial="colony-build" onClick={() => setPicking(true)}>
               <path d="M4 20h4L19 9l-4-4L4 16Z" /><path d="m13.5 6.5 4 4" />
             </ToolButton>
             <ToolButton
@@ -277,6 +340,10 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
               caption={colony.buyCost === undefined ? undefined : t('common.credits', { n: colony.buyCost })}
             >
               <ellipse cx="12" cy="7" rx="7" ry="2.6" /><path d="M5 7v5c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V7" /><path d="M5 12v5c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6v-5" />
+            </ToolButton>
+            {/* Порядок стройки — сохранённый шаблон записи в очередь этой колонии (21.10.2026). */}
+            <ToolButton label={t('build.template') + ' — ' + t('build.template.hint')} onClick={() => setTemplating(true)}>
+              <path d="M9 6h11M9 12h11M9 18h11" /><path d="M4 6h.01M4 12h.01M4 18h.01" strokeWidth={2.6} />
             </ToolButton>
             <ToolButton label={t('buildScreen.repeat') + ' — ' + t('buildScreen.repeat.title')} pressed={colony.repeatBuild}
                         onClick={() => buildMode({ repeatBuild: !colony.repeatBuild })}>
@@ -307,8 +374,25 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
           onDropCurrent={dropCurrent}
           onMove={move}
           onBuy={() => setBuying(true)}
+          onTemplate={() => setTemplating(true)}
           // Пришли из списка колоний ради стройки — туда и возвращаемся.
           onClose={() => (useGameStore.getState().colonyBuildDirect ? setOpenedColony(null) : setPicking(false))}
+        />
+      ) : null}
+
+      {templating ? <TemplatePicker planet={planet} onClose={() => setTemplating(false)} /> : null}
+      {switching ? (
+        <SwitchWarning
+          from={colony.projectName ?? ''}
+          to={switching.toName}
+          stored={colony.storedPoints}
+          loss={switchLoss(colony, switching.to)}
+          onCancel={() => setSwitching(null)}
+          onConfirm={() => {
+            const run = switching.run;
+            setSwitching(null);
+            run();
+          }}
         />
       ) : null}
 
@@ -334,8 +418,10 @@ export function ColonyBuild({ planet, own }: { planet: Planet; own: boolean }) {
  * Кнопка-значок панели стройки — редизайн колонии (07.10.2026). Подпись — во всплывающей
  * подсказке и для читалки; у выкупа рядом цена, потому что её решают глазами.
  */
-function ToolButton({ label, children, onClick, disabled = false, pressed, caption }: {
+function ToolButton({ label, children, onClick, disabled = false, pressed, caption, tutorial }: {
   label: string;
+  /** Метка для указки обучения (26.10.2026). */
+  tutorial?: string;
   children: ReactNode;
   onClick: () => void;
   disabled?: boolean;
@@ -350,6 +436,7 @@ function ToolButton({ label, children, onClick, disabled = false, pressed, capti
       aria-label={label}
       aria-pressed={pressed}
       disabled={disabled}
+      data-tutorial={tutorial}
       onClick={onClick}
       className={'flex h-20 items-center justify-center gap-2 rounded border px-3 text-24 '
         + (pressed ? 'border-accent bg-space-700 text-accent shadow-inner ' : 'border-space-600 bg-space-900 text-ink hover:border-accent hover:text-accent ')
@@ -373,6 +460,9 @@ function BuildHeadline({ colony }: { colony: Colony }) {
   if (!colony.projectCode) {
     return null;
   }
+  if (colony.projectCode === STORAGE) {
+    return <KeyFigure label={t('key.storage')} value={String(colony.storedPoints)} />;
+  }
   if (colony.projectCost === undefined) {
     return colony.projectCode === 'HOUSING'
       ? <KeyFigure label={t('key.housing')} value={`+${colony.housingBonusPercent ?? 0}%`} />
@@ -390,15 +480,37 @@ function BuildHeadline({ colony }: { colony: Colony }) {
  * Сколько осталось: у здания — вложенное и срок, у домов и товаров — их отдача,
  * потому что они не заканчиваются.
  */
-const progress = (colony: Colony): ReactNode => {
+const progress = (planet: Planet, colony: Colony): ReactNode => {
   const value = (n: number) => <Figure accent="value">{n}</Figure>;
   if (!colony.projectCode) {
     return tf('build.wasted', { n: value(colony.production) });
   }
+  if (colony.projectCode === STORAGE) {
+    return tf('build.storage', { n: value(colony.production) });
+  }
+  // Стройка не из запаса (дома, товары, шпион) — запас лежит нетронутым, и сказать о нём надо
+  // здесь же: иначе игрок решит, что накопленное пропало (21.10.2026).
+  const kept = !usesStorage(colony.projectCode) && colony.storedPoints > 0
+    ? <> · {tf('build.storedKept', { n: value(colony.storedPoints) })}</>
+    : null;
   if (colony.projectCost === undefined) {
-    return colony.projectCode === 'HOUSING'
-      ? tf('build.housing', { n: value(colony.housingBonusPercent ?? 0) })
-      : tf('build.tradeGoods', { n: value(Math.floor(colony.production / 2)) });
+    return (
+      <>
+        {colony.projectCode === 'HOUSING'
+          // Прирост колонии и доля домов в нём (23.10.2026): процент рождаемости сам по себе не говорит,
+          // сколько жителей дома дадут за ход.
+          ? tf('build.housingGrowth', {
+              n: value(colony.housingBonusPercent ?? 0),
+              growth: value(colony.growthK),
+              extra: value(housingGrowthK(planet, colony)),
+            })
+          : tf('build.tradeGoods', { n: value(Math.floor(colony.production / 2)) })}
+        {kept}
+      </>
+    );
+  }
+  if (kept) {
+    return <>{tf('build.progressShort', { points: value(colony.projectPoints), cost: value(colony.projectCost) })}{kept}</>;
   }
   if (colony.production <= 0) {
     return tf('build.noProduction', { points: value(colony.projectPoints), cost: value(colony.projectCost) });
@@ -426,7 +538,8 @@ function BuildNudges({
   colony: Colony;
   onSettle: (base: ColonyProject) => void;
 }) {
-  const idle = colony.projectCode === 'TRADE_GOODS' || colony.projectCode === 'HOUSING';
+  const idle = colony.projectCode === 'TRADE_GOODS' || colony.projectCode === 'HOUSING'
+    || colony.projectCode === STORAGE;
   const base = colony.available.find((project) => project.code === 'COLONY_BASE');
   const queued = colony.queue.some((project) => project.code === 'COLONY_BASE');
   if (idle && base && !queued) {

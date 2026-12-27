@@ -17,7 +17,7 @@ import surfaceDesert from '../../assets/surfaces/desert-mars-rocknest.webp';
 import surfaceGaia from '../../assets/surfaces/gaia-alpine-meadow.webp';
 import surfaceOcean from '../../assets/surfaces/ocean-cape-hatteras.webp';
 import surfaceRadiated from '../../assets/surfaces/radiated-lava-plain.webp';
-import surfaceSwamp from '../../assets/surfaces/swamp-bald-cypress.webp';
+import surfaceSwamp from '../../assets/surfaces/swamp-okefenokee-sunset.webp';
 import surfaceTerran from '../../assets/surfaces/terran-comanche-prairie.webp';
 import surfaceToxic from '../../assets/surfaces/toxic-travertine-terraces.webp';
 import surfaceTundra from '../../assets/surfaces/tundra-soda-butte-valley.webp';

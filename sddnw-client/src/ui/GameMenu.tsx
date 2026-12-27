@@ -10,8 +10,6 @@ import { hotkeyLabel, useHotkeys } from './hotkeys';
 import { fullscreenSupported, toggleFullscreen, useFullscreen } from './fullscreen';
 import { t, useT } from '../i18n';
 import { GameIcon } from './panelIcons';
-import { SoundControls } from './SoundControls';
-import { AdminWatchEye } from './AdminWatchEye';
 import { InviteLink } from './invite/InviteLink';
 import { VacationChoice } from './invite/VacationChoice';
 
@@ -42,6 +40,8 @@ interface GameMenuProps {
   onRegister: () => void;
   /** Сообщить о проблеме — field-backlog, пункт 157; окно рисует `App`. */
   onReport: () => void;
+  /** Новая задача трекера `/issues` — только зарегистрированным (25.10.2026). */
+  onIssue?: () => void;
   /** Итоги оконченной партии — field-backlog, пункт 33; сцену рисует `App`. */
   onEnding: () => void;
   /** Поражение признано (пункт 81): `App` показывает сцену конца с ответом сервера. */
@@ -75,11 +75,12 @@ export const toggleGameMenu = (): void => toggleListeners.forEach((listener) => 
  * Подсказка о сохранении и ошибка действия показываются НАД полосой: места в самой полосе
  * нет, а терять их нельзя — других мест для них внутри партии не осталось.
  */
-export function GameMenu({ onLeave, onLoad, onStudents, onPreferences, onRegister, onReport, onEnding, onConceded }: GameMenuProps) {
+export function GameMenu({ onLeave, onLoad, onStudents, onPreferences, onRegister, onReport, onIssue, onEnding, onConceded }: GameMenuProps) {
   const game = useGameStore((state) => state.game);
   const credentials = useGameStore((state) => state.credentials);
   const lastError = useGameStore((state) => state.lastError);
   const setError = useGameStore((state) => state.setError);
+  const setOverlay = useGameStore((state) => state.setOverlay);
   const [open, setOpen] = useState(false);
   // Раскладка спрашивается хуком: переназначенная клавиша обязана появиться в списке сразу.
   const keys = useHotkeys();
@@ -239,13 +240,11 @@ export function GameMenu({ onLeave, onLoad, onStudents, onPreferences, onRegiste
         {t('gameMenu.game')}
       </button>
       {/*
-        Значок звука и око наблюдения — под «Игрой» (07.10.2026, решение хозяина проекта), а не
-        в углу поверх галактики. Ряд мелкий, чтобы полоса почти не росла в высоту.
+        Название партии — под «Игрой» (05.11.2026, решение хозяина проекта); звук и око наблюдения, стоявшие здесь
+        с 07.10.2026, переехали на правую панель над кнопкой хода. Ряд мелкий, чтобы полоса почти не росла.
       */}
-      <div className="flex h-5 items-center gap-2 pb-0.5">
-        {/* Музыка — скрипичным ключом, эффекты — динамиком, у каждого свой ползунок (09.10.2026). */}
-        <SoundControls />
-        <AdminWatchEye inline />
+      <div className="h-5 max-w-[14rem] truncate pb-0.5 text-12 text-ink-dim" title={game?.name}>
+        {game?.name}
       </div>
 
       {open ? (
@@ -279,6 +278,11 @@ export function GameMenu({ onLeave, onLoad, onStudents, onPreferences, onRegiste
             <MenuItem onClick={run(onLoad)}>{t('gameMenu.load')}</MenuItem>
           )}
           {/*
+            Реплей партии — п. 10 (21.12.2026): файл на локальную машину и подъём с любого
+            хода. Стоит рядом с сохранением: это тоже способ забрать и вернуть партию.
+          */}
+          <MenuItem onClick={run(() => setOverlay('replay'))}>{t('gameMenu.replay')}</MenuItem>
+          {/*
             Настройки игрока — п. 11.1: раскладка горячих клавиш. Пункт стоит и здесь, и в
             главном меню, потому что настройки принадлежат УЧЁТНОЙ ЗАПИСИ, а не партии:
             клавишу переназначают тогда, когда она помешала, то есть посреди игры, и ради
@@ -288,9 +292,12 @@ export function GameMenu({ onLeave, onLoad, onStudents, onPreferences, onRegiste
           {game?.status === 'FINISHED' ? (
             <MenuItem onClick={run(onEnding)}>{t('gameMenu.ending')}</MenuItem>
           ) : null}
+          {/*
+            «Настройки» отдельным пунктом сняты (05.11.2026, решение хозяина проекта): они открывали тот же личный
+            кабинет, только на разделе звука, — все настройки и так лежат в нём группой «Настройки». Короткий путь к
+            ним — шестерёнка над кнопкой хода.
+          */}
           <MenuItem onClick={run(() => onPreferences())}>{t('gameMenu.preferences')}</MenuItem>
-          {/* Настройки (07.10.2026, решение хозяина проекта): звук и размер текста живут в кабинете. */}
-          <MenuItem onClick={run(() => onPreferences('sound'))}>{t('gameMenu.settings')}</MenuItem>
           {/* Полный экран (пункт 189): F11 держит браузер, поэтому свой пункт и своя клавиша. */}
           {fullscreenSupported() ? (
             <MenuItem onClick={run(toggleFullscreen)}>
@@ -298,6 +305,9 @@ export function GameMenu({ onLeave, onLoad, onStudents, onPreferences, onRegiste
             </MenuItem>
           ) : null}
           <MenuItem onClick={run(onReport)}>{t('problem.open')}</MenuItem>
+          {onIssue && readAccount()?.account.role !== 'GUEST' ? (
+            <MenuItem onClick={run(onIssue)}>{t('issues.newFromGame')}</MenuItem>
+          ) : null}
           <MenuItem onClick={run(onLeave)}>{t('gameMenu.quit')}</MenuItem>
           {/*
             Покинуть партию людей — backlog-promo, пункт 11: империю поведёт ИИ, и партия

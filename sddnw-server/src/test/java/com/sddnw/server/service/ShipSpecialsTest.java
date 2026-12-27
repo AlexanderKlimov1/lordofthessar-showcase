@@ -135,10 +135,14 @@ class ShipSpecialsTest {
         assertThat(catalog.component("phasing-cloak").amount(ShipEffectType.PHASING)).isEqualTo(10);
         assertThat(catalog.component("stasis-field").amount(ShipEffectType.STASIS)).isEqualTo(3);
         assertThat(designRules.bioBombs(List.of(new ShipDesignRules.Item(catalog.component("death-spores"), 3))))
-                .containsExactly(10, 10, 10);
-        assertThat(designRules.bioBombs(List.of(one("bio-terminator")))).containsExactly(20);
+                .containsExactly(100, 100, 100);
+        assertThat(designRules.bioBombs(List.of(one("bio-terminator")))).containsExactly(200);
         // Споры урона не дают: в бомбовый залп они не входят.
         assertThat(designRules.bombSalvo(List.of(one("death-spores")))).isZero();
+        // По планете бьют бомбы и ракеты, лучи и снаряды — нет (16.10.2026, бомбит весь флот похода).
+        assertThat(designRules.bombSalvo(List.of(new ShipDesignRules.Item(catalog.component("nuclear-missile"), 3))))
+                .isEqualTo(24);
+        assertThat(designRules.bombSalvo(List.of(one("laser-cannon"), one("mass-driver")))).isZero();
         // Медицина жертвы: микробиотика вдвое, антидот вчетверо.
         assertThat(BombardmentRules.bioChancePercent(20, List.of())).isEqualTo(20);
         assertThat(BombardmentRules.bioChancePercent(20, List.of(PopulationCalculator.MICROBIOTICS))).isEqualTo(10);

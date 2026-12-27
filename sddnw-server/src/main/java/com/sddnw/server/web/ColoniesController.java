@@ -1,6 +1,8 @@
 package com.sddnw.server.web;
 
 import com.sddnw.server.dto.PlanetDto;
+import com.sddnw.server.dto.BuildNowRequest;
+import com.sddnw.server.dto.BuyProjectsRequest;
 import com.sddnw.server.dto.QueueProjectsRequest;
 import com.sddnw.server.service.PlanetService;
 import jakarta.validation.Valid;
@@ -41,5 +43,26 @@ public class ColoniesController {
     public List<PlanetDto> enqueueAll(@PathVariable UUID gameId,
                                       @Valid @RequestBody QueueProjectsRequest request) {
         return planetService.enqueueAll(gameId, request);
+    }
+
+    /** Изученное здание — текущей стройкой всем колониям, где оно по силам (сцена прорыва, «К постройке»). */
+    @PostMapping("/build-now")
+    public List<PlanetDto> buildNow(@PathVariable UUID gameId, @Valid @RequestBody BuildNowRequest request) {
+        return planetService.buildNowEverywhere(gameId, request);
+    }
+
+    /**
+     * «Расстановка по умолчанию» всем колониям разом (25.10.2026, решение хозяина проекта): та же кнопка, что у одной
+     * колонии, — групповая, в шапке сцены «Колонии».
+     */
+    @PostMapping("/jobs/minimal")
+    public List<PlanetDto> minimalJobsAll(@PathVariable UUID gameId, @AccessToken String accessToken) {
+        return planetService.minimalJobsAll(gameId, accessToken);
+    }
+
+    /** Выкуп стройки выделенным колониям — все или ни одной (п. 10). */
+    @PostMapping("/buy")
+    public List<PlanetDto> buyAll(@PathVariable UUID gameId, @Valid @RequestBody BuyProjectsRequest request) {
+        return planetService.buyAll(gameId, request);
     }
 }

@@ -16,12 +16,15 @@ import jakarta.validation.constraints.Size;
  *
  * @param challengeId     номер вопроса, полученного у {@code GET /api/auth/challenge}
  * @param challengeAnswer ответ на него — числом или словом, как в вопросе
+ * @param acceptPrivacy   согласие с политикой конфиденциальности — без него запись не заводится;
+ *                        проверяет {@code AccountService}, чтобы отказ назвал причину словами
  */
 public record RegisterRequest(
         @NotBlank @Email @Size(max = 255) String email,
         @NotBlank @Size(max = 64) String name,
         @NotBlank @Size(min = 8, max = 100) String password,
         @Size(max = 64) String challengeId,
-        @Size(max = 32) String challengeAnswer
+        @Size(max = 32) String challengeAnswer,
+        Boolean acceptPrivacy
 ) {
 }

@@ -10,6 +10,9 @@ import { t, useT, type Key } from '../../i18n';
 import { ActionError } from '../feedback/ActionError';
 import { bondRefusal, useBoundEmpires } from '../diplomacy/useBoundEmpires';
 import { readRevealGalaxy } from '../../state/settings';
+import { ColonyOrderChoice, colonyOrderParams, useColonyOrder } from './ColonyOrderChoice';
+import { TransferDialog } from './TransferDialog';
+import { useWindowDrag } from '../useWindowDrag';
 
 /**
  * Экран звёздной системы — состав планет по п. 4.1, разметкой окна «Star System» MOO II.
@@ -45,6 +48,11 @@ import { readRevealGalaxy } from '../../state/settings';
  * Неразведанная система (п. 15) показывается пустой: о ней известны только положение и
  * цвет звезды. Отсюда в неё отправляется шпион — вылазка открывает состав системы и
  * знакомит с хозяевами её колоний.
+ *
+ * Свои колонии здесь же обмениваются жителями тащением — п. 8 (21.12.2026): зажатая
+ * колония тянется до другой своей колонии, и над ней открывается окно переноса с готовой
+ * целью. Внутри системы это бесплатно и мгновенно — правило MOO II, те же тарифы, что у
+ * переноса из списка колоний.
  */
 export function SystemScreen() {
   const system = useGameStore((state) => state.openedSystem);
@@ -67,6 +75,7 @@ export function SystemScreen() {
   const [selectedPlanetId, setSelectedPlanetId] = useState<string | null>(null);
   const [colonizing, setColonizing] = useState(false);
   const settling = useRef(false);
+  const [order] = useColonyOrder();
   const [invading, setInvading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   /*
@@ -76,6 +85,18 @@ export function SystemScreen() {
   */
   const [hovered, setHovered] = useState<{ planetId: string; side: FieldSide } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /*
+    Окно переноса жителей (п. 8): открывается тащением по схеме — зажатая своя колония
+    тянется до другой своей колонии. Пара «источник + цель» нужна сразу: окно показывает
+    лимиты выбранной цели, а не той, что окажется в списке.
+  */
+  const [transfer, setTransfer] = useState<{ from: Planet; to: Planet } | null>(null);
+  /*
+    Окно тащится за заголовок поверх карты галактики (21.12.2026, просьба хозяина проекта):
+    заглянуть под окно на карту, не закрывая системы, — то, для чего в оригинале окно
+    сдвигали мышью.
+  */
+  const drag = useWindowDrag();
   useT();
 
   const close = () => setOpenedSystem(null);
@@ -88,6 +109,7 @@ export function SystemScreen() {
     setHovered(null);
     setError(null);
     setNotice(null);
+    setTransfer(null);
   }, [system?.id]);
 
   // Закрытие по Esc — экран модальный и перекрывает карту. Очередь открытых экранов
@@ -147,6 +169,16 @@ export function SystemScreen() {
   );
   const troops = invader ? Math.floor(invader.population / 2) : 0;
 
+  /*
+    Тащение жителей (п. 8): свои колонии этой системы — кандидаты источника и цели.
+    Источник обязан иметь кого отдать (одного жителя колония не отпускает), цель —
+    принимать: обе роли достаются только колониям, не заставам.
+  */
+  const ownColonies = system.planets.filter(
+    (planet) => planet.ownerPlayerId === self?.id && planet.colony !== undefined,
+  );
+  const donors = ownColonies.filter((planet) => planet.population > 1);
+
   const invade = () => {
     if (!game || !credentials || !invader || !selected) {
       return;
@@ -199,7 +231,7 @@ export function SystemScreen() {
     setError(null);
     const done = settler
       // Высадка меняет и флот, и карту: корабль уходит из состава, на планете колония (п. 4.1).
-      ? gameApi.colonizeWithFleet(game.id, settler.id, credentials.accessToken, target.id)
+      ? gameApi.colonizeWithFleet(game.id, settler.id, credentials.accessToken, target.id, colonyOrderParams(order))
           .then(() => Promise.all([
             gameApi.getFleet(game.id, credentials.accessToken),
             gameApi.getMap(game.id, credentials.accessToken, readRevealGalaxy()),
@@ -214,7 +246,8 @@ export function SystemScreen() {
             }
             setNotice(t('landing.colonized', { name: target.name }));
           })
-      : gameApi.colonize(game.id, base!.id, credentials.accessToken, target.id).then(updateSystem);
+      : gameApi.colonize(game.id, base!.id, credentials.accessToken, target.id, colonyOrderParams(order))
+          .then(updateSystem);
     done
       .catch((failure: Error) => setError(failure.message))
       .finally(() => {
@@ -234,7 +267,11 @@ export function SystemScreen() {
       прозрачная подложка перехватывала бы клики по карте, и открытая система запирала бы
       галактику — в оригинале же по карте можно возить и открывать соседнюю звезду, не
       закрывая окна.
+
+      Окно переноса (п. 8) стоит РЯДОМ с подложкой, а не внутри неё: подложка глухая к
+      нажатиям, и окно, попав в неё, перестало бы нажиматься вовсе.
     */
+    <>
     <div className="pointer-events-none absolute inset-0 z-30 p-3">
       {/*
         ОКНО ЗАДАЁТ СХЕМЕ РАЗМЕР, А НЕ СХЕМА ОКНУ. Высота окна взята у оригинала (57 % экрана),
@@ -257,8 +294,11 @@ export function SystemScreen() {
         панели и три четверти высоты: в 55 % от 768 точек карточка планеты рвалась на три
         десятка строк и срезалась снизу. Карта при этом видна ниже окна, как и прежде.
       */}
-      <div className="panel pointer-events-auto flex h-[min(57vh,40rem)] w-[min(55vw,58rem)] flex-col overflow-auto max-lg:h-[min(75vh,40rem)] max-lg:w-[calc(100vw-20.5rem)]">
-        <SystemHeader system={system} />
+      <div
+        className="panel pointer-events-auto flex h-[min(57vh,40rem)] w-[min(55vw,58rem)] flex-col overflow-auto max-lg:h-[min(75vh,40rem)] max-lg:w-[calc(100vw-20.5rem)]"
+        style={{ transform: `translate(${drag.offset.x}px, ${drag.offset.y}px)` }}
+      >
+        <SystemHeader system={system} onDragStart={drag.onHeaderPointerDown} dragging={drag.dragging} />
 
         {/* Поле схемы: карточка планеты всплывает поверх него в верхнем углу, как в MOO II. */}
         <div className="relative min-h-0 flex-1 border border-space-700 bg-space-950/60">
@@ -269,6 +309,17 @@ export function SystemScreen() {
             onOpen={(planetId) => (settleTarget(planetId) ? pickPlanet(planetId) : openColony(planetId))}
             onHover={(planetId, side) =>
               setHovered(planetId ? { planetId, side } : null)}
+            drag={{
+              // Зажимается своя колония, откуда есть кого везти: одного жителя колонии
+              // не отпустят и из списка колоний (п. 4.1.1), и тащение не должно обещать его.
+              canDrag: (planet) =>
+                planet.ownerPlayerId === self?.id && planet.colony !== undefined && planet.population > 1,
+              // Отпускается на свою колонию: застава (без колонии) жителей не принимает,
+              // и кольцо «сюда можно» ей не рисуется.
+              canDrop: (from, to) =>
+                to.ownerPlayerId === self?.id && to.id !== from.id && to.colony !== undefined,
+              drop: (from, to) => setTransfer({ from, to }),
+            }}
           />
           <PlanetInfo
             planet={system.planets.find((planet) => planet.id === hovered?.planetId) ?? null}
@@ -301,15 +352,40 @@ export function SystemScreen() {
           onInvade={invade}
           onColonize={() => colonize()}
           unexplored={!system.explored}
+          // Тащение (п. 8): есть колония, откуда везти, и колония, куда приехать.
+          transferable={ownColonies.length > 1 && donors.length > 0}
           onClose={close}
         />
       </div>
     </div>
+
+    {/*
+      Окно переноса — п. 8: открылось тащением, цель уже выбрана и подставлена. После
+      отправки окно обновляет карту (`setMap` в самом окне), и открытая система получает
+      свежие населения обеих планет.
+    */}
+    {transfer ? (
+      <TransferDialog
+        from={transfer.from}
+        presetTargetId={transfer.to.id}
+        onClose={() => setTransfer(null)}
+      />
+    ) : null}
+    </>
   );
 }
 
 /** Заголовок окна: в MOO II он один на весь экран и стоит по центру. */
-function SystemHeader({ system }: { system: StarSystem }) {
+function SystemHeader({
+  system,
+  onDragStart,
+  dragging,
+}: {
+  system: StarSystem;
+  /** Зажатие на заголовке тащит окно системы поверх карты галактики (21.12.2026). */
+  onDragStart: (event: React.PointerEvent<HTMLElement>) => void;
+  dragging: boolean;
+}) {
   const specialStarReward = useGameStore((state) => state.map?.specialStarReward);
   return (
     /*
@@ -317,7 +393,10 @@ function SystemHeader({ system }: { system: StarSystem }) {
       System Nazin») и как у соседних окон игры. Прежде это была строка под чертой: в
       окне на полэкрана она терялась, и окно открывалось будто без заголовка.
     */
-    <h2 className="mx-auto mb-2 flex w-[70%] flex-none items-center justify-center gap-3 border border-space-600 bg-space-800 py-1 text-16 uppercase tracking-[0.3em]">
+    <h2
+      className={`mx-auto mb-2 flex w-[70%] flex-none items-center justify-center gap-3 border border-space-600 bg-space-800 py-1 text-16 uppercase tracking-[0.3em] touch-none select-none ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+      onPointerDown={onDragStart}
+    >
       <span
         className="inline-block h-3 w-3 rounded-full"
         style={{ backgroundColor: system.colorHex }}
@@ -365,6 +444,7 @@ function SystemFooter({
   onInvade,
   onColonize,
   unexplored,
+  transferable,
   onClose,
 }: {
   system: StarSystem;
@@ -389,6 +469,8 @@ function SystemFooter({
   onColonize: () => void;
   /** Система не разведана — п. 15: разведать её может только флот. */
   unexplored: boolean;
+  /** В системе есть две свои колонии с жителями — тащение переноса доступно (п. 8). */
+  transferable: boolean;
   onClose: () => void;
 }) {
   return (
@@ -398,11 +480,18 @@ function SystemFooter({
       ) : notice ? (
         <p className="text-11 text-accent">{notice}</p>
       ) : settler ? (
-        <p className="text-11 text-accent">{t('system.settler.hint')}</p>
+        <div>
+          <p className="text-11 text-accent">{t('system.settler.hint')}</p>
+          {/* Порядок стройки новой колонии выбирается до щелчка по планете (21.10.2026). */}
+          <ColonyOrderChoice kind="SHIP" className="mt-1" />
+        </div>
       ) : base ? (
-        <p className="text-11 text-accent">
-          {t('system.baseReady', { name: base.name })}
-        </p>
+        <div>
+          <p className="text-11 text-accent">
+            {t('system.baseReady', { name: base.name })}
+          </p>
+          <ColonyOrderChoice kind="BASE" className="mt-1" />
+        </div>
       ) : unexplored ? (
         <p className="text-11 text-ink-dim">
           {t('system.unexplored.hint')}{' '}
@@ -419,6 +508,12 @@ function SystemFooter({
           на самой схеме, а цвет звезды объясняет подсказка при наведении на звезду.
         */
         <p className="text-11 text-danger">{t('system.guarded', { monster: system.monster })}</p>
+      ) : transferable ? (
+        /*
+          Тихая подсказка про тащение (п. 8): стоит только там, где оно и работает — в системе
+          с двумя своими колониями, и только пока полоса пуста, без сообщений поважнее.
+        */
+        <p className="text-11 text-ink-dim">{t('system.drag.hint')}</p>
       ) : (
         <span />
       )}
@@ -455,7 +550,7 @@ function SystemFooter({
             {t('system.settle')}{selected && canSettle ? ` ${selected.name}` : ''}
           </button>
         ) : null}
-        <button type="button" className="link" onClick={onClose}>
+        <button type="button" className="link" data-tutorial="close-system" onClick={onClose}>
           {t('common.closeEsc')}
         </button>
       </div>

@@ -5,6 +5,7 @@ import { t, tf, useT } from '../../i18n';
 import { Figure } from '../Figure';
 import { figureLabelClass } from '../accent';
 import { hoverOnly, justTouched } from '../touch';
+import { switchKeptPoints } from '../system/colonyRules';
 
 /**
  * Монетка выкупа стройки в списке колоний — п. 10.
@@ -53,7 +54,10 @@ export type BuyState = 'ready' | 'poor' | 'paid' | 'nothing';
  * тем, что у неё есть цена и она уже набрана.
  */
 export const buyState = (colony: Colony, credits: number): BuyState => {
-  if (colony.projectCost !== undefined && colony.projectPoints >= colony.projectCost) {
+  // «Уже оплачено» честно лишь о запасе, переживающем конец хода (27.12.2026, жалоба хозяина
+  // проекта): начатая в этот ход смена стройки концом хода режет запас долей, и перестановка
+  // со склада прежде обещала бесплатную достройку, которой штраф не давал свершиться.
+  if (colony.projectCost !== undefined && switchKeptPoints(colony) >= colony.projectCost) {
     return 'paid';
   }
   if (colony.buyCost === undefined) {

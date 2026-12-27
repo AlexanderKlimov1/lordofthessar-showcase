@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Штраф за смену стройки берётся в конце хода, а не в момент смены (19.12.2026, жалоба игрока: смена
+        на «Накопление» и обратно тем же ходом съедала 80% запаса — списание должно жить концом хода).
+        Первая смена хода запоминает код стройки начала хода (`project_switch_from`, прежнее поле-отметка
+        `project_switch_paid` уходит: «уже заплатил» больше нет — платят один раз за ход, по итогу), а фаза
+        производства снимает его и взимает штраф, и только если стройка к концу хода действительно другая.
+        Пусто — в этот ход смены не было.
+    -->
+    <changeSet id="166-01-planet-switch-from" author="sddnw">
+        <addColumn tableName="planet">
+            <column name="project_switch_from" type="VARCHAR(64)"/>
+        </addColumn>
+        <dropColumn tableName="planet" columnName="project_switch_paid"/>
+    </changeSet>
+
+</databaseChangeLog>

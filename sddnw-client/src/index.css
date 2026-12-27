@@ -30,6 +30,13 @@
     --warn: 251 191 36;
     --good: 74 222 128;
     /*
+      ФИОЛЕТОВЫЙ — пометка «здание без эффекта на этой колонии» в очереди стройки (п. 19,
+      21.12.2026, требование хозяина проекта): такие строки не выбираются из списка заново,
+      но из прежних времён стоять в очереди могут. 9,6 : 1 на основном фоне, 8,2 : 1 на самой
+      светлой панели. Смысл строки назван и подсказкой строки — цвет не единственный вестник.
+    */
+    --violet: 196 168 244;
+    /*
       ЛАМПА — тёплый свет на столе игрока (атмосфера «спокойного вечера», 04.10.2026). Пара к
       `accent`: холодный свет космоса за окном и тёплый круг, в котором о нём думают. Цвет
       редкий НАРОЧНО — главная звезда знака, приглашение заставки, — иначе тепло станет фоном
@@ -568,4 +575,39 @@
   width: max(100%, 1.5rem);
   height: max(100%, 1.5rem);
   transform: translate(-50%, -50%);
+}
+
+/*
+  Указка обучения (26.10.2026, ui/tutorial/TutorialPointer.tsx): курсор подъезжает к цели снизу слева и щёлкает,
+  круг щелчка расходится; у двойного щелчка — второй круг следом. Цикл 2,4 с, повторяется, пока шаг не сделан.
+  При «меньше движения» классы не ставятся вовсе — курсор стоит на цели.
+*/
+.tutorial-cursor {
+  animation: tutorial-cursor 2.4s ease-in-out infinite;
+}
+
+.tutorial-click {
+  opacity: 0;
+  animation: tutorial-click 2.4s ease-out infinite;
+}
+
+.tutorial-click-second {
+  animation-delay: 0.22s;
+}
+
+@keyframes tutorial-cursor {
+  0% { transform: translate(-90px, 70px); opacity: 0; }
+  12% { opacity: 1; }
+  50% { transform: translate(0, 0); }
+  56% { transform: translate(0, 0) scale(0.88); }
+  62% { transform: translate(0, 0) scale(1); }
+  90% { transform: translate(0, 0); opacity: 1; }
+  100% { transform: translate(0, 0); opacity: 0; }
+}
+
+@keyframes tutorial-click {
+  0%, 54% { transform: scale(0.2); opacity: 0; }
+  58% { opacity: 0.95; }
+  80% { transform: scale(1.8); opacity: 0; }
+  100% { opacity: 0; }
 }

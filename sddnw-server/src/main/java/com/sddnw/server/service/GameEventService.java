@@ -2,10 +2,12 @@ package com.sddnw.server.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sddnw.server.domain.entity.PlayerLogEntity;
 import com.sddnw.server.domain.entity.TurnReportEntity;
 import com.sddnw.server.dto.GameEventDto;
 import com.sddnw.server.dto.TurnEventDto;
 import com.sddnw.server.dto.TurnReportDto;
+import com.sddnw.server.repository.PlayerLogRepository;
 import com.sddnw.server.repository.TurnReportRepository;
 import com.sddnw.server.web.error.ConflictException;
 import jakarta.annotation.PreDestroy;
@@ -70,15 +72,18 @@ public class GameEventService {
             });
 
     private final TurnReportRepository turnReportRepository;
+    private final PlayerLogRepository playerLogRepository;
     private final Messages messages;
     private final CatalogTexts catalogTexts;
     private final ObjectMapper objectMapper;
 
-    public GameEventService(TurnReportRepository turnReportRepository, ObjectMapper objectMapper,
+    public GameEventService(TurnReportRepository turnReportRepository,
+                            PlayerLogRepository playerLogRepository, ObjectMapper objectMapper,
                             Messages messages, CatalogTexts catalogTexts) {
         this.messages = messages;
         this.catalogTexts = catalogTexts;
         this.turnReportRepository = turnReportRepository;
+        this.playerLogRepository = playerLogRepository;
         this.objectMapper = objectMapper;
         heartbeats.scheduleWithFixedDelay(this::ping,
                 HEARTBEAT.toSeconds(), HEARTBEAT.toSeconds(), TimeUnit.SECONDS);
@@ -130,17 +135,59 @@ public class GameEventService {
      * <p>
      * Отчёт живёт в базе, а не только в событии, потому что подписка могла оборваться,
      * а игрок мог перезагрузить страницу: без записи он бы не узнал, что случилось.
+     * <p>
+     * Тем же проходом события ложатся в ЖУРНАЛ (п. 10, 21.12.2026): отчёт живёт один ход,
+     * а сцена «Журнал» и реплей партии показывают историю по ходам. Запись здесь, а не в
+     * отдельном событии после хода, чтобы журнал и отчёт не разошлись: копия одного и того
+     * же отчёта, той же транзакцией.
      */
     @Transactional
     public void storeReports(UUID gameId, List<UUID> playerIds, TurnReport report) {
         for (UUID playerId : playerIds) {
+            TurnReportDto shown = report.forPlayer(playerId);
             TurnReportEntity entity = turnReportRepository.findByPlayerId(playerId)
                     .orElseGet(TurnReportEntity::new);
             entity.setGameId(gameId);
             entity.setPlayerId(playerId);
             entity.setTurn(report.turn());
-            entity.setState(serialize(report.forPlayer(playerId)));
+            entity.setState(serialize(shown));
             turnReportRepository.save(entity);
+            storeLog(gameId, playerId, report.turn(), shown);
+        }
+    }
+
+    /** Одна страница истории: события хода игрока ложатся построчно в журнал (п. 10). */
+    private void storeLog(UUID gameId, UUID playerId, Integer turn, TurnReportDto report) {
+        List<PlayerLogEntity> rows = new java.util.ArrayList<>();
+        int seq = 0;
+        for (TurnEventDto event : report.events()) {
+            // События без ключа — рудименты отчётов старого формата: журналу их не показать.
+            if (event.key() == null) {
+                continue;
+            }
+            PlayerLogEntity row = new PlayerLogEntity();
+            row.setGameId(gameId);
+            row.setPlayerId(playerId);
+            row.setTurn(turn);
+            row.setSeq(seq++);
+            row.setCode(event.code());
+            row.setMsgKey(event.key());
+            row.setArgs(serializeArgs(event.args()));
+            row.setSystemId(event.systemId());
+            row.setPlanetId(event.planetId());
+            rows.add(row);
+        }
+        if (!rows.isEmpty()) {
+            playerLogRepository.saveAll(rows);
+        }
+    }
+
+    /** Подстановки события — списком строк в JSON, как лежат в отчёте хода. */
+    private String serializeArgs(List<String> args) {
+        try {
+            return args == null || args.isEmpty() ? null : objectMapper.writeValueAsString(args);
+        } catch (JsonProcessingException failure) {
+            throw new ConflictException("game.reportWrite", failure.getOriginalMessage());
         }
     }
 

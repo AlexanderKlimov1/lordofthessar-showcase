@@ -200,6 +200,16 @@ public class GameEntity {
     private Boolean adminWatched = Boolean.FALSE;
 
     /**
+     * Партия ПОДНЯТА из сохранения (21.12.2026, п. 20): галактика и империи уже есть — их
+     * поднял движок сохранений. Партия на двоих и больше собирается ЛОББИ, и её старту
+     * ({@code GameService.start}) запрещено генерировать галактику заново. В слепок поле
+     * не входит нарочно: поднявшая партия сама его ставит, а одиночная поднимается сразу
+     * идущей и лобби не видит.
+     */
+    @Column(name = "restored")
+    private Boolean restored = Boolean.FALSE;
+
+    /**
      * Партия поднята из файла — field-backlog, пункт 160: файл мог быть поправлен руками,
      * поэтому её итог не пишется в историю партий и в сравнения.
      */
@@ -221,6 +231,14 @@ public class GameEntity {
      */
     @Column(name = "tutorial", nullable = false)
     private Boolean tutorial = Boolean.FALSE;
+
+    /**
+     * Тестовая партия администратора (25.10.2026, миграция 162): при старте родная система переписывается под сверку
+     * формул с оригиналом ({@code GameService.testHomeSystem}). В слепок сохранения не входит нарочно: признак нужен
+     * только в миг старта.
+     */
+    @Column(name = "test_system")
+    private Boolean testSystem;
 
     /**
      * Партию можно смотреть со стороны — field-backlog, пункт 59 ({@code SpectatorService}).
@@ -334,6 +352,14 @@ public class GameEntity {
         return adminWatched;
     }
 
+    public Boolean getRestored() {
+        return restored;
+    }
+
+    public void setRestored(Boolean restored) {
+        this.restored = restored;
+    }
+
     public Boolean getImported() {
         return imported;
     }
@@ -356,6 +382,14 @@ public class GameEntity {
 
     public void setTutorial(Boolean tutorial) {
         this.tutorial = tutorial;
+    }
+
+    public Boolean getTestSystem() {
+        return testSystem;
+    }
+
+    public void setTestSystem(Boolean testSystem) {
+        this.testSystem = testSystem;
     }
 
     public Boolean getSpectators() {

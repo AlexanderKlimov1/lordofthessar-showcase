@@ -47,6 +47,8 @@ public class ResearchPhase implements TurnPhase {
     private final StewardService steward;
     /** Разведлаборатории флотов приносят очки исследований (п. 8, п. 9). */
     private final FleetService fleetService;
+    /** Активные порядки стройки колоний — здания, открытые прорывом (22.10.2026). */
+    private final ColonyService colonyService;
 
     public ResearchPhase(ResearchService researchService,
                          AiEmpireService aiEmpireService,
@@ -54,7 +56,9 @@ public class ResearchPhase implements TurnPhase {
                          SpecialStarReward specialStarReward,
                          PresenceService presence,
                          StewardService steward,
-                         FleetService fleetService) {
+                         FleetService fleetService,
+                         ColonyService colonyService) {
+        this.colonyService = colonyService;
         this.fleetService = fleetService;
         this.presence = presence;
         this.steward = steward;
@@ -84,12 +88,19 @@ public class ResearchPhase implements TurnPhase {
         // Воюющие империи спрашиваются одной выборкой на партию: список нужд ИИ зависит от
         // войны (десант в мирной галактике не нужен), а выборка «на игрока» внутри
         // посчитанного хода стоит дороже, чем кажется.
-        Set<UUID> atWar = relationRepository
+        List<DiplomacyRelationEntity> wars = relationRepository
                 .findAllByPlayerIdIn(context.players().stream().map(PlayerEntity::getId).toList())
                 .stream()
                 .filter(relation -> relation.getStance() == DiplomacyStance.WAR)
+                .toList();
+        Set<UUID> atWar = wars.stream()
                 .map(DiplomacyRelationEntity::getPlayerId)
                 .collect(Collectors.toSet());
+        // Увиденное у врагов — для ответа на их оружие (гаусс против ракет, торпеды против щитов, журнал, пункт 31);
+        // одной выборкой на партию и только когда кто-то воюет.
+        java.util.Map<UUID, java.util.Map<UUID, Set<String>>> observed = wars.isEmpty()
+                ? java.util.Map.of()
+                : aiEmpireService.observedInGame(context.game().getId());
 
         // Разведлаборатории всех империй — одной выборкой на партию (п. 8, п. 9).
         java.util.Map<UUID, Integer> scoutLabs = fleetService.scoutLabPoints(context.game().getId());
@@ -108,6 +119,11 @@ public class ResearchPhase implements TurnPhase {
                 List<String> wanted = new ArrayList<>(aiEmpireService.wantedTechnologies(known, atWar.contains(player.getId()),
                         context.game().getWardenholdVictory(),
                         aiEmpireService.armsRace(player.getAiPersonality(), atWar.contains(player.getId()))));
+                java.util.Map<UUID, Set<String>> seenByMe = observed.getOrDefault(player.getId(), java.util.Map.of());
+                wanted.addAll(aiEmpireService.counterTechnologies(known, wars.stream()
+                        .filter(relation -> relation.getPlayerId().equals(player.getId()))
+                        .map(relation -> seenByMe.getOrDefault(relation.getOtherPlayerId(), Set.of()))
+                        .toList()));
                 wanted.addAll(aiEmpireService.colonyTechnologies(context, player, known));
                 Boolean chose = researchService.autoChoose(player, random, wanted);
                 if (Boolean.TRUE.equals(chose) && player.getPlayerType() == com.sddnw.server.domain.enums.PlayerType.HUMAN
@@ -129,6 +145,29 @@ public class ResearchPhase implements TurnPhase {
                 context.report().add(player.getId(), "RESEARCH",
                         new MessageKey("turn.research.done",
                                 CatalogTexts.tech(technology.optionCode())));
+            }
+            if (!gained.isEmpty()) {
+                orderResearched(context, player, gained);
+            }
+        }
+    }
+
+    /**
+     * Здания, открытые прорывом, — в активные порядки стройки колоний игрока (22.10.2026, решение
+     * хозяина проекта; правило — {@link ColonyService#orderResearched}). Колонии и постройки — из
+     * контекста хода; меняется только очередь колонии, и контекст хода её не держит.
+     */
+    private void orderResearched(TurnContext context, PlayerEntity player, List<AcquiredTechnologyDto> gained) {
+        Set<String> researched = gained.stream().map(AcquiredTechnologyDto::optionCode).collect(Collectors.toSet());
+        for (com.sddnw.server.domain.entity.PlanetEntity colony : context.coloniesOf(player.getId())) {
+            Set<String> built = context.colonyContext().buildings(colony).stream()
+                    .map(com.sddnw.server.domain.Building::code)
+                    .collect(Collectors.toSet());
+            for (String code : colonyService.orderResearched(colony, researched,
+                    context.colonyContext().catalog(), built)) {
+                context.report().add(player.getId(), "BUILD_QUEUE",
+                        new MessageKey("turn.build.orderResearched", colony.getName(), CatalogTexts.building(code)),
+                        context.systemOf(colony), colony.getId());
             }
         }
     }

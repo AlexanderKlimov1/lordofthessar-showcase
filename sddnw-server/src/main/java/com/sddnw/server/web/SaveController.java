@@ -98,7 +98,8 @@ public class SaveController {
     @DeleteMapping("/{saveId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteSave(@PathVariable UUID saveId, @AccountToken String accountToken) {
-        accountService.requireAdmin(accountToken);
+        // Удаление — только у роли администратора, не у отца-основателя (25.10.2026).
+        accountService.requireOwner(accountToken);
         gameSaveService.delete(saveId);
     }
 }

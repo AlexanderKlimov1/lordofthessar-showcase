@@ -3,6 +3,7 @@ package com.sddnw.server.service;
 import com.sddnw.server.config.AuthProperties;
 import com.sddnw.server.domain.entity.history.AccountEntity;
 import com.sddnw.server.domain.entity.history.AccountSessionEntity;
+import com.sddnw.server.domain.enums.AccessTier;
 import com.sddnw.server.domain.enums.AccountRole;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -96,6 +97,38 @@ public class AccountService {
     /** История партий записи (пункт 18) — уходит вместе с ней; необязательна — тестам не нужна. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.sddnw.server.repository.history.GameRecordRepository gameRecords;
+    /**
+     * Прочие следы записи (policy.html, «Данные игроков»): отзывы, наборы правил, «вашей расой
+     * сыграли». Полями, а не в конструктор, — как и история партий: тестам службы они не нужны.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.sddnw.server.repository.history.GameFeedbackRepository gameFeedback;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.sddnw.server.repository.history.ModSetRepository modSets;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.sddnw.server.repository.history.RacePlayRepository racePlays;
+    /** Задачи трекера (25.10.2026) — уходят с автором. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.sddnw.server.repository.history.IssueRepository issueRepository;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.sddnw.server.repository.history.IssueAttachmentRepository issueAttachments;
+
+    /** Строки браузеров посетителей (backlog-promo, пункт 63) — уходят с записью и по сроку. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.sddnw.server.repository.history.VisitorBrowserRepository visitorBrowsers;
+
+    /** Соцблок входной сцены (22.12.2026): друзья, мьюты и реплики чата уходят с записью. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.sddnw.server.repository.history.FriendRepository socialFriends;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.sddnw.server.repository.history.ChatMuteRepository socialMutes;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.sddnw.server.repository.history.ChatMessageRepository socialMessages;
+
+    /** Сроки хранения — те же, что названы игроку в политике конфиденциальности; правятся вместе с ней. */
+    public static final int GUEST_KEEP_DAYS = 30;
+    public static final int UNCONFIRMED_KEEP_DAYS = 7;
+    public static final int ANONYMOUS_FUNNEL_KEEP_DAYS = 180;
     private final PasswordResetThrottle resets;
     private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder();
 
@@ -160,6 +193,7 @@ public class AccountService {
     // в память вместе с партией, а admin.txt переставал бы подходить.
     @Transactional("historyTransactionManager")
     public RegisterResultDto register(RegisterRequest request, String clientAddress) {
+        requirePrivacyConsent(request);
         registrations.requireAllowed(clientAddress);
         // Задачка тратится здесь, до всякой работы: она одноразовая, и её проверка должна
         // случиться и тогда, когда заявка отвалится дальше по любой другой причине.
@@ -185,6 +219,7 @@ public class AccountService {
         account.setRole(AccountRole.PLAYER);
         account.setConfirmed(Boolean.FALSE);
         account.setCreatedAt(OffsetDateTime.now());
+        account.setPrivacyAcceptedAt(OffsetDateTime.now());
         // Язык запроса — это язык, на котором игрок только что читал экран регистрации, и
         // запоминать его отдельной просьбой незачем (п. 3.5). Сев за другую машину, он
         // получит тот же язык, а не английский заново.
@@ -201,6 +236,18 @@ public class AccountService {
         registrations.registered(clientAddress);
         log.info("Заведена учётная запись {}, ждёт подтверждения почты", login);
         return result;
+    }
+
+    /**
+     * Согласие с политикой конфиденциальности (policy.html, «Данные игроков»): почту без него не
+     * берём. Проверяется ПЕРВЫМ — раньше одноразовой задачки: отказ из-за забытой галочки не
+     * должен сжигать вопрос, на который игрок уже ответил. Клиент без галочки заявку не шлёт
+     * вовсе, так что этот отказ — для чужих скриптов и старых клиентов.
+     */
+    private void requirePrivacyConsent(RegisterRequest request) {
+        if (!Boolean.TRUE.equals(request.acceptPrivacy())) {
+            throw new BadRequestException("auth.privacyRequired");
+        }
     }
 
     /**
@@ -266,6 +313,7 @@ public class AccountService {
         if (account.getRole() != AccountRole.GUEST) {
             throw new ConflictException("auth.notGuest");
         }
+        requirePrivacyConsent(request);
         registrations.requireAllowed(clientAddress);
         challenge.require(request.challengeId(), request.challengeAnswer());
         String email = request.email().trim().toLowerCase(Locale.ROOT);
@@ -282,6 +330,8 @@ public class AccountService {
         account.setEmail(email);
         account.setName(request.name().trim());
         account.setPasswordHash(passwords.encode(request.password()));
+        // Гость отдаёт почту только сейчас — значит, и согласие даёт сейчас.
+        account.setPrivacyAcceptedAt(OffsetDateTime.now());
         // Вход по почте закрыт до ссылки — как у всякой новой регистрации. Пропуск гостя от
         // этого не гаснет: подтверждение спрашивает только вход (см. login).
         account.setConfirmed(Boolean.FALSE);
@@ -514,10 +564,32 @@ public class AccountService {
     @Transactional(value = "historyTransactionManager", readOnly = true)
     public AccountEntity requireAdmin(String sessionToken) {
         AccountEntity account = require(sessionToken);
-        if (account.getRole() != AccountRole.ADMIN) {
+        if (!Boolean.TRUE.equals(administers(account))) {
             throw new ForbiddenException("auth.adminOnly");
         }
         return account;
+    }
+
+    /**
+     * Удаление — только у роли администратора (25.10.2026, решение хозяина проекта): отцу-основателю открыта вся
+     * админка, КРОМЕ удаления — учётных записей, партий, сохранений, запомненных связок баланса. Стёртое не
+     * вернуть, и решать это остаётся хозяину сервера.
+     */
+    @Transactional(value = "historyTransactionManager", readOnly = true)
+    public AccountEntity requireOwner(String sessionToken) {
+        AccountEntity account = require(sessionToken);
+        if (account.getRole() != AccountRole.ADMIN) {
+            throw new ForbiddenException("auth.ownerOnly");
+        }
+        return account;
+    }
+
+    /**
+     * Ведёт ли запись хозяйство сервера: роль администратора или ступень отца-основателя (25.10.2026, решение
+     * хозяина проекта: «доступ ко всем опциям админки, кроме удаления»; удаление — {@link #requireOwner}).
+     */
+    public Boolean administers(AccountEntity account) {
+        return account.getRole() == AccountRole.ADMIN || tier(account) == AccessTier.FOUNDER;
     }
 
     /**
@@ -539,17 +611,59 @@ public class AccountService {
      */
     public AccountEntity requireFounder(String sessionToken) {
         AccountEntity account = require(sessionToken);
-        if (account.getRole() != AccountRole.ADMIN
-                && !activeEntitlements(account).contains(EntitlementService.FOUNDER)) {
+        if (!Boolean.TRUE.equals(tier(account).everything())) {
             throw new ForbiddenException("mods.founderOnly");
         }
         return account;
     }
 
-    /** Открыты ли записи страницы прибора — пункты 47, 70, 101. */
+    /**
+     * Открыты ли записи страницы прибора — пункты 47, 70, 101. С ролевой моделью (25.10.2026) — ступеням «всё,
+     * кроме администрирования» (отец-основатель, сооснователь, альфа-тестер; {@link AccessTier#everything}) и
+     * модератору по службе.
+     */
     public Boolean insider(AccountEntity account) {
-        return account.getRole() == AccountRole.ADMIN || account.getRole() == AccountRole.MODERATOR
-                || activeEntitlements(account).contains(EntitlementService.FOUNDER);
+        return account.getRole() == AccountRole.MODERATOR || tier(account).everything();
+    }
+
+    /** Ступень доступа записи — ролевая модель (25.10.2026): по роли и действующим правам. */
+    @Transactional(value = "historyTransactionManager", readOnly = true)
+    public AccessTier tier(AccountEntity account) {
+        return AccessTier.of(account.getRole(), activeEntitlements(account));
+    }
+
+    /**
+     * Ступени нескольких записей разом — знак ступени у состава партии и в рейтинге (25.10.2026): одной выборкой
+     * записей и одной — прав, а не по запросу на игрока.
+     */
+    @Transactional(value = "historyTransactionManager", readOnly = true)
+    public Map<UUID, AccessTier> tiersOf(java.util.Collection<UUID> accountIds) {
+        List<UUID> ids = accountIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        List<String> tierKinds = java.util.Arrays.stream(AccessTier.values())
+                .filter(AccessTier::granted).map(Enum::name).toList();
+        OffsetDateTime now = OffsetDateTime.now();
+        Map<UUID, List<String>> kinds = new java.util.HashMap<>();
+        for (var row : entitlements.findAllByAccountIdInAndKindIn(ids, tierKinds)) {
+            if (row.activeAt(now)) {
+                kinds.computeIfAbsent(row.getAccountId(), id -> new java.util.ArrayList<>()).add(row.getKind());
+            }
+        }
+        Map<UUID, AccessTier> result = new java.util.HashMap<>();
+        for (AccountEntity account : accountRepository.findAllById(ids)) {
+            result.put(account.getId(), AccessTier.of(account.getRole(), kinds.getOrDefault(account.getId(), List.of())));
+        }
+        return result;
+    }
+
+    /** Строка списка записей для администратора — с ролью и ступенью. */
+    public AccountSummaryDto summary(AccountEntity account) {
+        AccessTier tier = tier(account);
+        return new AccountSummaryDto(account.getId(), account.getLogin(), account.getEmail(),
+                account.getName(), account.getRole().name(), messages.get(account.getRole().labelKey()),
+                account.getConfirmed(), account.getCreatedAt(), tier.name(), messages.get(tier.labelKey()));
     }
 
     /**
@@ -558,7 +672,8 @@ public class AccountService {
      */
     public AccountEntity requireStaff(String sessionToken) {
         AccountEntity account = require(sessionToken);
-        if (account.getRole() != AccountRole.ADMIN && account.getRole() != AccountRole.MODERATOR) {
+        // Отцу-основателю — тоже: ему открыто всё служебное, кроме удаления (25.10.2026).
+        if (account.getRole() != AccountRole.MODERATOR && !Boolean.TRUE.equals(administers(account))) {
             throw new ForbiddenException("auth.staffOnly");
         }
         return account;
@@ -582,9 +697,7 @@ public class AccountService {
         account.setRole(role);
         accountRepository.save(account);
         log.info("Администратор назначил записи {} роль {}", account.getLogin(), role);
-        return new AccountSummaryDto(account.getId(), account.getLogin(), account.getEmail(),
-                account.getName(), account.getRole().name(), messages.get(account.getRole().labelKey()),
-                account.getConfirmed(), account.getCreatedAt());
+        return summary(account);
     }
 
     /** Администратор ли за пропуском; пустой или неверный пропуск — нет. */
@@ -594,7 +707,7 @@ public class AccountService {
             return Boolean.FALSE;
         }
         try {
-            return require(sessionToken).getRole() == AccountRole.ADMIN;
+            return administers(require(sessionToken));
         } catch (com.sddnw.server.web.error.ApiException refused) {
             return Boolean.FALSE;
         }
@@ -651,8 +764,8 @@ public class AccountService {
     public AccountDto toDto(AccountEntity account) {
         // Права считаются ОДИН раз: список и признак доступа к прибору обязаны сходиться.
         List<String> active = activeEntitlements(account);
-        Boolean insider = account.getRole() == AccountRole.ADMIN || account.getRole() == AccountRole.MODERATOR
-                || active.contains(EntitlementService.FOUNDER);
+        AccessTier tier = AccessTier.of(account.getRole(), active);
+        Boolean insider = account.getRole() == AccountRole.MODERATOR || tier.everything();
         return new AccountDto(account.getId(), account.getLogin(), account.getEmail(),
                 account.getName(), account.getRole().name(),
                 messages.get(account.getRole().labelKey()), account.getLocale(),
@@ -661,7 +774,8 @@ public class AccountService {
                 account.getNoviceHints(), dismissedOf(account), keysOf(account.getQuietWindows()),
                 account.getReduceMotion(), account.getBannerGlyphs(), active,
                 account.getPendingEmail(), account.getBanner(), account.getPlayerCode(), account.getAdvisor(),
-                account.getCreatedAt(), keysOf(account.getSeenScenes()), account.getNotifyMail(), insider);
+                account.getCreatedAt(), keysOf(account.getSeenScenes()), account.getNotifyMail(), insider,
+                tier.name(), messages.get(tier.labelKey()));
     }
 
     /**
@@ -1121,15 +1235,7 @@ public class AccountService {
     public List<AccountSummaryDto> accounts(String sessionToken) {
         requireAdmin(sessionToken);
         return accountRepository.findAll(Sort.by(Sort.Direction.DESC, "createdAt")).stream()
-                .map(account -> new AccountSummaryDto(
-                        account.getId(),
-                        account.getLogin(),
-                        account.getEmail(),
-                        account.getName(),
-                        account.getRole().name(),
-                        messages.get(account.getRole().labelKey()),
-                        account.getConfirmed(),
-                        account.getCreatedAt()))
+                .map(this::summary)
                 .toList();
     }
 
@@ -1164,9 +1270,7 @@ public class AccountService {
         accountRepository.save(account);
         log.info("Администратор подтвердил учётную запись {}", account.getLogin());
 
-        return new AccountSummaryDto(account.getId(), account.getLogin(), account.getEmail(),
-                account.getName(), account.getRole().name(), messages.get(account.getRole().labelKey()),
-                account.getConfirmed(), account.getCreatedAt());
+        return summary(account);
     }
 
     /**
@@ -1190,11 +1294,14 @@ public class AccountService {
      */
     @Transactional("historyTransactionManager")
     public void deleteByAdmin(String sessionToken, UUID accountId) {
-        AccountEntity admin = requireAdmin(sessionToken);
+        AccountEntity admin = requireOwner(sessionToken);
         AccountEntity account = accountRepository.findById(accountId)
                 .orElseThrow(() -> new NotFoundException("auth.accountNotFound", accountId));
         if (admin.getId().equals(account.getId())) {
             throw new ConflictException("auth.selfDelete");
+        }
+        if (account.getRole() == AccountRole.ADMIN) {
+            throw new ConflictException("auth.adminUndeletable");
         }
 
         removeAccount(account);
@@ -1203,6 +1310,11 @@ public class AccountService {
 
     /** Удаление записи — одно на администратора и на самого игрока (пункт 45). */
     private void removeAccount(AccountEntity account) {
+        // Администратора не удаляет никто (20.10.2026, решение хозяина проекта): обе дороги сюда отказывают
+        // ему раньше, а это — последний рубеж перед базой, где стоит ещё и триггер (миграция 152).
+        if (account.getRole() == AccountRole.ADMIN) {
+            throw new ConflictException("auth.adminUndeletable");
+        }
         sessionRepository.deleteByAccountId(account.getId());
         // Шаблоны стройки висят на записи без внешнего ключа (миграция 079): межбазового
         // ключа не бывает, значит и каскада нет — убираем их сами, иначе они пережили бы
@@ -1211,8 +1323,24 @@ public class AccountService {
         shipTemplateRepository.deleteByAccountId(account.getId());
         raceTemplateRepository.deleteByAccountId(account.getId());
         pushSubscriptions.deleteByAccountId(account.getId());
+        // Задачи трекера и их файлы (миграция 165) — тоже без ключа на запись: уходят с автором.
+        if (issueRepository != null && issueAttachments != null) {
+            List<Long> issueIds = issueRepository.findAllByAuthorId(account.getId()).stream()
+                    .map(com.sddnw.server.domain.entity.history.IssueEntity::getId).toList();
+            if (!issueIds.isEmpty()) {
+                issueAttachments.deleteByIssueIdIn(issueIds);
+                issueRepository.deleteAllById(issueIds);
+            }
+        }
         // Шаги воронки (миграция 097) висят на записи так же — без ключа; ушла запись —
-        // уходит и её след.
+        // уходит и её след. Строки браузеров, где она входила (миграция 163), — первыми: найти их
+        // можно только по шагам.
+        if (visitorBrowsers != null) {
+            List<String> visitors = funnelSteps.visitorsOf(account.getId());
+            if (!visitors.isEmpty()) {
+                visitorBrowsers.deleteByVisitorIn(visitors);
+            }
+        }
         funnelSteps.deleteByAccountId(account.getId());
         problemReports.deleteByAccountId(account.getId());
         // Права записи (пункт 41) уходят вместе с ней: за удалённой записью их некому держать.
@@ -1222,7 +1350,55 @@ public class AccountService {
         if (gameRecords != null) {
             gameRecords.deleteByAccountId(account.getId());
         }
+        // Политика конфиденциальности обещает удалить ВСЁ, что принадлежит записи, — без этих
+        // строк отзывы, наборы правил и след «вашей расой сыграли» переживали бы хозяина.
+        if (gameFeedback != null) {
+            gameFeedback.deleteByAccountId(account.getId());
+        }
+        if (modSets != null) {
+            modSets.deleteByAccountId(account.getId());
+        }
+        if (racePlays != null) {
+            racePlays.deleteByAccountId(account.getId());
+        }
+        // Соцблок (22.12.2026): друзья — и её список, и чужие строки о ней; мьюты — так же;
+        // реплики чата — снапшотом имени, но принадлежат записи и уходят с ней.
+        if (socialFriends != null) {
+            socialFriends.deleteByOwnerIdOrFriendId(account.getId(), account.getId());
+        }
+        if (socialMutes != null) {
+            socialMutes.deleteByOwnerIdOrMutedId(account.getId(), account.getId());
+        }
+        if (socialMessages != null) {
+            socialMessages.deleteByAccountId(account.getId());
+        }
         accountRepository.delete(account);
+    }
+
+    /**
+     * Уборка по срокам политики конфиденциальности (policy.html): гостевые записи, в которые больше
+     * не войти, неподтверждённые регистрации и шаги воронки посетителей, так и не вошедших. Удаляется
+     * тем же {@link #removeAccount}, что и по просьбе игрока, — второго списка «что принадлежит
+     * записи» нет. Зовёт её {@code DataRetentionService} раз в сутки.
+     *
+     * @return сколько убрано: гостей, неподтверждённых, шагов воронки, просроченных пропусков, строк браузеров
+     */
+    @Transactional("historyTransactionManager")
+    public int[] purgeStale() {
+        OffsetDateTime now = OffsetDateTime.now();
+        int sessions = (int) sessionRepository.count();
+        sessionRepository.deleteExpired(now);
+        sessions -= (int) sessionRepository.count();
+        List<AccountEntity> guests = accountRepository.findLockedOut(AccountRole.GUEST,
+                now.minusDays(GUEST_KEEP_DAYS), now);
+        guests.forEach(this::removeAccount);
+        List<AccountEntity> unconfirmed = accountRepository.findAllByRoleAndConfirmedFalseAndCreatedAtBefore(
+                AccountRole.PLAYER, now.minusDays(UNCONFIRMED_KEEP_DAYS));
+        unconfirmed.forEach(this::removeAccount);
+        int steps = funnelSteps.deleteAnonymousBefore(now.minusDays(ANONYMOUS_FUNNEL_KEEP_DAYS));
+        int browsers = visitorBrowsers == null ? 0
+                : visitorBrowsers.deleteSeenBefore(now.minusDays(ANONYMOUS_FUNNEL_KEEP_DAYS));
+        return new int[] {guests.size(), unconfirmed.size(), steps, sessions, browsers};
     }
 
     /** Заводит сеанс: новый пропуск со сроком из настроек. */

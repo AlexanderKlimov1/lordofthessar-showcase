@@ -85,9 +85,13 @@ PLAN = [
     ('ARID', 'arid-great-sand-dunes',
      'File:Views at Great Sand Dunes National Monument and Preserve, Colorado (0225cfa4-0f71-444d-8d50-bb79fc4257cb).jpg',
      (0.00, 0.33, 1.00, 0.71), False),
-    ('SWAMP', 'swamp-bald-cypress',
-     'File:Bald Cypress swamp.jpg',
-     (0.00, 0.68, 0.82, 0.99), False),
+    # Swamp — вид на болото с горизонтом (21.12.2026, п. 15): прежний кадр был водой и
+    # травой в упор, без дали, и на экране колонии читался лужей. Здесь половина кадра —
+    # вода с лилиями и силуэт кипарисов у горизонта; солнце над горизонтом обрезается
+    # вместе с небом, в полосу идёт только земля.
+    ('SWAMP', 'swamp-okefenokee-sunset',
+     'File:Okefenokee Sunset2 (9129960480).jpg',
+     (0.00, 0.50, 1.00, 0.82), False),
     ('OCEAN', 'ocean-cape-hatteras',
      'File:Beach and ocean view at Cape Hatteras National Seashore. (5cfede95-1dd8-b71c-0721-a5797fe4bc2e).jpg',
      (0.00, 0.33, 1.00, 0.78), False),

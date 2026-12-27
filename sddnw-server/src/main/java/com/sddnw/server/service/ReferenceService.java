@@ -44,6 +44,7 @@ public class ReferenceService {
                         size.getHeightParsecs(),
                         size.getStarCount(),
                         size.getStarCount() + 1,
+                        size.getMaxEmpires(),
                         size == GalaxySize.DEFAULT))
                 .toList();
     }

@@ -44,8 +44,11 @@ export function StarHoverCard() {
     window.addEventListener('pointermove', move);
     return () => window.removeEventListener('pointermove', move);
   }, []);
-  if (!system || system.explored || !pointer || !map || modalOpen() || justTouched()) {
+  if (!system || !pointer || !map || modalOpen() || justTouched()) {
     return null;
+  }
+  if (system.explored) {
+    return <ColoniesCard system={system} playerId={playerId} pointer={pointer} />;
   }
   const path = pathTo(system, map.systems, fleet?.fleets ?? [], fleet, playerId);
   const left = Math.min(pointer.x + OFFSET, window.innerWidth - 360);
@@ -66,6 +69,34 @@ export function StarHoverCard() {
       {/* Цвет звезды — подсказка о планетах, как в оригинале (пункт 132). */}
       <p className="text-ink-soft">{t(`starHover.color.${system.color}` as Key)}</p>
       <p className="mt-1 text-lamp">{pathText(path, game?.turn ?? 0)}</p>
+    </div>
+  );
+}
+
+/**
+ * Система со своей колонией — сколько её планет уже ваши и сколько в ней пригодных для колоний вообще
+ * (решение хозяина проекта 22.10.2026): «2/4» — сначала колонизованные. Пригодность — климатом (`colonizable`),
+ * как у всего, что сервер зовёт пригодным; занятые чужими тоже в знаменателе — их можно отбить. Своих
+ * колоний нет — карточки нет: про чужие и пустые системы рассказывает экран системы.
+ */
+function ColoniesCard({ system, playerId, pointer }: {
+  system: StarSystem;
+  playerId: string | undefined;
+  pointer: { x: number; y: number };
+}) {
+  const mine = system.planets.filter((planet) => playerId !== undefined && planet.ownerPlayerId === playerId).length;
+  if (mine === 0) {
+    return null;
+  }
+  const fit = system.planets.filter((planet) => planet.colonizable || planet.ownerPlayerId === playerId).length;
+  const left = Math.min(pointer.x + OFFSET, window.innerWidth - 260);
+  const top = Math.min(pointer.y + OFFSET, window.innerHeight - 80);
+  return (
+    <div className="panel pointer-events-none fixed z-30 px-3 py-1 text-14" style={{ left, top }} role="tooltip">
+      <div className="text-ink-bright">{system.name}</div>
+      <p className="text-ink-soft">
+        {tf('starHover.colonies', { mine: <Figure accent="value">{mine}</Figure>, fit: <Figure accent="value">{fit}</Figure> })}
+      </p>
     </div>
   );
 }

@@ -40,12 +40,26 @@ export type Story =
   /** Наследие ушедших — пункт 33: выбранные (или взятые по сроку) технологии карточками. */
   | { kind: 'legacy'; system: string; technologies: string[] }
   /** Трофей — пункт 33: сколько кораблей врага взято абордажем. */
-  | { kind: 'trophy'; ships: number };
+  | { kind: 'trophy'; ships: number }
+  /**
+   * Выпуск Галактических новостей (GNN, 22.10.2026): заставка оригинала по номеру, рейтинг империй по одной
+   * из четырёх осей (места с долей от первого) и заголовки — готовым текстом сервера на языке игрока.
+   */
+  | {
+      kind: 'gnn';
+      opening: number;
+      axis: string;
+      ranking: { name: string; percent: number; colour: string }[];
+      headlines: string[];
+    };
 
 /** Ссылка на технологию в подстановке события: `catalog.tech.<код>` — п. 3.5. */
 const TECH_PREFIX = 'catalog.tech.';
 
 const CONTACT = new Set(['turn.diplomacy.met', 'turn.diplomacy.metYou']);
+/** Выпуск Галактических новостей: заставка и рейтинг (`GalacticNewsPhase` сервера). */
+const GNN_BROADCAST = 'turn.gnn.broadcast';
+const GNN_RANKING = 'turn.gnn.ranking';
 const WAR = 'turn.diplomacy.warDeclared';
 /** Колонию отняли: ключ → места подстановок обороны и десанта (пусто у прежних ключей). */
 const COLONY_LOST: Record<string, [number, number] | null> = {
@@ -83,6 +97,32 @@ export function storiesOf(report: TurnReport | null, players: Player[], selfId?:
   const byName = (name: string | undefined) => players.find((player) => player.name === name);
   const self = players.find((player) => player.id === selfId);
   const stories: Story[] = [];
+
+  // Выпуск GNN — один сюжет из всех событий выпуска: заставки, рейтинга и заголовков (`GalacticNewsPhase`).
+  const broadcast = report.events.find((event) => event.key === GNN_BROADCAST);
+  if (broadcast) {
+    const ranking = report.events.find((event) => event.key === GNN_RANKING)?.args ?? [];
+    const places: { name: string; percent: number; colour: string }[] = [];
+    // Империя в рейтинге — идентификатором (сервер): имя и цвет — из списка игроков, на языке читателя.
+    for (let index = 1; index + 1 < ranking.length; index += 2) {
+      const empire = players.find((player) => player.id === ranking[index]);
+      places.push({
+        // Названием расы, как и заголовки (23.10.2026): у ИИ имя и есть раса, у человека — его собственное имя.
+        name: empire?.raceName ?? empire?.name ?? '?',
+        percent: Number(ranking[index + 1]) || 0,
+        colour: empire?.color ?? UNKNOWN_COLOUR,
+      });
+    }
+    stories.push({
+      kind: 'gnn',
+      opening: Number(broadcast.args?.[0]) || 0,
+      axis: ranking[0] ?? 'PRODUCTION',
+      ranking: places,
+      headlines: report.events
+        .filter((event) => event.code === 'GNN' && event.key !== GNN_BROADCAST && event.key !== GNN_RANKING)
+        .map((event) => event.text),
+    });
+  }
 
   for (const event of report.events) {
     const args = event.args ?? [];

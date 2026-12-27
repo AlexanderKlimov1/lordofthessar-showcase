@@ -86,7 +86,13 @@ public record GameSummaryDto(
         /** Уровень сложности — пункт 9 ({@code AiSkill}); пусто — обычный. */
         String aiSkill,
         /** Тихая галактика — пункт 186: ИИ войну первым не начинает. */
-        Boolean peacefulAi
+        Boolean peacefulAi,
+        /**
+         * Партия ПОДНЯТА из сохранения (21.12.2026, п. 20): такой стол собирается в лобби из
+         * прежних игроков, и клиент показывает им кнопку «Готов» вместо выбора империи —
+         * империи у них уже сыграны. Пусто — обычная партия.
+         */
+        Boolean restored
 ) {
 
     /**
@@ -110,7 +116,7 @@ public record GameSummaryDto(
                 winnerPlayerId, victoryKind, createdAt, wardenholdVictory, wardenholdHolderPlayerId,
                 wardenholdTurnsLeft, council, mightVictory, mightVictoryTurn, turnSeconds, turnDeadline,
                 guestRules, adminWatched, yourConcededTurn, context, autoStartAt, spectators,
-                galaxyFeature, weeklyWeek, coWinnerPlayerIds, playedOn, aiSkill, peacefulAi);
+                galaxyFeature, weeklyWeek, coWinnerPlayerIds, playedOn, aiSkill, peacefulAi, restored);
     }
 
     /** Та же сводка с отметкой признания спрашивающего. */
@@ -120,6 +126,6 @@ public record GameSummaryDto(
                 winnerPlayerId, victoryKind, createdAt, wardenholdVictory, wardenholdHolderPlayerId,
                 wardenholdTurnsLeft, council, mightVictory, mightVictoryTurn, turnSeconds, turnDeadline,
                 guestRules, adminWatched, turn, mine, autoStartAt, spectators,
-                galaxyFeature, weeklyWeek, coWinnerPlayerIds, playedOn, aiSkill, peacefulAi);
+                galaxyFeature, weeklyWeek, coWinnerPlayerIds, playedOn, aiSkill, peacefulAi, restored);
     }
 }

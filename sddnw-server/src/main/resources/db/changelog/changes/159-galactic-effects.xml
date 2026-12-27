@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Галактические события, которые длятся (22.10.2026, перенос событий MOO II): чума, демографический бум,
+        комета, гиперпространственный шторм, сверхновая, пространственно-временная аномалия, варп-зверь, блокада
+        угря. Строка живёт, пока событие действует; цель — империя, колония или система, пусто — вся галактика.
+    -->
+    <changeSet id="159-01-galactic-effects" author="sddnw">
+        <createTable tableName="galactic_effect">
+            <column name="id" type="uuid">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="game_id" type="uuid">
+                <constraints nullable="false" foreignKeyName="fk_galactic_effect_game"
+                             referencedTableName="game" referencedColumnNames="id" deleteCascade="true"/>
+            </column>
+            <column name="kind" type="varchar(32)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="player_id" type="uuid"/>
+            <column name="planet_id" type="uuid"/>
+            <column name="star_system_id" type="uuid"/>
+            <column name="start_turn" type="int">
+                <constraints nullable="false"/>
+            </column>
+            <column name="end_turn" type="int">
+                <constraints nullable="false"/>
+            </column>
+            <column name="active" type="boolean" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createIndex tableName="galactic_effect" indexName="ix_galactic_effect_game">
+            <column name="game_id"/>
+        </createIndex>
+    </changeSet>
+
+</databaseChangeLog>

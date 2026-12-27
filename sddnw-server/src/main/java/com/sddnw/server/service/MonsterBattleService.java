@@ -1,7 +1,5 @@
 package com.sddnw.server.service;
 
-import com.sddnw.server.domain.RaceEffects;
-import com.sddnw.server.domain.ShipStats;
 import com.sddnw.server.domain.entity.BattleShipEntity;
 import com.sddnw.server.domain.entity.FleetEntity;
 import com.sddnw.server.domain.entity.GameEntity;
@@ -92,7 +90,7 @@ public class MonsterBattleService {
     private final BattleShipRepository battleShipRepository;
     private final FleetRepository fleetRepository;
     private final TacticalBattleService battles;
-    private final ShipDesignRules shipDesignRules;
+    private final ShipCatalog shipCatalog;
     private final MonsterBattleRules rules;
     private final EmpireActivityService activity;
     private final PlayerEventService playerEvents;
@@ -106,7 +104,7 @@ public class MonsterBattleService {
                                 BattleShipRepository battleShipRepository,
                                 FleetRepository fleetRepository,
                                 TacticalBattleService battles,
-                                ShipDesignRules shipDesignRules,
+                                ShipCatalog shipCatalog,
                                 MonsterBattleRules rules,
                                 EmpireActivityService activity,
                                 PlayerEventService playerEvents,
@@ -119,7 +117,7 @@ public class MonsterBattleService {
         this.battleShipRepository = battleShipRepository;
         this.fleetRepository = fleetRepository;
         this.battles = battles;
-        this.shipDesignRules = shipDesignRules;
+        this.shipCatalog = shipCatalog;
         this.rules = rules;
         this.activity = activity;
         this.playerEvents = playerEvents;
@@ -143,10 +141,11 @@ public class MonsterBattleService {
         SpaceMonster kind = system.getMonster();
         Integer strength = system.getMonsterStrength();
         PlayerEntity monster = player(game);
-        ShipDesignEntity design = design(game, monster, kind, strength, turn);
+        ShipDesignEntity design = design(game, monster, kind, turn);
 
         SpaceBattleEntity battle = battles.start(game.getId(), null, system.getId(), turn,
                 attacker, fleet, monster, null, List.of(design.getId()), game.getSeed());
+        wound(battle, kind, strength);
 
         log.info("Чудище {} в системе {} вышло на поле против флота империи {}",
                 kind.getLabel(), system.getName(), attacker.getName());
@@ -267,12 +266,12 @@ public class MonsterBattleService {
         }
 
         // Уцелело: сила становится долей уцелевшего тела. Ниже единицы она не опускается —
-        // живое чудище системы не отдаёт, даже добитое до последней чешуйки.
-        ShipStats full = shipDesignRules.stats(rules.hull(kind), rules.items(kind, strength),
-                RaceEffects.NONE);
+        // живое чудище системы не отдаёт, даже добитое до последней чешуйки. Целое тело берётся у
+        // проекта, которым чудище дралось: бой, начатый до правки состава, мерится своим телом.
         Integer left = body.stream()
                 .filter(BattleShipEntity::alive)
-                .map(ship -> rules.leftAfter(strength, full, ship.getStructure(), ship.getArmour()))
+                .map(ship -> rules.leftAfter(kind, rules.wholeOf(kind, itemsOf(ship.getDesignId())),
+                        ship.getStructure(), ship.getArmour()))
                 .max(Integer::compareTo)
                 .orElse(strength);
         system.setMonsterStrength(Math.max(1, left));
@@ -316,14 +315,48 @@ public class MonsterBattleService {
     }
 
     /**
-     * Проект чудища на этот бой: тело, шкура и когти по нынешней силе.
+     * Рана чудища — п. 11.1: раненое выходит на поле с той долей прочности и брони, какая у него
+     * осталась ({@link MonsterBattleRules#woundedBody}). Стволы при этом все: у сторожа одно тело.
+     */
+    private void wound(SpaceBattleEntity battle, SpaceMonster kind, Integer strength) {
+        if (strength == null || strength >= kind.getStrength()) {
+            return;
+        }
+        MonsterBattleRules.Body body = rules.woundedBody(kind, strength);
+        List<BattleShipEntity> monsters = battleShipRepository
+                .findAllByBattleIdOrderByInitiativeDescOrdinalAsc(battle.getId()).stream()
+                .filter(ship -> ship.getSide() == BattleSide.DEFENDER)
+                .toList();
+        monsters.forEach(ship -> {
+            ship.setStructure(body.structure());
+            ship.setArmour(body.armour());
+        });
+        battleShipRepository.saveAll(monsters);
+    }
+
+    /** Состав проекта, которым чудище дралось, — по нему меряется его рана после боя. */
+    private List<ShipDesignRules.Item> itemsOf(UUID designId) {
+        return shipDesignComponentRepository
+                .findAllByDesignIdOrderBySortOrderAsc(designId).stream()
+                .map(row -> new ShipDesignRules.Item(shipCatalog.component(row.getComponentCode()), row.getCount(),
+                        row.getModifications() == null || row.getModifications().isBlank() ? List.of()
+                                : java.util.Arrays.stream(row.getModifications().split(","))
+                                .map(String::trim)
+                                .filter(code -> !code.isEmpty())
+                                .map(shipCatalog::modification)
+                                .toList()))
+                .toList();
+    }
+
+    /**
+     * Проект чудища на этот бой: состав оригинала из справочника (п. 11.1).
      * <p>
-     * Новой строкой на каждый бой, а не одной на партию: сила чудища меняется от боя к
-     * бою, а проект, по которому уже дрались, править нельзя — на него смотрят корабли
-     * прошедших боёв (то же правило, что у обновления автоматических проектов).
+     * Новой строкой на каждый бой, а не одной на партию: справочник правится на лету, а проект,
+     * по которому уже дрались, править нельзя — на него смотрят корабли прошедших боёв (то же
+     * правило, что у обновления автоматических проектов).
      */
     private ShipDesignEntity design(GameEntity game, PlayerEntity monster, SpaceMonster kind,
-                                    Integer strength, Integer turn) {
+                                    Integer turn) {
         ShipDesignEntity design = new ShipDesignEntity();
         design.setGameId(game.getId());
         design.setOwnerPlayerId(monster.getId());
@@ -335,7 +368,7 @@ public class MonsterBattleService {
         design.setObsolete(Boolean.FALSE);
         shipDesignRepository.saveAndFlush(design);
 
-        List<ShipDesignRules.Item> items = rules.items(kind, strength);
+        List<ShipDesignRules.Item> items = rules.items(kind);
         List<ShipDesignComponentEntity> parts = new java.util.ArrayList<>(items.size());
         int order = 0;
         for (ShipDesignRules.Item item : items) {
@@ -344,6 +377,10 @@ public class MonsterBattleService {
             part.setComponentCode(item.component().code());
             part.setCount(item.count());
             part.setSortOrder(order++);
+            part.setModifications(item.modifications().isEmpty() ? null
+                    : item.modifications().stream()
+                            .map(com.sddnw.server.domain.WeaponModification::code)
+                            .collect(Collectors.joining(",")));
             parts.add(part);
         }
         shipDesignComponentRepository.saveAll(parts);

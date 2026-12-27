@@ -4,6 +4,7 @@ import { gameApi } from '../../api/client';
 import { useGameStore } from '../../state/gameStore';
 import { t, useT } from '../../i18n';
 import { useModalEscape } from '../useModalEscape';
+import { useWindowDrag } from '../useWindowDrag';
 import { ActionError } from '../feedback/ActionError';
 import { publishGameNote } from '../GameNote';
 
@@ -24,6 +25,9 @@ export const splitNotes = (note: string | null | undefined): string[] =>
 export function NotesDialog({ notes, onClose }: { notes: string[]; onClose: () => void }) {
   useT();
   useModalEscape(true, onClose);
+  // Окно тащится за заголовок (21.12.2026, просьба хозяина проекта): заметки писаются,
+  // пока на карту галактики видно, что происходит.
+  const drag = useWindowDrag();
   const game = useGameStore((state) => state.game);
   const credentials = useGameStore((state) => state.credentials);
   const [draft, setDraft] = useState<string[]>(() => [...notes]);
@@ -46,8 +50,12 @@ export function NotesDialog({ notes, onClose }: { notes: string[]; onClose: () =
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onMouseDown={onClose}>
       <div className="panel flex w-[34rem] max-w-full flex-col gap-3 p-4 shadow-lg shadow-black/60"
+           style={{ transform: `translate(${drag.offset.x}px, ${drag.offset.y}px)` }}
            role="dialog" aria-label={t('side.notes')} onMouseDown={(event) => event.stopPropagation()}>
-        <div className="panel-title text-center">{t('side.notes')}</div>
+        <div className={`panel-title cursor-grab touch-none select-none text-center ${drag.dragging ? 'cursor-grabbing' : ''}`}
+             onPointerDown={drag.onHeaderPointerDown}>
+          {t('side.notes')}
+        </div>
         <p className="text-14 text-ink-soft">{t('note.title')}</p>
         <div className="space-y-2">
           {draft.map((line, index) => (

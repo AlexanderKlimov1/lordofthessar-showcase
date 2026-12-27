@@ -7,6 +7,7 @@ import { t, tf, useT } from '../../i18n';
 import { RuleNote } from '../RuleNote';
 import { Figure } from '../Figure';
 import { figureLabelClass } from '../accent';
+import { PlayerTierMark } from '../TierMark';
 
 /**
  * Выборы Высшего совета — п. 3, зал совета MOO II (`docs/moo2/council.png`).
@@ -149,7 +150,7 @@ export function CouncilScreen({
             className={'w-1/4 ' + (index === 0 ? 'text-left' : 'text-right')}
             style={{ color: candidate.color ?? undefined }}
           >
-            <span className="block text-16">{candidate.name}</span>
+            <span className="block text-16">{candidate.name}<PlayerTierMark playerId={candidate.playerId} /></span>
             <span className={figureLabelClass('lead')}>
               {open
                 ? t('council.ballot.candidate')
@@ -409,6 +410,7 @@ function Seat({
       </span>
       <span className="truncate text-12" style={{ color: colour }}>
         {voter.name}
+        <PlayerTierMark playerId={voter.playerId} />
         {voter.yours ? t('council.you') : ''}
       </span>
       <span className="h-4 truncate text-11 text-ink-dim">

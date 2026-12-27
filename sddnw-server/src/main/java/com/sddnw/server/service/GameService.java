@@ -131,6 +131,10 @@ public class GameService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.sddnw.server.repository.MapMarkRepository mapMarks;
 
+    /** Реплей партии — п. 10. Полем: конструктор службы и так длинен. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private ReplayService replays;
+
     @org.springframework.beans.factory.annotation.Autowired
     private Messages messages;
 
@@ -139,6 +143,9 @@ public class GameService {
      * смотрят на свежие: без предела список рос бы вместе с базой.
      */
     private static final int GAMES_PAGE = 50;
+
+    /** Стартовая расстановка жителей родного мира — {@link ColonyService#startingJobs}. */
+    private final ColonyService colonyService;
 
     public GameService(GameRepository gameRepository,
                        PlayerRepository playerRepository,
@@ -164,7 +171,9 @@ public class GameService {
                        FleetService fleetService,
                        RaceTemplateService raceTemplates,
                        TurnNotifyService turnNotify,
-                       SpectatorService spectators) {
+                       SpectatorService spectators,
+                       ColonyService colonyService) {
+        this.colonyService = colonyService;
         this.gameRepository = gameRepository;
         this.playerRepository = playerRepository;
         this.starSystemRepository = starSystemRepository;
@@ -289,8 +298,13 @@ public class GameService {
         game.setStarCount(galaxySize.getStarCount());
         game.setStatus(GameStatus.LOBBY);
         game.setTurn(0);
-        game.setTotalPlayers(request.totalPlayersOr(gameProperties.totalPlayers()));
-        game.setMaxHumanPlayers(gameProperties.maxHumanPlayers());
+        // Империй не больше, чем помещается в галактику (GalaxySize.getMaxEmpires): у каждой свой
+        // узор окрестности и пустая округа, и на малой карте восьмерым их не хватает ни звёздами, ни
+        // площадью. Запрос с большим числом — в том числе без числа, где умолчание сервера восемь, —
+        // получает предел, а не отказ: окно новой игры больше предела и не предлагает.
+        game.setTotalPlayers(Math.min(request.totalPlayersOr(gameProperties.totalPlayers()),
+                galaxySize.getMaxEmpires()));
+        game.setMaxHumanPlayers(Math.min(gameProperties.maxHumanPlayers(), galaxySize.getMaxEmpires()));
         game.setSeed(request.seed() == null ? new Random().nextLong() : request.seed());
         // Случайные события — п. 11.1: переключатель окна новой игры, как в MOO II.
         game.setGalacticEvents(request.galacticEventsOrDefault());
@@ -314,6 +328,14 @@ public class GameService {
         // Особенность галактики (пункт 94): у гостя её нет — первая партия учит обычной игре.
         String feature = guest ? null : com.sddnw.server.domain.enums.GalaxyFeature.resolve(
                 request.galaxyFeature(), game.getSeed());
+        // Жребий не даёт огромной галактике «тесных соседей» (22.10.2026, решение хозяина проекта): на ней старты
+        // разносятся по всей карте. Выбранная игроком нарочно особенность остаётся — это его выбор.
+        if (game.getGalaxySize() == GalaxySize.HUGE
+                && com.sddnw.server.domain.enums.GalaxyFeature.RANDOM.equals(request.galaxyFeature())
+                && com.sddnw.server.domain.enums.GalaxyFeature.is(feature,
+                        com.sddnw.server.domain.enums.GalaxyFeature.CLOSE)) {
+            feature = null;
+        }
         game.setGalaxyFeature(feature);
         game.setCloseStart(guest || com.sddnw.server.domain.enums.GalaxyFeature.is(feature,
                 com.sddnw.server.domain.enums.GalaxyFeature.CLOSE));
@@ -351,6 +373,8 @@ public class GameService {
         host.setLastActionAt(OffsetDateTime.now());
         host.setHomeStarName(playerRoster.homeStarName(request.homeStarName()));
         playerRoster.applyRaceDesign(host, request.raceName(), request.raceTraits());
+        // Создатель выбрал всё ещё до партии — в лобби он ГОТОВ с самого создания (20.12.2026).
+        host.setLobbyReady(Boolean.TRUE);
         game.addPlayer(host);
 
         // Партия без людей — п. 3.2: создатель остаётся хозяином партии и держит пропуск,
@@ -373,6 +397,100 @@ public class GameService {
         return joinedResponse(game, host);
     }
 
+    /**
+     * Тестовая партия администратора — сверка формул производства и населения с оригиналом (25.10.2026, решение
+     * хозяина проекта). Раса — всегда своя (её собирает окно), малая галактика, ни одной империи ИИ, без событий,
+     * совета и путей к победе: ничто не мешает считать. Родную систему старт перепишет под сверку
+     * ({@link #testHomeSystem}). Кто вправе — решает {@code GameController} (только администратор).
+     */
+    @Transactional
+    public CreateGameResponse createTestGame(CreateGameRequest request, UUID accountId) {
+        CreateGameResponse created = createGame(request, accountId, Boolean.FALSE);
+        GameEntity game = gameAccess.requireGame(created.game().id());
+        game.setName(TEST_GAME_NAME);
+        game.setGalaxySize(GalaxySize.SMALL);
+        game.setWidthParsecs(GalaxySize.SMALL.getWidthParsecs());
+        game.setHeightParsecs(GalaxySize.SMALL.getHeightParsecs());
+        game.setStarCount(GalaxySize.SMALL.getStarCount());
+        game.setTotalPlayers(1);
+        game.setMaxHumanPlayers(1);
+        game.setGalacticEvents(Boolean.FALSE);
+        game.setCouncil(Boolean.FALSE);
+        game.setWardenholdVictory(Boolean.FALSE);
+        game.setMightVictory(Boolean.FALSE);
+        game.setGalaxyFeature(null);
+        game.setCloseStart(Boolean.FALSE);
+        game.setTestSystem(Boolean.TRUE);
+        gameRepository.saveAndFlush(game);
+        log.info("Создана тестовая партия {} для сверки формул", game.getId());
+        return joinedResponse(game, playerRepository.findById(created.credentials().playerId()).orElseThrow());
+    }
+
+    /** Чертёжник планет — для родной системы тестовой партии ({@link #testHomeSystem}). */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sddnw.server.galaxy.PlanetGenerator planetGenerator;
+
+    /** Имя тестовой партии — его видно в списке партий администратора. */
+    private static final String TEST_GAME_NAME = "Test game";
+
+    /**
+     * Чертёж родной системы тестовой партии (25.10.2026, решение хозяина проекта): кроме родного мира, который правят
+     * стороны расы, — средний бесплодный мир (еды с фермера ноль) и средняя Гайя, обе со средними недрами (Abundant
+     * MOO II). На них сверяются еда, производство и прирост с оригиналом: мир без еды — колония на подвозе и домах,
+     * Гайя — лучший фермер.
+     */
+    private static final List<com.sddnw.server.galaxy.PlanetGenerator.PlanetSpec> TEST_PLANETS = List.of(
+            new com.sddnw.server.galaxy.PlanetGenerator.PlanetSpec(0, com.sddnw.server.domain.enums.PlanetSize.MEDIUM, com.sddnw.server.domain.enums.PlanetClimate.BARREN, com.sddnw.server.domain.enums.MineralRichness.AVERAGE),
+            new com.sddnw.server.galaxy.PlanetGenerator.PlanetSpec(0, com.sddnw.server.domain.enums.PlanetSize.MEDIUM, com.sddnw.server.domain.enums.PlanetClimate.GAIA, com.sddnw.server.domain.enums.MineralRichness.AVERAGE));
+
+    /**
+     * Переписывает родную систему тестовой партии по {@link #TEST_PLANETS}: родной мир остаётся как есть, прочие
+     * планеты системы уходят, два мира сверки встают на свободные орбиты.
+     */
+    private void testHomeSystem(List<StarSystemEntity> systems) {
+        for (StarSystemEntity system : systems) {
+            PlanetEntity home = system.getPlanets().stream()
+                    .filter(planet -> Boolean.TRUE.equals(planet.getHomeworld()))
+                    .findFirst().orElse(null);
+            if (home == null) {
+                continue;
+            }
+            // Планеты системы переписываются НА МЕСТЕ, на своих орбитах (PlanetGenerator.apply): удаление со вставкой
+            // Hibernate сбрасывает в обратном порядке — сперва вставку, — и вставка на занятую орбиту падает на
+            // uq_planet_system_orbit. Лишние уходят до вставок; новая планета — только на свободную орбиту.
+            List<PlanetEntity> others = new ArrayList<>(system.getPlanets().stream()
+                    .filter(planet -> planet != home)
+                    .sorted(java.util.Comparator.comparing(PlanetEntity::getOrbit))
+                    .toList());
+            List<PlanetEntity> extra = others.size() > TEST_PLANETS.size()
+                    ? new ArrayList<>(others.subList(TEST_PLANETS.size(), others.size())) : List.of();
+            if (!extra.isEmpty()) {
+                system.getPlanets().removeAll(extra);
+                starSystemRepository.saveAndFlush(system);
+            }
+            java.util.Set<Integer> taken = new java.util.HashSet<>();
+            system.getPlanets().forEach(planet -> taken.add(planet.getOrbit()));
+            for (int index = 0; index < TEST_PLANETS.size(); index++) {
+                com.sddnw.server.galaxy.PlanetGenerator.PlanetSpec spec = TEST_PLANETS.get(index);
+                if (index < others.size() && !extra.contains(others.get(index))) {
+                    PlanetEntity planet = others.get(index);
+                    planetGenerator.apply(planet, system.getName(), new com.sddnw.server.galaxy.PlanetGenerator.PlanetSpec(
+                            planet.getOrbit(), spec.size(), spec.climate(), spec.minerals()));
+                    continue;
+                }
+                int orbit = 1;
+                while (taken.contains(orbit)) {
+                    orbit++;
+                }
+                taken.add(orbit);
+                system.addPlanet(planetGenerator.planet(system.getName(), new com.sddnw.server.galaxy.PlanetGenerator.PlanetSpec(
+                        orbit, spec.size(), spec.climate(), spec.minerals())));
+            }
+        }
+        starSystemRepository.saveAll(systems);
+        starSystemRepository.flush();
+    }
+
     @Transactional(readOnly = true)
     public GameDetailsDto getGame(UUID gameId) {
         return details(gameAccess.requireGame(gameId));
@@ -381,32 +499,79 @@ public class GameService {
     /** Присоединение игрока — п. 3.2, не более {@code maxHumanPlayers} человек. */
     @Transactional
     public CreateGameResponse joinGame(UUID gameId, JoinGameRequest request, UUID accountId) {
-        return joinGame(gameId, request, accountId, Boolean.FALSE);
+        return joinGame(gameId, request, accountId, null, Boolean.FALSE);
+    }
+
+    /**
+     * Вход в лобби с запасным именем — именем учётной записи, когда игрок вошёл, не назвав
+     * себя (20.12.2026): выбор расы и знамени перенесён в лобби. Зовётся через прокси
+     * контроллером, поэтому ТРАНЗАКЦИЯ — на самой перегрузке: соседний метод своего бина
+     * её не передаст (см. «Грабли» в правилах проекта).
+     */
+    @Transactional
+    public CreateGameResponse joinGame(UUID gameId, JoinGameRequest request, UUID accountId, String fallbackName) {
+        return joinGame(gameId, request, accountId, fallbackName, Boolean.FALSE);
     }
 
     /**
      * Вход в лобби; {@code invited} — по ссылке-приглашению ({@code InviteService}). Закрытая партия
      * (пункт 67) пускает только так: прямой вход по идентификатору ей отказывает.
+     * <p>
+     * Вход — СРАЗУ, до всякого выбора (20.12.2026, жалоба игрока): прежний поток выбирал расу
+     * ДО входа, и создатель мог стартовать партию, пока второй выбирал, — тот оставался за
+     * бортом. Вошедший без выбора берёт имя учётной записи, расу и знамя — первые свободные —
+     * и выбирает их уже в лобби ({@link #lobbySetup}); вошедший полным выбором, как прежде,
+     * готов сразу.
      */
     @Transactional
-    public CreateGameResponse joinGame(UUID gameId, JoinGameRequest request, UUID accountId, Boolean invited) {
+    public CreateGameResponse joinGame(UUID gameId, JoinGameRequest request, UUID accountId,
+                                       String fallbackName, Boolean invited) {
         GameEntity game = gameAccess.requireGame(gameId);
         if (Boolean.TRUE.equals(game.getInviteOnly()) && !Boolean.TRUE.equals(invited)) {
             throw new com.sddnw.server.web.error.ForbiddenException("game.inviteOnly");
         }
+        // Ступень доступа (ролевая модель, 25.10.2026): и по приглашению новичок входит только в малую и среднюю.
+        if (accessGuard != null) {
+            accessGuard.requireGalaxy(accountId, game.getGalaxySize());
+        }
         gameAccess.requireLobby(game);
 
         List<PlayerEntity> players = playerRepository.findEmpiresByGameIdOrderBySlotAsc(gameId);
+        /*
+            ПОДНЯТАЯ ПАРТИЯ (21.12.2026, п. 20): стол уже занят прежними империями, и нового
+            места в нём нет — вошедший из списка открытых возвращается на СВОЁ место по
+            учётной записи, а постороннему отказ: новое место досталось бы ему без колоний и
+            без технологий, ведь стартовое хозяйство поднятой партии не выдаётся.
+        */
+        if (Boolean.TRUE.equals(game.getRestored())) {
+            return joinedResponse(game, players.stream()
+                    .filter(seat -> seat.getPlayerType() == PlayerType.HUMAN)
+                    .filter(seat -> accountId != null && accountId.equals(seat.getAccountId()))
+                    .findFirst()
+                    .orElseThrow(() -> new ForbiddenException("lobby.restoredOnly")));
+        }
         if (players.size() >= game.getMaxHumanPlayers()) {
             throw new ConflictException("game.humansFull", game.getMaxHumanPlayers());
         }
 
+        // Пустое имя — от учётной записи: вошедший выбирает себя уже в лобби (20.12.2026).
+        String name = request.playerName();
+        if (name == null || name.isBlank()) {
+            name = fallbackName != null && !fallbackName.isBlank()
+                    ? fallbackName
+                    : "Империя " + (players.size() + 1);
+        }
         Set<String> takenRaces = players.stream().map(PlayerEntity::getRaceCode).collect(Collectors.toSet());
         // Знамя — п. 3.2: занятое тем, кто уже сидит в партии, не взять.
         Set<String> takenColors = players.stream().map(PlayerEntity::getColor).collect(Collectors.toSet());
         PlayerEntity player = playerRoster.human(
-                request.playerName(), playerRoster.nextFreeSlot(players), request.raceCode(), takenRaces,
+                name, playerRoster.nextFreeSlot(players), request.raceCode(), takenRaces,
                 request.banner(), takenColors);
+        // ГОТОВНОСТЬ СО ВХОДА (20.12.2026): прежний поток приносил весь выбор одним запросом — такой
+        // входивший готов к старту сразу. «Пустой» вход выбирает в лобби и готов, когда закончит.
+        boolean choseRace = request.raceCode() != null || request.raceName() != null;
+        player.setLobbyReady(request.playerName() != null && !request.playerName().isBlank() && choseRace
+                ? Boolean.TRUE : Boolean.FALSE);
         player.setAccountId(accountId);
         player.setLastActionAt(OffsetDateTime.now());
         player.setHomeStarName(playerRoster.homeStarName(request.homeStarName()));
@@ -415,19 +580,178 @@ public class GameService {
         playerRepository.saveAndFlush(player);
         raceTemplates.started(accountId, request.raceTemplateId(), game.getId());
         gameEvents.playerJoined(game, player);
-        log.info("Игрок {} присоединился к игре {}", player.getName(), game.getName());
+        log.info("Игрок {} присоединился к игре {}{}", player.getName(), game.getName(),
+                Boolean.TRUE.equals(player.getLobbyReady()) ? " (готов)" : " — выбирает в лобби");
         return joinedResponse(game, player);
+    }
+
+    /**
+     * Выбор в лобби — раса, знамя, имена (20.12.2026): то, что прежде приносил вход одним
+     * запросом, игрок теперь делает, уже сидя за столом. Завершённый выбор помечает игрока
+     * ГОТОВЫМ к старту; любое действие здесь же снимает AFK — сам ответ и есть присутствие.
+     */
+    @Transactional
+    public GameDetailsDto lobbySetup(UUID gameId, JoinGameRequest request, String accessToken) {
+        GameEntity game = gameAccess.requireGame(gameId);
+        gameAccess.requireLobby(game);
+        PlayerEntity player = gameAccess.requirePlayer(game, accessToken);
+
+        if (request.playerName() != null && !request.playerName().isBlank()) {
+            player.setName(request.playerName().trim());
+        }
+        if (request.raceCode() != null) {
+            // Раса должна быть известна справочнику: молчаливая подмена тут обманула бы
+            // игрока, выбиравшего нарочно (то же правило, что у знамени).
+            player.setRaceCode(playerRoster.resolveRace(request.raceCode()));
+        }
+        if (request.banner() != null) {
+            List<PlayerEntity> others = playerRepository.findEmpiresByGameIdOrderBySlotAsc(gameId).stream()
+                    .filter(one -> !one.getId().equals(player.getId())).toList();
+            player.setColor(playerRoster.bannerColor(request.banner(), player.getColor(),
+                    others.stream().map(PlayerEntity::getColor).collect(Collectors.toSet())));
+        }
+        player.setHomeStarName(playerRoster.homeStarName(request.homeStarName()));
+        // Своя раса — с именем; ПУСТАЯ СТРОКА означает готовую расу, и прежняя «своя» стирается
+        // (так говорит конструктор расы). NULL — «не трогаю» (п. 20): кнопка «Готов» в лобби
+        // поднятой партии отправляет пустой выбор — у сидящих там империи уже сыграны, и
+        // готовность не должна стирать их расу. До этого null стирал её наравне с пустой,
+        // потому что выбор всегда приходил одним запросом с заполненными полями.
+        if (request.raceName() != null && !request.raceName().isBlank()) {
+            playerRoster.applyRaceDesign(player, request.raceName(), request.raceTraits());
+        } else if (request.raceName() != null) {
+            player.setRaceName(null);
+            player.setRaceTraitCodes(List.of());
+        }
+        player.setLobbyReady(Boolean.TRUE);
+        player.setLobbyAfk(null);
+        player.setLobbyConfirmAt(null);
+        player.setLobbyGraceUntil(null);
+        playerRepository.save(player);
+        log.info("Игрок {} выбрал империю в лобби игры {} и готов", player.getName(), game.getName());
+        return details(game);
+    }
+
+    /**
+     * Ответ «нужно ещё время» на вопрос сервера (20.12.2026): выбор продлевается на
+     * {@link LobbyReadyRules#EXTEND_SECONDS}, вопрос снимается, AFK — тоже: игрок ответил,
+     * значит, он здесь.
+     */
+    @Transactional
+    public GameDetailsDto lobbyExtend(UUID gameId, String accessToken) {
+        GameEntity game = gameAccess.requireGame(gameId);
+        gameAccess.requireLobby(game);
+        PlayerEntity player = gameAccess.requirePlayer(game, accessToken);
+        if (!Boolean.TRUE.equals(player.getLobbyReady())) {
+            player.setLobbyGraceUntil(LobbyReadyRules.extendedUntil(OffsetDateTime.now()));
+            player.setLobbyAfk(null);
+            player.setLobbyConfirmAt(null);
+            playerRepository.save(player);
+            log.info("Игрок {} попросил ещё время в лобби игры {}", player.getName(), game.getName());
+        }
+        return details(game);
+    }
+
+    /**
+     * Удалить молчащего из лобби — решение создателя (20.12.2026): сервер пометил игрока AFK
+     * (не ответил, нужно ли ему ещё время), и стол вправе не ждать его дольше. Удаляется
+     * только AFK — живого выгонять никто не просил. Место освобождается: вошедший после
+     * займёт слот.
+     */
+    @Transactional
+    public GameDetailsDto kickLobbyPlayer(UUID gameId, UUID playerId, String accessToken) {
+        GameEntity game = gameAccess.requireGame(gameId);
+        gameAccess.requireLobby(game);
+        gameAccess.requireHost(game, accessToken);
+        PlayerEntity target = playerRepository.findById(playerId)
+                .filter(one -> one.getGame() != null && one.getGame().getId().equals(gameId))
+                .orElseThrow(() -> new com.sddnw.server.web.error.NotFoundException("game.unknownPlayer"));
+        if (target.getId().equals(game.getHostPlayerId())) {
+            throw new ConflictException("lobby.kickHost");
+        }
+        if (target.getPlayerType() != PlayerType.HUMAN || !Boolean.TRUE.equals(target.getLobbyAfk())) {
+            throw new ConflictException("lobby.kickAfkOnly");
+        }
+        /*
+            ПОДНЯТАЯ ПАРТИЯ (21.12.2026, п. 20): строку удалить нельзя — за ней стоят
+            колонии, флоты и разведка, и после удаления они остались бы ничьими. Молчун не
+            выгоняется со стола — его империю принимает ИИ, тем же правилом, что признание
+            поражения ({@code ConcessionService}): игра не ждёт ушедших вечно, но и не рушит
+            то, что уже сыграно. Вернуться такому уже не за кем — место занято ИИ.
+        */
+        if (Boolean.TRUE.equals(game.getRestored())) {
+            target.setPlayerType(PlayerType.AI);
+            target.setLobbyReady(null);
+            if (target.getAiPersonality() == null) {
+                playerRoster.giveCharacter(target, game, target.getSlot());
+            }
+            playerRepository.save(target);
+            log.info("В поднятой игре {} молчащий {} передан ИИ", game.getName(), target.getName());
+        } else {
+            playerRepository.delete(target);
+            log.info("Создатель удалил из лобби игры {} молчащего игрока {}", game.getName(), target.getName());
+        }
+        return details(game);
+    }
+
+    /**
+     * Часы лобби (20.12.2026): неготового, засидевшегося дольше трёх минут, сервер спрашивает,
+     * нужно ли ему ещё время; не ответившего за пятнадцать секунд — помечает AFK, и создателю
+     * видно, кого можно удалить из лобби. Зовётся обходом {@code TurnClock}, партия — под замком.
+     */
+    @Transactional
+    public void lobbyTick(UUID gameId) {
+        GameEntity game = gameRepository.lockById(gameId).orElse(null);
+        if (game == null || game.getStatus() != GameStatus.LOBBY) {
+            return;
+        }
+        OffsetDateTime now = OffsetDateTime.now();
+        List<PlayerEntity> changed = new ArrayList<>();
+        for (PlayerEntity player : playerRepository.findEmpiresByGameIdOrderBySlotAsc(gameId)) {
+            if (player.getPlayerType() != PlayerType.HUMAN
+                    || Boolean.TRUE.equals(player.getLobbyReady()) || Boolean.TRUE.equals(player.getLobbyAfk())) {
+                continue;
+            }
+            if (LobbyReadyRules.confirmExpired(player.getLobbyConfirmAt(), now)) {
+                player.setLobbyAfk(Boolean.TRUE);
+                player.setLobbyConfirmAt(null);
+                changed.add(player);
+                log.info("Игрок {} в лобби игры {} не ответил на вопрос и помечен AFK",
+                        player.getName(), game.getName());
+            } else if (LobbyReadyRules.shouldAsk(player.getJoinedAt(), player.getLobbyGraceUntil(),
+                    player.getLobbyConfirmAt(), now)) {
+                player.setLobbyConfirmAt(now);
+                changed.add(player);
+                log.info("Игроку {} в лобби игры {} спросили, нужно ли ещё время",
+                        player.getName(), game.getName());
+            }
+        }
+        if (!changed.isEmpty()) {
+            playerRepository.saveAll(changed);
+        }
     }
 
     /**
      * Старт игры — п. 3.2. Стартует только создатель, при любом количестве
      * присоединившихся игроков, в том числе без них.
+     * <p>
+     * ГОТОВНОСТЬ — условие старта (20.12.2026, жалоба игрока): нельзя начать партию, пока
+     * кто-то из сидящих за столом ещё выбирает расу, — прежде такой оставался за бортом.
+     * Столы подбора идут мимо этих ворот ({@code autoStart}): у них свой срок и свои обещания.
      */
     @Transactional
     public GameDetailsDto startGame(UUID gameId, StartGameRequest request) {
         GameEntity game = gameAccess.requireGame(gameId);
         gameAccess.requireLobby(game);
         gameAccess.requireHost(game, request.accessToken());
+        List<PlayerEntity> players = playerRepository.findEmpiresByGameIdOrderBySlotAsc(gameId);
+        List<String> choosing = players.stream()
+                .filter(player -> player.getPlayerType() == PlayerType.HUMAN)
+                .filter(player -> !Boolean.TRUE.equals(player.getLobbyReady()))
+                .map(PlayerEntity::getName)
+                .toList();
+        if (!choosing.isEmpty()) {
+            throw new ConflictException("game.notReady", String.join(", ", choosing));
+        }
         return start(game, request.aiEmpires());
     }
 
@@ -441,6 +765,10 @@ public class GameService {
      * размере галактики им не с кем. Малая галактика на четверых, все пути к победе и срок хода —
      * часы нужны, иначе один задумавшийся держит всех ({@link MatchmakingRules}).
      */
+    /** Граница ступеней доступа (ролевая модель, 25.10.2026); необязательна — тестам без учётных записей не нужна. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AccessGuard accessGuard;
+
     /** История партий для подбора соперников по силе (пункт 119); необязательна — тестам не нужна. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private GameRecordService gameRecords;
@@ -483,6 +811,10 @@ public class GameService {
             List<PlayerEntity> seated = seatedAt.get(game.getId());
             CreateGameResponse joined = joinGame(game.getId(),
                     new JoinGameRequest(playerName, null, null, null, null, null, null, null), accountId);
+            // Стол подбора — обещание сыграть сейчас: вошедший не выбирает расу и ГОТОВ с входа
+            // (20.12.2026), его ждёт только автостарт, а не ворота готовности.
+            playerRepository.findById(joined.credentials().playerId())
+                    .ifPresent(seat -> seat.setLobbyReady(Boolean.TRUE));
             int humans = seated.size() + 1;
             if (humans >= Math.min(game.getMaxHumanPlayers(), game.getTotalPlayers())) {
                 // Стол полон — ждать некого: стартует сразу, со следующим обходом часов.
@@ -528,12 +860,32 @@ public class GameService {
 
     /** Общее для старта создателем и автостарта: добор ИИ, галактика, стартовое хозяйство. */
     private GameDetailsDto start(GameEntity game, List<StartGameRequest.AiEmpireDesign> aiEmpires) {
+        /*
+            ПОДНЯТАЯ ПАРТИЯ (21.12.2026, п. 20): галактика, империи, флоты и постройки уже
+            подняты движком сохранений, и генерировать нечего — ни звёзд, ни родных миров,
+            ни стартовых уровней (у всех они уже сыграны). Старт здесь — только перевод
+            стола из лобби в идущее: ход остаётся тем, что назвал слепок. Добор ИИ тоже мимо:
+            места заняты прежними империями, и новый ИИ был бы вторым соседом без колоний.
+        */
+        if (Boolean.TRUE.equals(game.getRestored())) {
+            game.setStatus(GameStatus.IN_PROGRESS);
+            game.setStartedAt(OffsetDateTime.now());
+            // Ожидание в лобби не отнимает у вернувшихся их ход: срок начинается со старта.
+            game.setTurnStartedAt(game.getStartedAt());
+            gameRepository.saveAndFlush(game);
+            gameEvents.gameStarted(game);
+            spectatorFrame(game);
+            log.info("Поднятая игра {} продолжается с хода {}: {} игроков", game.getName(),
+                    game.getTurn(), playerRepository.findEmpiresByGameIdOrderBySlotAsc(game.getId()).size());
+            return details(game);
+        }
         UUID gameId = game.getId();
         List<PlayerEntity> humans = playerRepository.findEmpiresByGameIdOrderBySlotAsc(gameId);
         playerRepository.saveAll(playerRoster.aiPlayers(game, humans, aiEmpires));
         playerRepository.flush();
 
-        List<StarSystemEntity> systems = starSystemRepository.saveAll(galaxyGenerator.generate(game));
+        int empires = playerRepository.findEmpiresByGameIdOrderBySlotAsc(gameId).size();
+        List<StarSystemEntity> systems = starSystemRepository.saveAll(galaxyGenerator.generate(game, empires));
         starSystemRepository.flush();
 
         List<PlayerEntity> allPlayers = playerRepository.findEmpiresByGameIdOrderBySlotAsc(gameId);
@@ -541,6 +893,10 @@ public class GameService {
                 playerRoster.raceEffectsByPlayer(allPlayers), game.getCloseStart(),
                 new Random(game.getSeed()), starSystemRepository::flush);
         playerRepository.flush();
+        // Тестовая партия администратора — родная система под сверку формул (25.10.2026).
+        if (Boolean.TRUE.equals(game.getTestSystem())) {
+            testHomeSystem(systems);
+        }
 
         game.setStatus(GameStatus.IN_PROGRESS);
         game.setStartedAt(OffsetDateTime.now());
@@ -595,6 +951,13 @@ public class GameService {
                                 ? Stream.of(building(planet.getId(), CapitolRules.CODE, game.getTurn()))
                                 : Stream.empty()))
                 .toList());
+        // Стартовая расстановка жителей — по еде впритык, по грязи и в науку (ColonyService.startingJobs):
+        // после построек родного мира, потому что столица и прочее входят в её числа.
+        planetBuildingRepository.flush();
+        systems.stream()
+                .flatMap(system -> system.getPlanets().stream())
+                .filter(planet -> Boolean.TRUE.equals(planet.getHomeworld()))
+                .forEach(colonyService::startingJobs);
 
         if (Boolean.TRUE.equals(game.getRichStart())) {
             allPlayers.forEach(player -> startingFleet(game, player));
@@ -707,7 +1070,9 @@ public class GameService {
      * каждой империи в пределах стартовой дальности (стандартные топливные элементы) лежат
      * АРТЕФАКТЫ — находка, которая награждает того, кто долетел, а не того, кто поселился, то есть
      * сразу, первым же разведчиком. Поровну всем: каждая империя получает свою, в разных системах,
-     * ближайшую к своему дому после логова сторожа. Стартовые системы не трогаются — честность
+     * ближайшую к своему дому. В пределах стартовой дальности звезда одна (узор окрестности,
+     * {@code HomeNeighbourhood}), и логово сторожа стоит там же: артефакты лежат под охраной
+     * ослабленной амёбы, и первый бой сразу приносит находку. Стартовые системы не трогаются — честность
      * старта остаётся. Без жребия: ближайшая система и первая годная планета в ней.
      */
     private void guestFinds(List<StarSystemEntity> systems, List<PlayerEntity> players) {
@@ -724,17 +1089,18 @@ public class GameService {
             }
             systems.stream()
                     .filter(system -> !homes.contains(system.getId()) && !taken.contains(system.getId())
-                            && !Boolean.TRUE.equals(system.getSpecial()) && system.getMonster() == null
+                            && !Boolean.TRUE.equals(system.getSpecial())
                             && Math.hypot(system.getXParsec() - home.getXParsec(),
                                     system.getYParsec() - home.getYParsec()) <= range
-                            && system.getPlanets().stream().anyMatch(this::takesGuestFind))
+                            && system.getPlanets().stream().anyMatch(this::freeForFind))
                     .min(Comparator.comparingDouble((StarSystemEntity system) -> Math.hypot(
                                     system.getXParsec() - home.getXParsec(), system.getYParsec() - home.getYParsec()))
                             .thenComparing(StarSystemEntity::getName))
                     .ifPresent(system -> {
                         taken.add(system.getId());
-                        system.getPlanets().stream().filter(this::takesGuestFind)
-                                .min(Comparator.comparing(PlanetEntity::getOrbit))
+                        system.getPlanets().stream().filter(this::freeForFind)
+                                .min(Comparator.comparing((PlanetEntity planet) -> !takesGuestFind(planet))
+                                        .thenComparing(PlanetEntity::getOrbit))
                                 .ifPresent(planet -> {
                                     planet.setFind(com.sddnw.server.domain.enums.PlanetFind.ARTIFACTS);
                                     planet.setFindClaimed(Boolean.FALSE);
@@ -742,6 +1108,16 @@ public class GameService {
                         starSystemRepository.save(system);
                     });
         }
+    }
+
+    /**
+     * Свободна ли планета под артефакты гостевой партии: без хозяина и без своей находки. Пригодной она быть не
+     * обязана (20.10.2026): артефакты награждают разведку, а не поселение, а в стартовой дальности гостя теперь одна
+     * звезда (узор окрестности) — без пригодной планеты на ней находка уходила за десять парсеков. Пригодная, если
+     * есть, всё равно берётся первой.
+     */
+    private boolean freeForFind(PlanetEntity planet) {
+        return planet.getOwnerPlayerId() == null && planet.getFind() == null;
     }
 
     /** Годится ли планета под находку гостевой партии: пригодная, без хозяина и без своей находки. */
@@ -803,7 +1179,9 @@ public class GameService {
             turnNotify.waiting(game, players, waiting);
             log.info("Игрок {} закончил ход {} в игре {}: ждём ещё {}",
                     player.getName(), game.getTurn(), game.getName(), waiting.size());
-            return new EndTurnResponse(details(game, players), Boolean.FALSE, waiting, null);
+            // Игроку — ИМЕНА ждущих, не опознаватели (п. 16, 21.12.2026, жалоба с хостинга):
+            // строка «ждём: …» стоит над кнопкой хода, и uuid там был вместо имени соседа.
+            return new EndTurnResponse(details(game, players), Boolean.FALSE, namesOf(waiting, players), null);
         }
 
         TurnReport report = advance(game, players);
@@ -1058,6 +1436,17 @@ public class GameService {
                 .toList();
     }
 
+    /** Имена ждущих по опознавателям — строкой игроку (п. 16): uuid в интерфейсе не показывают. */
+    private List<String> namesOf(List<UUID> waiting, List<PlayerEntity> players) {
+        return waiting.stream()
+                .map(id -> players.stream()
+                        .filter(player -> player.getId().equals(id))
+                        .findFirst()
+                        .map(PlayerEntity::getName)
+                        .orElse(""))
+                .toList();
+    }
+
     /** Что изменилось за прошлый ход — п. 11.1: клиент забирает отчёт после перезагрузки. */
     @Transactional(readOnly = true)
     public TurnReportDto turnReport(UUID gameId, String accessToken) {
@@ -1112,6 +1501,21 @@ public class GameService {
     @Transactional
     public CreateGameResponse importSave(String content, UUID accountId) {
         return seat(gameSaveService.importFile(content, accountId), accountId);
+    }
+
+    /**
+     * Партия из импортированного реплея — с выбранного хода (п. 10, 21.12.2026): слепок хода
+     * поднимается движком сохранений, журнал до этого хода возвращается в партию, а поднявший
+     * садится за империю — за свою, чья запись записана в слепке, иначе за первого человека,
+     * как у файла сейва.
+     */
+    @Transactional
+    public CreateGameResponse loadReplay(UUID replayId, Integer turn, UUID accountId) {
+        try {
+            return seat(replays.restore(replayId, turn, accountId), accountId);
+        } catch (java.io.IOException failure) {
+            throw new com.sddnw.server.web.error.ConflictException("replay.corrupted");
+        }
     }
 
     private CreateGameResponse seat(GameEntity game, UUID accountId) {
@@ -1306,13 +1710,15 @@ public class GameService {
 
     /**
      * Удаление игры доступно только её создателю. Сохранения партии уходят вместе с ней:
-     * без партии слепок никому не нужен, а раньше они оставались в базе навсегда.
+     * без партии слепок никому не нужен, а раньше они оставались в базе навсегда. Папка
+     * снапшоков ходов — тоже: реплей без партии не поднять (п. 10).
      */
     @Transactional
     public void deleteGame(UUID gameId, String accessToken) {
         GameEntity game = gameAccess.requireGame(gameId);
         gameAccess.requireHost(game, accessToken);
         gameSaveService.deleteByGame(gameId);
+        gameSaveService.purgeReplay(gameId);
         deleteBelongings(gameId);
         gameRepository.delete(game);
         log.info("Игра {} удалена вместе со своими сохранениями", game.getName());
@@ -1403,6 +1809,7 @@ public class GameService {
     public void deleteByAdmin(UUID gameId) {
         GameEntity game = gameAccess.requireGame(gameId);
         gameSaveService.deleteByGame(gameId);
+        gameSaveService.purgeReplay(gameId);
         deleteBelongings(gameId);
         gameRepository.delete(game);
         log.info("Игра {} убрана администратором вместе со своими сохранениями", game.getName());
@@ -1411,6 +1818,25 @@ public class GameService {
     private CreateGameResponse joinedResponse(GameEntity game, PlayerEntity player) {
         GameDetailsDto details = details(game);
         return new CreateGameResponse(details.game(), details.players(), credentials(game, player));
+    }
+
+    /**
+     * Ставка налогов империи (20.12.2026, {@code TaxRules}): доля производства всех колоний,
+     * уходящая в казну один к одному, — перенос MOO II, где ставка меняется щелчком по окну
+     * казны на карте галактики. Правит свою империю в идущей партии; смена — сразу, берут
+     * налог концом того же хода.
+     */
+    @Transactional
+    public GameDetailsDto setTaxRate(UUID gameId, Integer rate, String accessToken) {
+        if (!TaxRules.allowed(rate)) {
+            throw new ConflictException("game.taxRate", TaxRules.STEP_PERCENT, TaxRules.MAX_PERCENT);
+        }
+        GameEntity game = gameRepository.lockById(gameId)
+                .orElseThrow(() -> new com.sddnw.server.web.error.NotFoundException("game.notFound"));
+        PlayerEntity player = gameAccess.requirePlayer(game, accessToken);
+        player.setTaxRate(rate);
+        log.info("Игрок {} в игре {} ставит налог {}%", player.getName(), game.getName(), rate);
+        return details(game);
     }
 
     /**

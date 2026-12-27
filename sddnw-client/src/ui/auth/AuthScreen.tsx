@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 
 import { gameApi, GameApiError } from '../../api/client';
 import type { AccountSession, RegistrationChallenge } from '../../api/types';
-import { useT } from '../../i18n';
+import { PrivacyConsent, privacyUrl } from './PrivacyConsent';
+import { locale, useT } from '../../i18n';
 import { markGuestPlay, writeAccount } from '../../state/session';
 import { funnelStep } from '../../state/funnel';
 import { CornerSwitches } from '../CornerSwitches';
@@ -11,6 +12,7 @@ import { CoverGalaxy } from './CoverGalaxy';
 import { InstallButton } from '../InstallButton';
 import { pendingInvite } from '../../state/invite';
 import { ForgotPassword, ResetPassword } from './PasswordReset';
+import { useRelease } from '../../state/release';
 
 /**
  * Вход в игру — п. 3.1: до партии игрок называет себя.
@@ -34,6 +36,7 @@ import { ForgotPassword, ResetPassword } from './PasswordReset';
  */
 export function AuthScreen({ onAuthorized }: { onAuthorized: (session: AccountSession) => void }) {
   const { t } = useT();
+  const release = useRelease();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   /** Форма входа или регистрации раскрыта нажатием (редизайн экрана входа, 07.10.2026). */
   // Гость, нажавший «войти» в главном меню, приходит сюда сразу к форме входа.
@@ -77,6 +80,8 @@ export function AuthScreen({ onAuthorized }: { onAuthorized: (session: AccountSe
    */
   const [challenge, setChallenge] = useState<RegistrationChallenge | null>(null);
   const [challengeAnswer, setChallengeAnswer] = useState('');
+  // Согласие с политикой конфиденциальности — только для регистрации; вход его не спрашивает.
+  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
 
   /** Вопрос спрашивается один раз при переходе к регистрации, а не при каждом наборе. */
   const askChallenge = () => {
@@ -87,9 +92,16 @@ export function AuthScreen({ onAuthorized }: { onAuthorized: (session: AccountSe
     setChallengeAnswer('');
   };
 
+  /*
+    Почта сломана — регистрация не дойдёт до письма (27.10.2026, сбой 26.10: отозванный пароль приложения Gmail).
+    Посетитель узнаёт об этом ДО того, как заполнит форму и решит задачку, и видит, что делать сейчас — играть гостем.
+  */
+  const [mailDown, setMailDown] = useState(false);
+
   useEffect(() => {
     if (mode === 'register') {
       askChallenge();
+      gameApi.registrationHealth().then((health) => setMailDown(health?.status === 'DOWN'));
     }
   }, [mode]);
 
@@ -233,7 +245,7 @@ export function AuthScreen({ onAuthorized }: { onAuthorized: (session: AccountSe
     }
 
     gameApi
-      .register(email.trim(), name.trim(), password, challenge?.id, challengeAnswer.trim())
+      .register(email.trim(), name.trim(), password, acceptPrivacy, challenge?.id, challengeAnswer.trim())
       .then((result) => {
         // Регистрация не пускает в игру сама: пока почта не подтверждена, вход закрыт.
         funnelStep('entry.register');
@@ -301,6 +313,13 @@ export function AuthScreen({ onAuthorized }: { onAuthorized: (session: AccountSe
           </h1>
           <p className="mt-3 text-center text-16 leading-relaxed text-ink-soft">{t('cover.short')}</p>
           {/*
+            Версия и «очень ранняя альфа» — на первом экране (решение хозяина проекта 23.10.2026): игрок с порога знает,
+            что видит раннюю сборку, и называет её номер в сообщении о проблеме. Номер — тот же, что в меню.
+          */}
+          {release ? (
+            <p className="mt-2 text-center text-13 text-lamp">{t('auth.alpha', { version: release })}</p>
+          ) : null}
+          {/*
             Пришёл по приглашению (пункты 15 и 61) — сказано первым делом: войти можно гостем,
             без почты, и партия друга откроется сразу после входа.
           */}
@@ -337,6 +356,11 @@ export function AuthScreen({ onAuthorized }: { onAuthorized: (session: AccountSe
             </button>
           </div>
           <p className="mt-2 text-center text-13 text-ink-faint">{t('auth.guest.hint')}</p>
+          <p className="mt-1 text-center text-13 text-ink-faint">
+            <a className="link" href={privacyUrl()} target="_blank" rel="noopener noreferrer">{t('auth.privacy.link')}</a>
+            {' · '}
+            <a className="link" href={`/blog?lang=${locale()}`} target="_blank" rel="noopener noreferrer">{t('auth.blog.link')}</a>
+          </p>
 
           <div className="mt-4 flex flex-wrap items-baseline justify-center gap-x-6 gap-y-2 text-14">
             <button
@@ -366,6 +390,12 @@ export function AuthScreen({ onAuthorized }: { onAuthorized: (session: AccountSe
             <div className="mb-3 border border-red-800 bg-red-950/40 px-3 py-2 text-xs text-danger">
               <span aria-hidden className="mr-1">⚠</span>
               {error}
+            </div>
+          ) : null}
+          {mode === 'register' && mailDown && !resetToken ? (
+            <div className="mb-3 border border-red-800 bg-red-950/40 px-3 py-2 text-xs text-danger" role="alert">
+              <span aria-hidden className="mr-1">⚠</span>
+              {t('auth.mailDown')}
             </div>
           ) : null}
           {notice ? (
@@ -451,13 +481,19 @@ export function AuthScreen({ onAuthorized }: { onAuthorized: (session: AccountSe
               </label>
             ) : null}
 
+            {mode === 'register' ? <PrivacyConsent checked={acceptPrivacy} onChange={setAcceptPrivacy} /> : null}
+
             <div className="flex items-baseline justify-between">
               {/*
                 Пока висит замок от подбора, кнопка называет остаток: иначе игрок видит
                 «Войти», которое ничего не делает, и жмёт его снова и снова — а каждая
                 попытка замок продлевает.
               */}
-              <button type="submit" className="link text-accent" disabled={busy || waitSeconds > 0}>
+              <button
+                type="submit"
+                className="link text-accent"
+                disabled={busy || waitSeconds > 0 || (mode === 'register' && !acceptPrivacy)}
+              >
                 {waitSeconds > 0
                   ? // Минуты вместо секунд, когда ждать долго: «3506 с» читается как
                     // ошибка, а предел регистраций с адреса запирает форму на час.

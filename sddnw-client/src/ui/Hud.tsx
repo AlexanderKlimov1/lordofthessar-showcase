@@ -30,7 +30,7 @@ import { ColoniesIcon, FleetIcon, InfoIcon, LeadersIcon, PlanetsIcon, RacesIcon 
  * ряд во всю ширину экрана ради одной ссылки стоил карте верхней полосы, а масштаб и так
  * меняется колесом мыши — в оригинале на этом месте нижнего меню стоит `ZOOM`.
  */
-export function Hud({ onLeave, onLoad, onStudents, onPreferences, onRegister, onReport, onEnding, onConceded }: {
+export function Hud({ onLeave, onLoad, onStudents, onPreferences, onRegister, onReport, onIssue, onEnding, onConceded }: {
   /** «Новая» и «Выход» меню «Игра» ведут на один экран — создания партии. */
   onLeave: () => void;
   /** Список сохранений — п. 3: полоса только передаёт вызов, рисует окно `App`. */
@@ -42,6 +42,8 @@ export function Hud({ onLeave, onLoad, onStudents, onPreferences, onRegister, on
   onPreferences: (section?: ProfileSection) => void;
   onRegister: () => void;
   onReport: () => void;
+  /** Новая задача трекера (25.10.2026). */
+  onIssue?: () => void;
   /** Итоги оконченной партии — field-backlog, пункт 33; сцену рисует `App`. */
   onEnding: () => void;
   /** Поражение признано — field-backlog, пункт 81; сцену рисует `App`. */
@@ -146,7 +148,7 @@ export function Hud({ onLeave, onLoad, onStudents, onPreferences, onRegister, on
         «Игра» стоит там, где прежде были кнопки масштаба, — и там же, где `ZOOM` в
         нижнем меню оригинала. Меню раскрывается вверх: полоса у нижнего края экрана.
       */}
-      <GameMenu onLeave={onLeave} onLoad={onLoad} onStudents={onStudents} onPreferences={onPreferences} onRegister={onRegister} onReport={onReport} onEnding={onEnding} onConceded={onConceded} />
+      <GameMenu onLeave={onLeave} onLoad={onLoad} onStudents={onStudents} onPreferences={onPreferences} onRegister={onRegister} onReport={onReport} onIssue={onIssue} onEnding={onEnding} onConceded={onConceded} />
       {showLeaders ? (
         <MenuItem
           active={overlay === 'leaders'}

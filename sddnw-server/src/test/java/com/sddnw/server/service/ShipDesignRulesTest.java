@@ -221,22 +221,19 @@ class ShipDesignRulesTest {
     }
 
     @Test
-    @DisplayName("Обволакивающий удар входит в залп вчетверо — п. 8")
-    void envelopingCountsFourfold() {
+    @DisplayName("Обволакивающий удар входит в залп своим уроном — п. 8")
+    void envelopingCountsOnce() {
         ShipStats plain = rules.stats(frigate,
                 List.of(item(drive, 1), item(gun, 1)), RaceEffects.NONE);
         ShipStats enveloping = rules.stats(frigate,
                 List.of(item(drive, 1), item(plasma, 1)), RaceEffects.NONE);
 
         /*
-          Правило оригинала: плазменная пушка и Копьё новы обволакивают цель сами собой, и
-          удар приходится на все четыре стороны разом. Залп поэтому считается вчетверо —
-          тем же множителем, каким его считает бой (ShipDesignRules.ENVELOPING_SIDES),
-          иначе сила проекта расходилась бы с тем, что происходит на поле.
+          Решение хозяина проекта (15.10.2026): обволакивание действует против щита
+          (ShipDesignRules.ENVELOPING_SHIELD_FACTOR), а урон не множит — в залп ствол идёт своим уроном.
         */
         assertEquals(6, plain.attack(), "обычный ствол бьёт на свой урон");
-        assertEquals(30 * ShipDesignRules.ENVELOPING_SIDES, enveloping.attack(),
-                "обволакивающий — вчетверо");
+        assertEquals(30, enveloping.attack(), "обволакивающий — тоже своим уроном");
     }
 
     @Test

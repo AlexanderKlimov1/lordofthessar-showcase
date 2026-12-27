@@ -17,6 +17,10 @@ import java.util.List;
  *                           одну технологию. Признак нужен экрану выбора: у такой расы
  *                           выбирается уровень целиком, и отмечать в нём одну строку
  *                           значило бы соврать — придут все
+ * @param governmentCode     код строя империи ({@code gov-feudal} и прочие) — для окна
+ *                           выбора: уровень «Развитое правление» показывает только свой
+ *                           апгрейд (27.12.2026, как в MOO II), и клиент отсеивает чужие
+ *                           по этому коду. Пусто — строя нет (не бывает у гостя без расы)
  */
 public record PlayerResearchDto(
         String categoryCode,
@@ -30,6 +34,13 @@ public record PlayerResearchDto(
         Integer breakthroughPercent,
         Boolean creative,
         List<AcquiredTechnologyDto> acquired,
-        Integer certainPoints
+        Integer certainPoints,
+        /**
+         * Раздел последнего прорыва — п. 9: ход без цели продолжает его ({@code ResearchService.keepSection}).
+         * Пусто — прорыва ещё не было, и ход без выбранной цели потерял бы очки: клиент такой ход не
+         * передаёт (решение хозяина проекта 22.10.2026), а при разделе спрашивает, оставаться ли в нём.
+         */
+        String lastCategoryCode,
+        String governmentCode
 ) {
 }

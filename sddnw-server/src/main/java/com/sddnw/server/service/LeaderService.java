@@ -32,7 +32,9 @@ import java.util.UUID;
  * Лидеры империи — п. 6.
  * <p>
  * <b>Лидер — это наёмник.</b> Он сам предлагает службу, ждёт решения тридцать ходов и
- * уходит, если ответа нет; за наём берёт разовую плату, за службу — жалованье каждый ход.
+ * уходит, если ответа нет; отказ его не прогоняет — предложение живёт свой срок целиком
+ * (решение хозяина проекта 07.12.2026). За наём берёт разовую плату, за службу —
+ * жалованье каждый ход.
  * Нанятый растёт в звании (очко опыта за ход) и с каждым званием работает лучше. Всё это
  * — правила оригинала; числа лежат в {@link LeaderRules}, состав лидеров — в справочнике
  * {@link LeaderCatalog}.
@@ -129,6 +131,26 @@ public class LeaderService {
     }
 
     /**
+     * Чистое жалованье империи за ход, единицы кредитов (п. 6): сумма плат служащим минус
+     * «Богачи», приносящие казне. Единая формула для экрана лидеров, казны на карте и бюджета
+     * «Инфо» — счёт жалованья живёт здесь, чтобы копии не разъехались. Пустых строк можно
+     * не бояться: предложения жалованья не берут.
+     */
+    public Integer salaryOf(List<PlayerLeaderEntity> rows) {
+        int salary = 0;
+        for (PlayerLeaderEntity row : rows) {
+            if (row.getState() != LeaderState.HIRED) {
+                continue;
+            }
+            salary += row.getSalary();
+            if (Boolean.TRUE.equals(catalog.require(row.getLeaderCode()).has("MEGAWEALTH"))) {
+                salary -= LeaderRules.MEGAWEALTH_CREDITS;
+            }
+        }
+        return salary;
+    }
+
+    /**
      * Экран лидеров целиком — п. 6: предложения, служащие и занятые места.
      * <p>
      * Сила способностей приходит уже пересчитанной под нынешнее звание: экрану незачем
@@ -148,17 +170,11 @@ public class LeaderService {
         List<LeaderDto> offers = new ArrayList<>();
         List<LeaderDto> colony = new ArrayList<>();
         List<LeaderDto> ship = new ArrayList<>();
-        int salary = 0;
         for (PlayerLeaderEntity row : own) {
             LeaderDto dto = toDto(row, systemNames);
             if (row.getState() == LeaderState.OFFERED) {
                 offers.add(dto);
                 continue;
-            }
-            salary += row.getSalary();
-            Leader leader = catalog.require(row.getLeaderCode());
-            if (Boolean.TRUE.equals(leader.has("MEGAWEALTH"))) {
-                salary -= LeaderRules.MEGAWEALTH_CREDITS;
             }
             if (row.getKind() == LeaderKind.COLONY) {
                 colony.add(dto);
@@ -169,7 +185,8 @@ public class LeaderService {
 
         return new LeadersDto(offers, colony, ship,
                 LeaderRules.SLOTS_PER_KIND, LeaderRules.SLOTS_PER_KIND,
-                salary, player.getCredits());
+                // Жалованье — той же формулой, что и казна на карте: одна правда (21.12.2026).
+                salaryOf(own), player.getCredits());
     }
 
     /** Население своих колоний системы — мерило губернатора (пункт 140). */
@@ -286,16 +303,20 @@ public class LeaderService {
     }
 
     /**
-     * Отказать или уволить — п. 6.
+     * Уволить служащего — п. 6: освобождает место рода и перестаёт получать жалованье.
      * <p>
-     * Отказанный лидер не пропадает: в MOO II он предложит службу снова, поднявшись в
-     * звании. Уволенный со службы освобождает место и перестаёт получать жалованье.
+     * ПРЕДЛОЖЕНИЕ ОТКАЗОМ НЕ ПРОГОНЯЕТСЯ (решение хозяина проекта 07.12.2026): лидер,
+     * на которого махнули рукой, всё равно ждёт в окне «Лидеры» до конца своего срока
+     * ({@link LeaderRules#OFFER_LIFETIME_TURNS}) — как в MOO II, где «отказ» значит
+     * «не сейчас». Раньше отказ убивал предложение на месте, и передумавший игрок
+     * лидера больше не находил. Ошибки нет и ради старых клиентов: у тех кнопка
+     * «отказать» ещё зовёт этот адрес, и злиться тут нечему.
      */
     @Transactional
     public PlayerLeaderEntity dismiss(PlayerEntity player, UUID leaderRowId) {
         PlayerLeaderEntity row = require(player, leaderRowId);
-        if (row.getState() == LeaderState.DISMISSED) {
-            throw new ConflictException("leader.alreadyRefused");
+        if (row.getState() != LeaderState.HIRED) {
+            return row;
         }
         row.setState(LeaderState.DISMISSED);
         row.setStarSystemId(null);
@@ -366,13 +387,17 @@ public class LeaderService {
      * одной выборкой — запрос «на игрока» внутри посчитанного хода стоит дороже, чем
      * кажется (см. «Грабли» в правилах проекта).
      *
+     * @param incomes доход колоний каждого игрока за ход — по нему решается, кого предлагать
+     *                ({@link LeaderRules#affordable})
      * @return сколько кредитов каждый игрок потратил на жалованье (минус) или получил
      *         от «Богачей» (плюс)
      */
     @Transactional
     public Map<UUID, Integer> advance(List<PlayerEntity> players, Integer turn,
                                       Map<UUID, RaceEffects> races, Long seed,
-                                      java.util.Set<UUID> withoutCapitol) {
+                                      java.util.Set<UUID> withoutCapitol,
+                                      List<PlayerLeaderEntity> offered,
+                                      Map<UUID, Integer> incomes) {
         List<UUID> playerIds = players.stream().map(PlayerEntity::getId).toList();
         List<PlayerLeaderEntity> all = ordered(leaders.findAllByPlayerIdIn(playerIds));
         Map<UUID, List<PlayerLeaderEntity>> byPlayer = new HashMap<>();
@@ -390,8 +415,9 @@ public class LeaderService {
             for (PlayerLeaderEntity row : own) {
                 if (row.getState() == LeaderState.OFFERED
                         && turn - row.getOfferedTurn() >= LeaderRules.OFFER_LIFETIME_TURNS) {
-                    // Предложение ждало тридцать ходов и уходит: лидер предложит службу
-                    // кому-то другому, а к этому игроку может вернуться позже.
+                    // Предложение прождало свой срок (тридцать ходов от появления, отказ
+                    // срок не сокращает) и уходит: лидер предложит службу кому-то другому,
+                    // а к этому игроку может вернуться позже.
                     row.setState(LeaderState.DISMISSED);
                     continue;
                 }
@@ -411,7 +437,12 @@ public class LeaderService {
             Random random = new Random(seed * SEED_TURN + turn * SEED_SLOT + player.getSlot());
             // Без столицы предложений нет — п. 10.1: лидеры ждут в её покоях.
             if (!withoutCapitol.contains(player.getId())) {
-                offer(player, own, turn, race, random).ifPresent(offered -> own.add(offered));
+                Integer income = incomes.getOrDefault(player.getId(), 0) + balance;
+                offer(player, own, turn, race, random, income).ifPresent(fresh -> {
+                    own.add(fresh);
+                    // Новое предложение — окном у игрока, как в оригинале (22.10.2026): его называет фаза лидеров.
+                    offered.add(fresh);
+                });
             }
             money.put(player.getId(), balance);
         }
@@ -426,13 +457,15 @@ public class LeaderService {
      * Порядок правил тот же, что в оригинале: пока все места рода заняты, лидеры этого
      * рода не приходят; появляются они примерно в порядке званий; отталкивающей расе реже
      * и без дипломатов, обаятельной чаще. Уже предложенного или служащего не предлагают
-     * второй раз, а отказанный может прийти снова.
+     * второй раз, а отказанный может прийти снова. Отступление — приходит только тот, на кого игрок наберёт
+     * ({@link LeaderRules#affordable}).
      */
     private java.util.Optional<PlayerLeaderEntity> offer(PlayerEntity player,
                                                          List<PlayerLeaderEntity> own,
                                                          Integer turn,
                                                          RaceEffects race,
-                                                         Random random) {
+                                                         Random random,
+                                                         Integer income) {
         Boolean repulsive = race != null && Boolean.TRUE.equals(race.repulsive());
         Boolean charismatic = race != null && Boolean.TRUE.equals(race.charismatic());
         if (random.nextInt(100) >= rules.offerChancePercent(repulsive, charismatic)) {
@@ -449,6 +482,8 @@ public class LeaderService {
                 .filter(leader -> Boolean.TRUE.equals(rules.suitable(leader, repulsive)))
                 .filter(leader -> hired(own, leader.kind()) < LeaderRules.SLOTS_PER_KIND)
                 .filter(leader -> offered(own, leader.kind()) == 0)
+                .filter(leader -> Boolean.TRUE.equals(rules.affordable(cost(leader, own, repulsive, charismatic),
+                        player.getCredits(), income)))
                 .toList();
         if (candidates.isEmpty()) {
             return java.util.Optional.empty();
@@ -462,14 +497,38 @@ public class LeaderService {
         row.setState(LeaderState.OFFERED);
         row.setExperience(leader.startExperience());
         row.setOfferedTurn(turn);
-        Integer cost = rules.hireCost(leader,
-                catalog.rankIndex(leader.kind(), row.getExperience()),
-                famousDiscount(own), repulsive, charismatic);
+        Integer cost = cost(leader, own, repulsive, charismatic);
         row.setHireCost(cost);
         row.setSalary(rules.salary(leader, cost));
         log.debug("Игроку {} предлагает службу {} за {} кр.",
                 player.getName(), leader.logName(), cost);
         return java.util.Optional.of(leaders.save(row));
+    }
+
+    /** Цена найма лидера, только что пришедшего с начальным опытом. */
+    private Integer cost(Leader leader, List<PlayerLeaderEntity> own, Boolean repulsive, Boolean charismatic) {
+        return rules.hireCost(leader, catalog.rankIndex(leader.kind(), leader.startExperience()),
+                famousDiscount(own), repulsive, charismatic, techLevelCosts(leader));
+    }
+
+    /** Справочник технологий — цена приданого лидера по цене технологии в очках (25.10.2026). */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ResearchCatalog researchCatalog;
+
+    /** Цена в очках исследований каждой технологии, которую лидер приносит; неизвестная — пропускается. */
+    private List<Integer> techLevelCosts(Leader leader) {
+        if (researchCatalog == null || leader.techs().isEmpty()) {
+            return List.of();
+        }
+        Map<String, ResearchCatalog.TechnologyPlace> places = researchCatalog.places();
+        List<Integer> costs = new ArrayList<>();
+        for (String code : leader.techs()) {
+            ResearchCatalog.TechnologyPlace place = places.get(code);
+            if (place != null) {
+                costs.add(place.levelCost());
+            }
+        }
+        return costs;
     }
 
     /**

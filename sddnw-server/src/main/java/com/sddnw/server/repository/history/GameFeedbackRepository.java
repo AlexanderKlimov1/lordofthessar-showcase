@@ -17,4 +17,6 @@ public interface GameFeedbackRepository extends JpaRepository<GameFeedbackEntity
 
     /** Для администратора — свежие сверху; отказы (без оценки) не нужны и не берутся. */
     List<GameFeedbackEntity> findAllByRatingIsNotNullOrderByCreatedAtDesc();
+    /** Отзывы уходят вместе с записью — политика конфиденциальности обещает удалить всё её. */
+    void deleteByAccountId(UUID accountId);
 }

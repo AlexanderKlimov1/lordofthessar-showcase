@@ -529,7 +529,7 @@
             {
               "code": "deuterium-fuel-cells",
               "name": { "en": "Deuterium Fuel Cells", "ru": "Дейтериевые элементы" },
-              "description": { "en": "Raises fleet range to 6 parsecs from your nearest colony (up from 4).", "ru": "Дальность полёта флота — 6 парсеков от ближайшей своей колонии (вместо 4)." }
+              "description": { "en": "Raises fleet range to 7 parsecs from your nearest colony (up from 4).", "ru": "Дальность полёта флота — 7 парсеков от ближайшей своей колонии (вместо 4)." }
             },
             {
               "code": "tritanium-armor",
@@ -652,21 +652,55 @@
       "description": { "en": "Social and economic technologies", "ru": "Общество и хозяйство" },
       "levels": [
         {
+          "cost": 80,
+          "cumulative_cost": 80,
+          "level_name": { "en": "Production Logistics", "ru": "Логистика производства" },
+          "comment": "Not in MOO II: owner's decision of 22.10.2026 — the price of the colony Storage project and of construction.",
+          "technologies": [
+            {
+              "code": "improved-storage",
+              "name": { "en": "Improved Storage", "ru": "Улучшенное накопление" },
+              "description": { "en": "Production leaving Storage for another build keeps 50% instead of 30%.", "ru": "Производство, уходящее из «Накопления» в другую стройку, сохраняет 50% вместо 30%." },
+              "effects": [{ "type": "STORAGE_KEEP_PERCENT", "amount": 20 }]
+            },
+            {
+              "code": "construction-cost-efficiency",
+              "name": { "en": "Construction Cost Efficiency", "ru": "Экономичное строительство" },
+              "description": { "en": "Every building in your colonies costs 5% less to build.", "ru": "Любое здание в ваших колониях обходится в стройке на 5% дешевле." },
+              "effects": [{ "type": "BUILDING_COST_PERCENT", "amount": -5 }]
+            }
+          ],
+          "recommended": ["construction-cost-efficiency"]
+        },
+        {
           "cost": 150,
-          "cumulative_cost": 150,
+          "cumulative_cost": 230,
           "level_name": { "en": "Military Tactics", "ru": "Военная тактика" },
+          "comment": "Ship Construction Cost and Military Storage — owner's decision of 27.12.2026: ships below the sticker price, and the storage ladder begins.",
           "technologies": [
             {
               "code": "space-academy",
               "name": { "en": "Space Academy", "ru": "Космическая академия" },
               "description": { "en": "Opens the Space Academy building: ships built at the colony start as Regulars, and ships stationed in its system gain 1 experience a turn. Crews also learn in every battle.", "ru": "Открывает здание «космическая академия»: корабли, построенные в колонии, начинают обученными, а стоящие в её системе получают по очку опыта за ход. Опыт экипажи набирают и в каждом бою." }
+            },
+            {
+              "code": "ship-construction-cost",
+              "name": { "en": "Ship Construction Cost", "ru": "Стоимость кораблестроения" },
+              "description": { "en": "Every ship — a warship, a colony ship, an outpost ship, a freighter or a transport — costs 5% less to build.", "ru": "Любой корабль — боевой, колониальный, застава, грузовик или транспорт — строится на 5% дешевле." },
+              "effects": [{ "type": "SHIP_COST_PERCENT", "amount": -5 }]
+            },
+            {
+              "code": "military-storage",
+              "name": { "en": "Military Storage", "ru": "Военное накопление" },
+              "description": { "en": "Storage keeps 10% more of the banked production when it leaves for another build; the base share is 30%.", "ru": "«Накопление» хранит на 10% больше производства при уходе в другую стройку; базовая доля — 30%." },
+              "effects": [{ "type": "STORAGE_KEEP_PERCENT", "amount": 10 }]
             }
           ],
           "recommended": ["space-academy"]
         },
         {
           "cost": 650,
-          "cumulative_cost": 800,
+          "cumulative_cost": 880,
           "level_name": { "en": "Xeno Relations", "ru": "Ксенология" },
           "technologies": [
             {
@@ -684,61 +718,100 @@
         },
         {
           "cost": 1150,
-          "cumulative_cost": 1950,
+          "cumulative_cost": 2030,
           "level_name": { "en": "Macro Economics", "ru": "Макроэкономика" },
           "technologies": [
             {
               "code": "stock-exchange",
               "name": { "en": "Stock Exchange", "ru": "Фондовая биржа" },
               "description": { "en": "Economic boost", "ru": "Доход колонии вдвое выше" }
+            },
+            {
+              "code": "supreme-cost-efficiency",
+              "name": { "en": "Supreme Cost Efficiency", "ru": "Высшая экономичность" },
+              "description": { "en": "Buildings and ships cost 10% less to build; trade goods yield 10% more, and housing grows the population 10% faster.", "ru": "Здания и корабли строятся на 10% дешевле; товары приносят на 10% больше, а дома растят население на 10% быстрее." },
+              "effects": [
+                { "type": "BUILDING_COST_PERCENT", "amount": -10 },
+                { "type": "SHIP_COST_PERCENT", "amount": -10 },
+                { "type": "TRADE_GOODS_PERCENT", "amount": 10 },
+                { "type": "HOUSING_PERCENT", "amount": 10 }
+              ]
             }
           ],
           "recommended": ["stock-exchange"]
         },
         {
           "cost": 2000,
-          "cumulative_cost": 3950,
+          "cumulative_cost": 4030,
           "level_name": { "en": "Teaching Methods", "ru": "Методы обучения" },
           "technologies": [
             {
               "code": "astro-university",
               "name": { "en": "Astro University", "ru": "Астроуниверситет" },
               "description": { "en": "Advanced research", "ru": "Каждый житель работает лучше" }
+            },
+            {
+              "code": "improved-marketplaces",
+              "name": { "en": "Improved Marketplaces", "ru": "Улучшенные рынки" },
+              "description": { "en": "Storage keeps 20% more of the banked production. The total share may rise past 100% but never above 200%; past 100% building Storage is pointless — a switch loses nothing, and the surplus of the banked production flows into the next build of the queue.", "ru": "«Накопление» хранит на 20% больше производства. Суммарная доля может перевалить за 100%, но не выше 200%; за 100% копить незачем: смена стройки ничего не теряет, а излишек накопленного уходит в следующую постройку очереди." },
+              "effects": [{ "type": "STORAGE_KEEP_PERCENT", "amount": 20 }]
             }
           ],
           "recommended": ["astro-university"]
         },
         {
           "cost": 4500,
-          "cumulative_cost": 8450,
+          "cumulative_cost": 8530,
           "level_name": { "en": "Advanced Government", "ru": "Развитое правление" },
+          "comment": "Each government takes only its own upgrade (owner's decision of 27.12.2026, as in MOO II): the option carries the code of the government it replaces, and everything else on the level is common. Ultimate Work Process and Ultimate Storage Logistics belong to everyone.",
           "technologies": [
             {
               "code": "confederation",
               "name": { "en": "Confederation", "ru": "Конфедерация" },
-              "description": { "en": "Feudalism becomes Confederation: ships cost 66% less, science −50%, colonies without barracks lose 20% morale. Feudal empires only.", "ru": "Феодализм становится конфедерацией: корабли дешевле на 66 %, наука −50 %, без казарм мораль колонии −20 %. Только для феодализма." }
+              "description": { "en": "Feudalism becomes Confederation: ships cost 66% less, science −50%, colonies without barracks lose 20% morale. Feudal empires only.", "ru": "Феодализм становится конфедерацией: корабли дешевле на 66 %, наука −50 %, без казарм мораль колонии −20 %. Только для феодализма." },
+              "replaces": "gov-feudal"
             },
             {
               "code": "imperium",
               "name": { "en": "Imperium", "ru": "Империум" },
-              "description": { "en": "Dictatorship becomes Imperium: counter-espionage +2 instead of +1, fleet command +50%, colonies with barracks get +20% morale and no penalty without them.", "ru": "Диктатура становится империумом: контрразведка +2 вместо +1, командование флотом +50 %, колонии с казармами получают +20 % морали, без них штрафа нет." }
+              "description": { "en": "Dictatorship becomes Imperium: counter-espionage +2 instead of +1, fleet command +50%, colonies with barracks get +20% morale and no penalty without them.", "ru": "Диктатура становится империумом: контрразведка +2 вместо +1, командование флотом +50 %, колонии с казармами получают +20 % морали, без них штрафа нет." },
+              "replaces": "gov-dictatorship"
             },
             {
               "code": "federation",
               "name": { "en": "Federation", "ru": "Федерация" },
-              "description": { "en": "Democracy becomes Federation: science and tax income +75% instead of +50%. Democracies only.", "ru": "Демократия становится федерацией: наука и налоговый доход +75 % вместо +50 %. Только для демократии." }
+              "description": { "en": "Democracy becomes Federation: science and tax income +75% instead of +50%. Democracies only.", "ru": "Демократия становится федерацией: наука и налоговый доход +75 % вместо +50 %. Только для демократии." },
+              "replaces": "gov-democracy"
             },
             {
               "code": "galactic-unification",
               "name": { "en": "Galactic Unification", "ru": "Галактическое единство" },
-              "description": { "en": "Unification becomes Galactic Unification: production and food +100% instead of +50%. Unification only.", "ru": "Объединение становится галактическим: производство и еда +100 % вместо +50 %. Только для объединения." }
+              "description": { "en": "Unification becomes Galactic Unification: production and food +100% instead of +50%. Unification only.", "ru": "Объединение становится галактическим: производство и еда +100 % вместо +50 %. Только для объединения." },
+              "replaces": "gov-unification"
+            },
+            {
+              "code": "ultimate-work-process",
+              "name": { "en": "Ultimate Work Process", "ru": "Совершенный производственный процесс" },
+              "description": { "en": "Buildings and ships cost 20% less to build; trade goods yield 20% more, and housing grows the population 20% faster.", "ru": "Здания и корабли строятся на 20% дешевле; товары приносят на 20% больше, а дома растят население на 20% быстрее." },
+              "effects": [
+                { "type": "BUILDING_COST_PERCENT", "amount": -20 },
+                { "type": "SHIP_COST_PERCENT", "amount": -20 },
+                { "type": "TRADE_GOODS_PERCENT", "amount": 20 },
+                { "type": "HOUSING_PERCENT", "amount": 20 }
+              ]
+            },
+            {
+              "code": "ultimate-storage-logistics",
+              "name": { "en": "Ultimate Storage Logistics", "ru": "Совершенная логистика накопления" },
+              "description": { "en": "Storage keeps 50% more of the banked production when it leaves for another build.", "ru": "«Накопление» хранит на 50% больше производства при уходе в другую стройку." },
+              "effects": [{ "type": "STORAGE_KEEP_PERCENT", "amount": 50 }]
             }
           ],
           "recommended": ["confederation", "imperium", "federation", "galactic-unification"]
         },
         {
           "cost": 6000,
-          "cumulative_cost": 14450,
+          "cumulative_cost": 14530,
           "level_name": { "en": "Galactic Economics", "ru": "Галактическая экономика" },
           "technologies": [
             {
@@ -746,6 +819,12 @@
               "name": { "en": "Galactic Currency Exchange", "ru": "Галактическая валютная биржа" },
               "description": { "en": "Tax income of every colony +50%, at no cost. Adds up with the spaceport and stock exchange; gold and gem deposits are not raised.", "ru": "Налоговый доход каждой колонии +50 %, без затрат. Складывается с космопортом и биржей; золото и самоцветы не растут." },
               "effects": [{ "type": "INCOME_PERCENT", "amount": 50 }]
+            },
+            {
+              "code": "galactic-logistics",
+              "name": { "en": "Galactic Logistics", "ru": "Галактическая логистика" },
+              "description": { "en": "Storage keeps twice as much of the banked production when it leaves for another build (+100%).", "ru": "«Накопление» хранит вдвое больше производства при уходе в другую стройку (+100%)." },
+              "effects": [{ "type": "STORAGE_KEEP_PERCENT", "amount": 100 }]
             }
           ],
           "recommended": ["galactic-currency-exchange"]
@@ -894,17 +973,17 @@
             {
               "code": "android-farmers",
               "name": { "en": "Android Farmers", "ru": "Андроиды-фермеры" },
-              "description": { "en": "Colonies can build android farmers: each gives 3 food, eats 1 production instead of food and takes a colonist's place.", "ru": "Колонии могут строить андроидов-фермеров: каждый даёт 3 еды, ест 1 производства вместо еды и занимает место жителя." }
+              "description": { "en": "Colonies can build android farmers: each gives 3 food, eats 1 production instead of food and takes a colonist's place — except the first ones: a planet holds 1 (tiny) to 5 (huge) androids beyond its population limit.", "ru": "Колонии могут строить андроидов-фермеров: каждый даёт 3 еды, ест 1 производства вместо еды и занимает место жителя — кроме первых: планета держит сверх потолка населения от одного (крошечная) до пяти (огромная) андроидов." }
             },
             {
               "code": "android-workers",
               "name": { "en": "Android Workers", "ru": "Андроиды-рабочие" },
-              "description": { "en": "Colonies can build android workers: each gives 3 production, eats 1 production instead of food and takes a colonist's place.", "ru": "Колонии могут строить андроидов-рабочих: каждый даёт 3 производства, ест 1 производства вместо еды и занимает место жителя." }
+              "description": { "en": "Colonies can build android workers: each gives 3 production, eats 1 production instead of food and takes a colonist's place — except the first ones: a planet holds 1 (tiny) to 5 (huge) androids beyond its population limit.", "ru": "Колонии могут строить андроидов-рабочих: каждый даёт 3 производства, ест 1 производства вместо еды и занимает место жителя — кроме первых: планета держит сверх потолка населения от одного (крошечная) до пяти (огромная) андроидов." }
             },
             {
               "code": "android-scientists",
               "name": { "en": "Android Scientists", "ru": "Андроиды-учёные" },
-              "description": { "en": "Colonies can build android scientists: each gives 3 research, eats 1 production instead of food and takes a colonist's place.", "ru": "Колонии могут строить андроидов-учёных: каждый даёт 3 очка исследований, ест 1 производства вместо еды и занимает место жителя." }
+              "description": { "en": "Colonies can build android scientists: each gives 3 research, eats 1 production instead of food and takes a colonist's place — except the first ones: a planet holds 1 (tiny) to 5 (huge) androids beyond its population limit.", "ru": "Колонии могут строить андроидов-учёных: каждый даёт 3 очка исследований, ест 1 производства вместо еды и занимает место жителя — кроме первых: планета держит сверх потолка населения от одного (крошечная) до пяти (огромная) андроидов." }
             }
           ],
           "recommended": ["android-scientists", "android-workers"]
@@ -1595,6 +1674,8 @@
   },
   "notes": {
     "tech_system": "Восемь разделов без взаимных зависимостей; внутри раздела уровни идут лестницей, боковых ветвей нет.",
+    "storage_ladder": "Доля сохраняемого «Накоплением» складывается из базовых 30% и технологий — Improved Storage +20, Military Storage +10, Improved Marketplaces +20, Ultimate Storage Logistics +50, Galactic Logistics +100 — и не поднимается выше 200% (решение хозяина проекта 27.12.2026). За 100% «Накопление» исчезает из списка стройки: смена ничего не теряет, излишек накопленного уходит в следующую постройку очереди, и копить впрок больше не нужно.",
+    "advanced_government": "Уровень «Развитое правление» показывает каждой империи только её собственный апгрейд строя (27.12.2026, как в MOO II): у опции стоит код заменяемого правительства, и чужие в выбор не попадают — ни игроку, ни ИИ, ни советнику, ни подаркам находок. Прочие технологии уровня общие.",
     "creative_races": "Изобретательная раса получает уровень целиком; остальные выбирают одну технологию уровня (ResearchService.grant).",
     "research_costs": "Цены в очках исследования; накопленная цена считается от старта партии.",
     "exotic_techs": "Часть технологий не исследуется, а достаётся особыми путями (находки, лидеры)."

@@ -1,7 +1,10 @@
 package com.sddnw.server.web;
 
+import com.sddnw.server.dto.BlogStatsDto;
 import com.sddnw.server.dto.FunnelStepDto;
 import com.sddnw.server.dto.FunnelStepRequest;
+import com.sddnw.server.dto.VisitorDto;
+import org.springframework.http.HttpHeaders;
 import com.sddnw.server.service.FunnelService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -35,8 +38,9 @@ public class FunnelController {
     @PostMapping
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void record(@Valid @RequestBody FunnelStepRequest request,
-                       @RequestHeader(value = AccountTokenResolver.HEADER, required = false) String accountToken) {
-        funnel.record(request, accountToken);
+                       @RequestHeader(value = AccountTokenResolver.HEADER, required = false) String accountToken,
+                       @RequestHeader(value = HttpHeaders.USER_AGENT, required = false) String userAgent) {
+        funnel.record(request, accountToken, userAgent);
     }
 
     /** Шаги за последние дни — для {@code tools/guest_funnel.py}; только администратору. */
@@ -44,5 +48,19 @@ public class FunnelController {
     public List<FunnelStepDto> steps(@AccountToken String accountToken,
                                      @RequestParam(required = false) Integer days) {
         return funnel.steps(accountToken, days);
+    }
+
+    /** Посетители блога разработчика — раздел «Visitors» панели администратора (backlog-promo, пункт 62). */
+    @GetMapping("/blog")
+    public BlogStatsDto blog(@AccountToken String accountToken, @RequestParam(required = false) Integer days,
+                             @RequestParam(required = false) String filter) {
+        return funnel.blogStats(accountToken, days, filter);
+    }
+
+    /** Посетители поимённо: браузер, путь и приговор «человек / бот / неясно» (backlog-promo, пункт 63). */
+    @GetMapping("/visitors")
+    public List<VisitorDto> visitors(@AccountToken String accountToken, @RequestParam(required = false) Integer days,
+                                     @RequestParam(required = false) String filter) {
+        return funnel.visitors(accountToken, days, filter);
     }
 }

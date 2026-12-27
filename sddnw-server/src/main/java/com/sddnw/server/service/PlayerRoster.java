@@ -265,8 +265,14 @@ public class PlayerRoster {
     /**
      * Выбор расы: запрошенная, если свободна, иначе первая свободная из справочника.
      * Когда справочник исчерпан, расы начинают повторяться — на восемь слотов их хватает.
+     * Одноаргументный — проверка названного кода справочником: выбор в лобби (20.12.2026)
+     * молчаливой подмены не прощает, игрок выбирал нарочно.
      */
-    private RaceTraitCatalog.ReadyRace resolveRace(String requestedCode, Set<String> takenCodes) {
+    public String resolveRace(String requestedCode) {
+        return resolveRace(requestedCode, Set.of()).code();
+    }
+
+    RaceTraitCatalog.ReadyRace resolveRace(String requestedCode, Set<String> takenCodes) {
         List<RaceTraitCatalog.ReadyRace> races = races();
         if (races.isEmpty()) {
             throw new ConflictException("race.catalogEmpty");

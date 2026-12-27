@@ -6,6 +6,7 @@
  */
 
 import { readAccount } from './session';
+import { administers } from './access';
 
 const REVEAL_GALAXY_KEY = 'sddnw.settings.revealGalaxy';
 
@@ -16,7 +17,7 @@ const REVEAL_GALAXY_KEY = 'sddnw.settings.revealGalaxy';
  * остался в браузере с прежних времён, не просил того, чего ему не дадут.
  */
 export const readRevealGalaxy = (): boolean =>
-  readAccount()?.account.role === 'ADMIN'
+  administers(readAccount()?.account)
   && window.localStorage.getItem(REVEAL_GALAXY_KEY) === 'on';
 
 export const writeRevealGalaxy = (enabled: boolean): void =>

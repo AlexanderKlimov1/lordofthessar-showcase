@@ -1,12 +1,15 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { gameApi } from '../../api/client';
-import type { ColonyProject, Planet } from '../../api/types';
+import type { Planet } from '../../api/types';
 import { selectSelf, useGameStore } from '../../state/gameStore';
 import { HeldColonists } from '../system/colonyIcons';
 import { ColonyBuyDialog } from '../system/ColonyBuyDialog';
 import { TransferDialog } from '../system/TransferDialog';
+import { FREIGHTERS_PER_COLONIST, STORAGE, foodFreightersNeeded, switchLoss } from '../system/colonyRules';
+import { SwitchWarning } from '../system/SwitchWarning';
+import { useQuickBuildHotkeys, type QuickBuild } from '../system/useBuildHotkeys';
 import { useModalEscape } from '../useModalEscape';
-import { ColoniesQueueDialog } from './ColoniesQueueDialog';
+import { ColoniesBuildScreen, type GroupBuildFlag } from './ColoniesBuildScreen';
 import { COLUMNS, ColonyRow } from './ColonyRow';
 import { usePopulationDrag, type Drop, type JobName } from './usePopulationDrag';
 import { t, useT } from '../../i18n';
@@ -17,6 +20,7 @@ import { Figure } from '../Figure';
 import { figureLabelClass, signed, signTone } from '../accent';
 import type { ColonistJob } from '../../api/types';
 import { ActionError } from '../feedback/ActionError';
+import { MinimalJobsAllButton } from '../system/MinimalJobsButton';
 
 /** Занятие экрана — так же, как его называет сервер. */
 const SERVER_JOB: Record<JobName, ColonistJob> = {
@@ -133,6 +137,11 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
   /** Последняя помеченная строка: от неё Shift набирает кусок списка. */
   const [anchor, setAnchor] = useState<string | null>(null);
   const [queueing, setQueueing] = useState(false);
+  /**
+   * Колонии, снятые с пометки проверкой окна групповой стройки, и почему (20.10.2026): строка горит красной рамкой
+   * с причиной, пока колонию не отметят снова.
+   */
+  const [flags, setFlags] = useState<Record<string, GroupBuildFlag>>({});
   /** Колония, для которой открыто окошко выкупа, — п. 10. */
   const [buying, setBuying] = useState<Planet | null>(null);
 
@@ -146,6 +155,8 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
     onClose,
   );
   const [order, setOrder] = useState<ColonyOrder>('name');
+  // Строка под курсором — цель клавиш H, F, S, когда отмеченных колоний нет (21.10.2026).
+  const [pointed, setPointed] = useState<string | null>(null);
   useT();
 
   // Колонии берутся из карты: колония приходит с каждой планетой целиком, и своего
@@ -166,7 +177,12 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
   const allSelected = colonies.length > 0 && selected.length >= colonies.length;
 
   const freighters = self?.freighters ?? 0;
-  const free = Math.max(0, freighters - (self?.freightersReserved ?? 0));
+  /*
+    Свободные грузовики — как у сервера (п. 18, 21.12.2026): минус занятые рейсами и минус
+    РЕЗЕРВ ПОДВОЗА еды голодающим, который сервер пассажирам больше не отдаёт.
+  */
+  const free = Math.max(0, freighters - (self?.freightersReserved ?? 0)
+    - foodFreightersNeeded(colonies.map((entry) => entry.planet.colony!)));
 
   /**
    * Житель меняет занятие в своей колонии — п. 4.1: тот же запрос, что и на экране колонии
@@ -233,9 +249,11 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
       const room = Math.max(0, (to.colony?.maxPopulation ?? 0) - to.population);
       return room < count ? t('colonies.noRoom', { name: to.name, room }) : null;
     }
-    // Между системами — по грузовику на жителя, из свободных (занятые рейсом еду не возят
+    // Между системами — по пять грузовиков на жителя, из свободных (занятые рейсом еду не возят
     // и второй раз не нанимаются).
-    return free < count ? t('colonies.noFreighters', { n: count, free }) : null;
+    // По пять грузовиков на жителя — правило MOO II (21.10.2026).
+    const needed = count * FREIGHTERS_PER_COLONIST;
+    return free < needed ? t('colonies.noFreighters', { n: needed, free }) : null;
   };
 
   const send = ({ fromPlanetId, toPlanetId, fromJob, toJob, count }: Drop) => {
@@ -282,10 +300,19 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
           setNotice(t('colonies.movedSameSystem', { from: from.name, to: to.name, n: count }));
           return;
         }
-        // Рейс занял грузовик — это состояние игрока, а не планеты, и клиент его сам
-        // не пересчитывает: забираем состав партии свежим.
-        const details = await gameApi.getGame(game.id);
+        /*
+          Рейс занял грузовик — это состояние игрока, а не планеты, (и) грузовик у подвоза:
+          занятые рейсом не везут еду, и ПРИРОСТ на строках меняется у всех голодающих
+          подвозом (п. 6, 21.12.2026, жалоба с хостинга). Прежде клиент тянул только состав
+          партии, прирост на строках оставался «до рейса» — и минус в итогах хода выглядел
+          противоречием со сценой. Карту тоже берём свежей: голод должен быть виден сразу.
+        */
+        const [details, freshMap] = await Promise.all([
+          gameApi.getGame(game.id),
+          gameApi.getMap(game.id, credentials.accessToken),
+        ]);
         setLobby(details.game, details.players);
+        setMap(freshMap);
         setNotice(t('colonies.movedTrip', { from: from.name, to: to.name, n: count }));
       })
       .catch((failure: Error) => setError(failure.message))
@@ -314,11 +341,21 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
       }
     }
     setAnchor(planetId);
+    setFlags((current) => {
+      const { [planetId]: _dropped, ...rest } = current;
+      return rest;
+    });
     setSelected((current) =>
       current.includes(planetId)
         ? current.filter((id) => id !== planetId)
         : [...current, planetId],
     );
+  };
+
+  /** Проверка окна групповой стройки сняла колонию с пометки — запомнить причину. */
+  const flag = (planetId: string, reason: GroupBuildFlag) => {
+    setFlags((current) => ({ ...current, [planetId]: reason }));
+    setSelected((current) => current.filter((id) => id !== planetId));
   };
 
   // Набор чистится от того, чего в списке уже нет: колонию можно потерять, а пометка
@@ -335,24 +372,107 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
    * может. Отвечает сервер всеми изменёнными колониями, и каждая кладётся в карту:
    * у них поменялась не только очередь, но и сама стройка.
    */
-  const enqueueAll = (project: ColonyProject) => {
-    if (!game || !credentials || selectedPlanets.length === 0 || busy) {
+  /*
+    Смена стройки стоит запаса (22.10.2026): колония на бесконечной стройке (дома, товары, накопление)
+    берёт первый проект приказа сразу на стапель, и сколько при этом пропадёт по всем отмеченным,
+    игрок видит до приказа.
+  */
+  const [switching, setSwitching] = useState<{ codes: string[]; loss: number; stored: number } | null>(null);
+  const enqueueAll = (codes: string[]) => {
+    if (!game || !credentials || selectedPlanets.length === 0 || codes.length === 0 || busy) {
+      return;
+    }
+    const switched = selectedPlanets.filter((planet) => planet.colony
+      && ['HOUSING', 'TRADE_GOODS', STORAGE].includes(planet.colony.projectCode ?? ''));
+    const loss = switched.reduce((sum, planet) => sum + switchLoss(planet.colony!, codes[0]), 0);
+    if (loss > 0) {
+      setSwitching({ codes, loss, stored: switched.reduce((sum, planet) => sum + planet.colony!.storedPoints, 0) });
+      return;
+    }
+    enqueueAllNow(codes);
+  };
+  const enqueueAllNow = (codes: string[]) => {
+    if (!game || !credentials) {
       return;
     }
     setBusy(true);
     setError(null);
     setNotice(null);
     gameApi
-      .enqueueProjects(
+      .enqueueProjectList(
         game.id,
         selectedPlanets.map((planet) => planet.id),
         credentials.accessToken,
-        project.code,
+        codes,
       )
       .then((updated) => {
         updated.forEach(updatePlanet);
         setQueueing(false);
-        setNotice(t('colonies.queued', { project: project.name, n: updated.length }));
+        setNotice(t('colonies.queuedList', { projects: codes.length, n: updated.length }));
+      })
+      .catch((failure: Error) => setError(failure.message))
+      .finally(() => setBusy(false));
+  };
+
+  /**
+   * H, F, S — дома, грузовой флот и шпион НАВЕРХ очереди (21.10.2026, решение хозяина проекта): отмеченным
+   * колониям, а без отметок — строке под курсором. Тем же приказом, что и закладка набору из списка
+   * (`enqueueProjects`, все или никто): проект не по силам хоть одной — отказ словами с её именем.
+   */
+  const quickTargets = selectedPlanets.length > 0
+    ? selectedPlanets
+    : colonies.map((entry) => entry.planet).filter((planet) => planet.id === pointed);
+  // Нажатия идут цепочкой: H и S подряд иначе столкнулись бы на версии колоний.
+  const quickChain = useRef<Promise<unknown>>(Promise.resolve());
+  const onQuick = (project: QuickBuild) => {
+    if (!game || !credentials) {
+      return;
+    }
+    if (quickTargets.length === 0) {
+      setNotice(t('colonies.quick.none'));
+      return;
+    }
+    const ids = quickTargets.map((planet) => planet.id);
+    setError(null);
+    setNotice(null);
+    const run = () => gameApi
+      .enqueueProjects(game.id, ids, credentials.accessToken, project)
+      .then((updated) => {
+        updated.forEach(updatePlanet);
+        setNotice(t('colonies.quick.done', { name: t(`build.quick.${project}` as const), n: updated.length }));
+      })
+      .catch((failure: Error) => setError(failure.message));
+    const queueIt = () => {
+      quickChain.current = quickChain.current.then(run, run);
+    };
+    // Колонии на бесконечной стройке возьмут проект сразу на стапель — о потере запаса предупреждаем.
+    const switched = quickTargets.filter((planet) => planet.colony
+      && ['HOUSING', 'TRADE_GOODS', STORAGE].includes(planet.colony.projectCode ?? ''));
+    const loss = switched.reduce((sum, planet) => sum + switchLoss(planet.colony!, project), 0);
+    if (loss > 0) {
+      setQuickSwitch({ run: queueIt, loss, stored: switched.reduce((sum, planet) => sum + planet.colony!.storedPoints, 0) });
+    } else {
+      queueIt();
+    }
+  };
+  const [quickSwitch, setQuickSwitch] = useState<{ run: () => void; loss: number; stored: number } | null>(null);
+  useQuickBuildHotkeys(openedColonyId === null && transferFrom === null && !queueing && buying === null, onQuick);
+
+  /** Выкуп стройки набору из окна групповой стройки — все или ни одной (п. 10, 20.10.2026). */
+  const buyGroup = (planets: Planet[]) => {
+    if (!game || !credentials || busy || planets.length === 0) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    gameApi
+      .buyProjects(game.id, planets.map((planet) => planet.id), credentials.accessToken)
+      .then(async (updated) => {
+        updated.forEach(updatePlanet);
+        const details = await gameApi.getGame(game.id);
+        setLobby(details.game, details.players);
+        setNotice(t('colonies.boughtAll', { n: updated.length }));
       })
       .catch((failure: Error) => setError(failure.message))
       .finally(() => setBusy(false));
@@ -389,48 +509,23 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
   /** Выкуп у выбранных — второе нажатие подтверждает (редизайн, 07.10.2026). */
   const [confirmBuy, setConfirmBuy] = useState(false);
   /**
-   * Кого из выбранных выкупить: самые дешёвые первыми, пока хватает казны, — тем же правилом
-   * готовности, что у монетки строки (`buyState`).
+   * Выкуп у выбранных — ВСЕМ ИЛИ НИКОМУ (20.10.2026, решение хозяина проекта): то же правило, что в окне групповой
+   * стройки (`POST …/colonies/buy`). Прежде полоса выкупала самые дешёвые первыми, пока хватало казны, а окно — всех
+   * разом, и одно действие жило по двум правилам. Выкупаются те выбранные, чью стройку есть что докупать; казны не
+   * хватает на всех — кнопка гаснет и говорит, сколько нужно.
    */
   const bulk = (() => {
-    let left = self?.credits ?? 0;
-    const planets: Planet[] = [];
-    let cost = 0;
-    const ready = selectedPlanets
-      .filter((planet) => planet.colony && buyState(planet.colony, Number.MAX_SAFE_INTEGER) === 'ready')
-      .sort((a, b) => (a.colony!.buyCost ?? 0) - (b.colony!.buyCost ?? 0));
-    for (const planet of ready) {
-      const price = planet.colony!.buyCost ?? 0;
-      if (price <= left) {
-        planets.push(planet);
-        left -= price;
-        cost += price;
-      }
-    }
-    return { planets, cost };
+    const planets = selectedPlanets
+      .filter((planet) => planet.colony && buyState(planet.colony, Number.MAX_SAFE_INTEGER) === 'ready');
+    const cost = planets.reduce((sum, planet) => sum + (planet.colony?.buyCost ?? 0), 0);
+    const credits = self?.credits ?? 0;
+    const refusal = planets.length === 0
+      ? t('groupBuild.buy.none')
+      : cost > credits
+        ? t('groupBuild.buy.short', { cost, credits })
+        : null;
+    return { planets, cost, refusal };
   })();
-
-  /** Выкупить по очереди: запросы цепочкой, казна и строки перечитываются в конце. */
-  const buyAll = (planets: Planet[]) => {
-    if (!game || !credentials || busy || planets.length === 0) {
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    planets.reduce<Promise<number>>((chain, planet) => chain.then((done) =>
-      gameApi.buyProject(game.id, planet.id, credentials.accessToken).then((updated) => {
-        updatePlanet(updated);
-        return done + 1;
-      })), Promise.resolve(0))
-      .then(async (done) => {
-        const details = await gameApi.getGame(game.id);
-        setLobby(details.game, details.players);
-        setNotice(t('colonies.boughtAll', { n: done }));
-      })
-      .catch((failure: Error) => setError(failure.message))
-      .finally(() => setBusy(false));
-  };
 
   const { held, hover, hoverZone, start, register, registerZone } = usePopulationDrag(send);
   const color = self?.color ?? '#7fd4ff';
@@ -448,7 +543,7 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
       ?? ((colonies.find((entry) => entry.planet.id === held.from.planetId)?.systemId
         === colonies.find((entry) => entry.planet.id === tripTarget)?.systemId
         ? t('colonies.trip.sameSystem')
-        : t('colonies.trip.freighters', { n: held.count, free }))
+        : t('colonies.trip.freighters', { n: held.count * FREIGHTERS_PER_COLONIST, free }))
         + (toWorkers ? ` · ${t('colonies.trip.toWorkers')}` : ''));
 
   const totals = colonies.reduce(
@@ -498,9 +593,13 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
             <Figure accent="lead" tone={signTone(totals.income)}>{signed(totals.income)}</Figure>
           </Summary>
         </div>
-        <button type="button" className="link-quiet ml-auto text-19" onClick={onClose}>
-          {t('common.closeEsc')}
-        </button>
+        {/* Групповая «Расстановка по умолчанию» — всем колониям разом (25.10.2026). */}
+        <div className="ml-auto flex items-center gap-4">
+          <MinimalJobsAllButton />
+          <button type="button" className="link-quiet text-19" onClick={onClose}>
+            {t('common.closeEsc')}
+          </button>
+        </div>
       </div>
 
       {/*
@@ -512,7 +611,11 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
         Прокрутка со списком не выделяется мышью (select-none): жителя тащат по строкам,
         и браузер вместо переноса выделял бы текст от одной колонии до другой.
       */}
-      <div className="min-h-0 flex-1 select-none overflow-auto">
+      <div className="min-h-0 flex-1 select-none overflow-auto"
+           title={t('build.quick.hint')}
+           onMouseOver={(event) => setPointed(
+             (event.target as HTMLElement).closest('[data-colony-row]')?.getAttribute('data-colony-row') ?? null)}
+           onMouseLeave={() => setPointed(null)}>
         <div
           className={`${COLUMNS} sticky top-0 z-10 border-b border-space-700 bg-space-950 pb-1 text-15 uppercase tracking-[0.2em] text-ink-faint`}
         >
@@ -616,7 +719,7 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
             type="button"
             title={t('colonies.sort', { name: t('colonies.col.build') })}
             aria-pressed={order === 'build'}
-            className={'truncate uppercase tracking-[0.2em] '
+            className={'truncate border-l border-space-700 pl-3 text-left uppercase tracking-[0.2em] '
               + (order === 'build' ? 'text-accent' : 'text-ink-faint hover:text-ink-dim')}
             onClick={() => setOrder('build')}
           >
@@ -641,6 +744,7 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
               source={held?.from.planetId === planet.id}
               held={held?.from.planetId === planet.id ? { job: held.from.job, count: held.count } : null}
               selected={selected.includes(planet.id)}
+              flag={flags[planet.id] ? t(flags[planet.id]) : undefined}
               credits={self?.credits ?? 0}
               busy={busy}
               onBuy={() => setBuying(planet)}
@@ -676,23 +780,27 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
             type="button"
             className="rounded border border-space-600 bg-space-900 px-3 py-1 hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:text-ink-off"
             disabled={busy}
-            onClick={() => setQueueing(true)}
+            onClick={() => {
+              setError(null);
+              setFlags({});
+              setQueueing(true);
+            }}
           >
-            {t('colonies.enqueueAll')}
+            {t('colonies.build')}
           </button>
           <button
             type="button"
             className={'rounded border px-3 py-1 disabled:cursor-not-allowed disabled:border-space-700 disabled:text-ink-off '
               + (confirmBuy ? 'border-warn text-warn' : 'border-space-600 bg-space-900 hover:border-accent hover:text-accent')}
-            disabled={busy || bulk.planets.length === 0}
-            title={bulk.planets.length === 0 ? t('colonies.buyAll.none') : undefined}
+            disabled={busy || bulk.refusal !== null}
+            title={bulk.refusal ?? undefined}
             onClick={() => {
               if (!confirmBuy) {
                 setConfirmBuy(true);
                 return;
               }
               setConfirmBuy(false);
-              buyAll(bulk.planets);
+              buyGroup(bulk.planets);
             }}
           >
             {confirmBuy
@@ -723,13 +831,48 @@ export function ColoniesScreen({ onClose }: { onClose: () => void }) {
         </p>
       </div>
 
+      {switching ? (
+        <SwitchWarning
+          from={t('colonies.switch.from')}
+          to={t('colonies.switch.to')}
+          stored={switching.stored}
+          loss={switching.loss}
+          onCancel={() => setSwitching(null)}
+          onConfirm={() => {
+            const codes = switching.codes;
+            setSwitching(null);
+            enqueueAllNow(codes);
+          }}
+        />
+      ) : null}
+      {quickSwitch ? (
+        <SwitchWarning
+          from={t('colonies.switch.from')}
+          to={t('colonies.switch.to')}
+          stored={quickSwitch.stored}
+          loss={quickSwitch.loss}
+          onCancel={() => setQuickSwitch(null)}
+          onConfirm={() => {
+            const run = quickSwitch.run;
+            setQuickSwitch(null);
+            run();
+          }}
+        />
+      ) : null}
       {/* Приказ стройки набору колоний — п. 10: список общего им всем. */}
       {queueing ? (
-        <ColoniesQueueDialog
+        <ColoniesBuildScreen
           planets={selectedPlanets}
-          saving={busy}
+          flagged={colonies
+            .filter((entry) => flags[entry.planet.id] !== undefined)
+            .map((entry) => ({ planet: entry.planet, flag: flags[entry.planet.id] }))}
+          credits={self?.credits ?? 0}
+          busy={busy}
           error={error}
-          onEnqueue={enqueueAll}
+          onFlag={flag}
+          onToggle={(planetId) => toggle(planetId, false)}
+          onSubmit={enqueueAll}
+          onBuyAll={buyGroup}
           onClose={() => setQueueing(false)}
         />
       ) : null}

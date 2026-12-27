@@ -137,6 +137,9 @@ public class MilestoneService {
             "turn.diplomacy.treatySigned", TREATY,
             "turn.diplomacy.treatyBroken", TREATY_BROKEN);
 
+    /** Роды моментов, которые летопись пишет и империям ИИ: из них GNN собирает заголовки. */
+    static final Set<String> NEWS_KINDS = Set.of(WAR, PEACE, COLONY_LOST, MONSTER_SLAIN);
+
     private final GameMilestoneRepository repository;
     private final GameRepository gameRepository;
 
@@ -155,11 +158,20 @@ public class MilestoneService {
     public void fromReport(TurnContext context) {
         List<GameMilestoneEntity> fresh = new ArrayList<>();
         for (PlayerEntity player : context.players()) {
-            if (player.getPlayerType() != PlayerType.HUMAN) {
+            if (player.getPlayerType() == PlayerType.MONSTER) {
                 continue;
             }
+            boolean human = player.getPlayerType() == PlayerType.HUMAN;
             for (TurnEventDto event : context.report().events(player.getId())) {
                 if (event.key() == null) {
+                    continue;
+                }
+                // У империй ИИ — только то, что идёт в новости GNN (журнал, пункт 44): войны и мир между ними и
+                // захваты прежде в выпуск не попадали, потому что летопись писалась одним людям. Их летопись никто
+                // не читает, кроме выпуска, — и прочее туда не пишется.
+                String newsKind = BY_KEY.getOrDefault(event.key(), CHRONICLE_BY_KEY.get(event.key()));
+                // Set.of не принимает null даже в contains, а рода у большинства событий нет.
+                if (!human && (newsKind == null || !NEWS_KINDS.contains(newsKind))) {
                     continue;
                 }
                 String kind = BY_KEY.get(event.key());

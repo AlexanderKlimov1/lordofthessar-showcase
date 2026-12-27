@@ -40,7 +40,7 @@ class MindShieldTest {
             new ObjectMapper());
 
     private final LeaderBonusService bonuses =
-            new LeaderBonusService(catalog, new LeaderRules(), null);
+            new LeaderBonusService(catalog, new LeaderRules(), null, null);
 
     private final UUID home = UUID.randomUUID();
     private final UUID abroad = UUID.randomUUID();
@@ -86,6 +86,16 @@ class MindShieldTest {
         List<PlayerLeaderEntity> rows =
                 List.of(serving(telepathCode(), LeaderState.HIRED, home, null));
         assertFalse(bonuses.guardsSystem(rows, home, SHIELD));
+    }
+
+    @Test
+    @DisplayName("Назначенный лидер охраняет с хода прибытия, а не с хода назначения")
+    void leaderGuardsFromArrivalTurn() {
+        // Журнал, пункт 34 (16.10.2026): нанят на 271-м с прибытием на 276-м — до того в пути.
+        List<PlayerLeaderEntity> rows =
+                List.of(serving(telepathCode(), LeaderState.HIRED, home, 276));
+        assertFalse(bonuses.guardsSystem(rows, home, SHIELD, 272));
+        assertTrue(bonuses.guardsSystem(rows, home, SHIELD, 276));
     }
 
     @Test

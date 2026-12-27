@@ -2,10 +2,8 @@ package com.sddnw.server.service;
 
 import com.sddnw.server.domain.Building;
 import com.sddnw.server.domain.BuildingEffects;
-import com.sddnw.server.domain.RaceEffects;
 import com.sddnw.server.domain.ColonyProject;
 import com.sddnw.server.domain.ShipStats;
-import com.sddnw.server.dto.ColonyProjectDto;
 import com.sddnw.server.domain.entity.PlanetBuildingEntity;
 import com.sddnw.server.domain.entity.PlanetEntity;
 import com.sddnw.server.domain.entity.PlayerEntity;
@@ -58,6 +56,11 @@ public class ProductionPhase implements TurnPhase {
     private final BuildingCatalog buildingCatalog;
     /** Наука колонии до и после достройки — для строки «во что вылилось» (field-backlog, пункт 12). */
     private final PopulationCalculator populationCalculator;
+    private final PopulationTransferService transferService;
+
+    private final GalacticEffects galacticEvents;
+
+    private final LeaderBonusService leaderBonuses;
 
     public ProductionPhase(PlanetBuildingRepository planetBuildingRepository,
                            ColonyService colonyService,
@@ -67,8 +70,14 @@ public class ProductionPhase implements TurnPhase {
                            RaceService raceService,
                            CommandRules commandRules,
                            BuildingCatalog buildingCatalog,
-                           PopulationCalculator populationCalculator) {
+                           PopulationCalculator populationCalculator,
+                           PopulationTransferService transferService,
+                           GalacticEffects galacticEvents,
+                           LeaderBonusService leaderBonuses) {
+        this.galacticEvents = galacticEvents;
+        this.leaderBonuses = leaderBonuses;
         this.populationCalculator = populationCalculator;
+        this.transferService = transferService;
         this.commandRules = commandRules;
         this.buildingCatalog = buildingCatalog;
         this.planetBuildingRepository = planetBuildingRepository;
@@ -94,23 +103,58 @@ public class ProductionPhase implements TurnPhase {
         List<PlanetBuildingEntity> completed = new ArrayList<>();
         Map<UUID, Integer> incomeByPlayer = new HashMap<>();
 
+        // Колонии систем под аномалией и блокадой угря не строят (п. 11.1, события MOO II, 22.10.2026).
+        java.util.Set<UUID> frozen = galacticEvents.frozenSystems(context);
+        // Блокада — п. 15 (перенос MOO II): хозяину строкой на систему, каждый ход, пока она стоит.
+        java.util.Set<String> blockadeReported = new java.util.HashSet<>();
         for (PlanetEntity planet : context.colonies()) {
+            // ОТЛОЖЕННЫЙ ШТРАФ СМЕНЫ СТРОЙКИ (19.12.2026, жалоба игрока): смена руками больше не режет
+            // запас в момент клика — первая смена хода помнит, с чего ушли, а здесь, в конце хода,
+            // запас и режется, и только если стройка к его концу действительно другая. Вернувшие
+            // прежнюю не платят ничего; у ИИ отметок не бывает — он решает внутри посчитанного хода
+            // и платит сразу (`applySwitch`).
+            colonyService.resolveSwitch(planet, context.colonyContext());
+            if (context.colonyContext().blockaded(planet)
+                    && blockadeReported.add(planet.getOwnerPlayerId() + "|" + planet.getStarSystem().getId())) {
+                context.report().add(planet.getOwnerPlayerId(), "BLOCKADE",
+                        new MessageKey("turn.blockade", planet.getStarSystem().getName()),
+                        planet.getStarSystem().getId(), planet.getId());
+            }
             Integer income = colonyService.income(planet, context.colonyContext());
             incomeByPlayer.merge(planet.getOwnerPlayerId(), income, Integer::sum);
             reportLoss(planet, income, context);
+            if (frozen.contains(planet.getStarSystem().getId())) {
+                continue;
+            }
             build(planet, context).ifPresent(completed::add);
             advanceQueue(planet, context);
         }
 
         planetBuildingRepository.saveAll(completed);
         trainAtAcademies(context);
-        payCommandPoints(context, incomeByPlayer);
+        /*
+          Содержание флота за ход — на игрока (21.12.2026, п. 14): перебор командных очков и
+          занятые грузовики, те же деньги, что уходят из казны ниже. Поле читает состав
+          партии (PlayerDto.fleetUpkeep), чтобы Income/Treasury и бюджет показывали честный
+          доход. Сначала обнуляется ВСЕМ — флот мог и исчезнуть, и прошлая цифра не должна
+          жить дальше посчитанного хода; затем обе платы дописывают в него своё.
+        */
+        Map<UUID, Integer> upkeepByPlayer = new HashMap<>();
+        for (PlayerEntity player : context.players()) {
+            upkeepByPlayer.put(player.getId(), 0);
+        }
+        payCommandPoints(context, incomeByPlayer, upkeepByPlayer);
+        payFreighters(context, incomeByPlayer, upkeepByPlayer);
+        for (PlayerEntity player : context.players()) {
+            player.setFleetUpkeep(upkeepByPlayer.getOrDefault(player.getId(), 0));
+        }
         payTreasuries(context, incomeByPlayer);
         payDebts(context);
     }
 
     /**
-     * Достроила — берётся следующее из очереди, а если очередь пуста, то товары (п. 10).
+     * Достроила — берётся следующее из очереди, а если очередь пуста, то накопление (п. 10;
+     * до 21.10.2026 — товары).
      * <p>
      * Любая законченная стройка гасит код проекта, и это единственная примета того, что
      * колония освободилась: дома и товары не кончаются никогда.
@@ -146,7 +190,8 @@ public class ProductionPhase implements TurnPhase {
           Товары при этом свободой считаются ТОЛЬКО для автостроя: без него игрок ставит
           их нарочно — производство идёт в казну, — и снимать его выбор игре незачем.
          */
-        Boolean idle = planet.getProjectCode() == null
+        // Накопление — тоже «ничего не выбрано» (21.10.2026): очередь и автострой занимают его сразу.
+        Boolean idle = Boolean.TRUE.equals(ColonyProject.idle(planet.getProjectCode()))
                 || (Boolean.TRUE.equals(planet.getAutoBuild())
                     && ColonyProject.TRADE_GOODS.equals(planet.getProjectCode()));
         if (!idle) {
@@ -161,6 +206,7 @@ public class ProductionPhase implements TurnPhase {
              */
             String chosen = autoBuild(planet, context);
             if (chosen != null) {
+                leaveStorage(planet, chosen, context);
                 planet.setProjectCode(chosen);
                 planet.setProjectDesignId(null);
                 context.report().add(planet.getOwnerPlayerId(), "BUILD_QUEUE",
@@ -171,13 +217,23 @@ public class ProductionPhase implements TurnPhase {
                 return;
             }
             /*
-              Строить нечего — колония переходит на товары, как в MOO II, где стройка не
-              бывает пустой вовсе. Пустая стройка молча съедала производство: колония
-              работала, а в казну и в постройки не шло ничего, и понять это можно было
-              только по строке «производство пропадает» на её экране.
+              Строить нечего — колония переходит на НАКОПЛЕНИЕ (21.10.2026, решение хозяина
+              проекта; прежде на товары): производство копится в запасе и уйдёт в следующее
+              здание или корабль. Пустая стройка молча съедала производство, товары молча
+              продавали его в казну — а игрок, не успевший выбрать, хотел его сохранить.
+              Уже стоящая на накоплении колония на нём и остаётся.
              */
-            planet.setProjectCode(ColonyProject.TRADE_GOODS);
-            planet.setProjectDesignId(null);
+            // Колония ИИ остаётся с пустым стапелем (22.10.2026): ИИ выбирает ей дело в этом же ходу
+            // (его фаза идёт следом), и остаток достроенного переходит без потерь. Встань она на
+            // накопление — уход из него стоил бы 70% остатка каждый раз, и экономика ИИ, мерянная
+            // без этого, тихо просела бы.
+            boolean human = owner(context, planet.getOwnerPlayerId())
+                    .map(player -> player.getPlayerType() == com.sddnw.server.domain.enums.PlayerType.HUMAN)
+                    .orElse(Boolean.FALSE);
+            if (planet.getProjectCode() == null && human) {
+                planet.setProjectCode(ColonyProject.STORAGE);
+                planet.setProjectDesignId(null);
+            }
             return;
         }
 
@@ -200,6 +256,7 @@ public class ProductionPhase implements TurnPhase {
         }
         planet.setBuildQueue(queue);
 
+        leaveStorage(planet, next, context);
         // Код корабля несёт в себе проект, а планета держит их раздельно — так же, как
         // при выборе стройки руками (п. 8).
         UUID designId = ColonyProject.shipDesign(next);
@@ -211,6 +268,37 @@ public class ProductionPhase implements TurnPhase {
                 context.systemOf(planet), planet.getId());
         log.info("Колония {} взяла из очереди {} на ходу {}",
                 planet.getName(), next, context.turn());
+    }
+
+    /**
+     * Уход из накопления стоит запаса и тогда, когда его сменяют очередь или автострой (22.10.2026,
+     * решение хозяина проекта, {@link ProductionSwitchRules}): копил колонист — платит за переход.
+     * Остаток после достройки (стапель пуст) переходит в следующее без потерь: смены тут нет.
+     */
+    private void leaveStorage(PlanetEntity planet, String next, TurnContext context) {
+        if (ColonyProject.STORAGE.equals(planet.getProjectCode())) {
+            colonyService.applySwitch(planet, ColonyProject.STORAGE, next, context.colonyContext());
+        }
+    }
+
+    /**
+     * Производство колонии ПОСЛЕ НАЛОГА (20.12.2026, {@code TaxRules}): ставка империи забирает
+     * свою долю в казну один к одному ещё до того, как производство уйдёт в запас, здание или
+     * корабль. В оригинале так же (HELP.LBX, «Change Tax Rates»): ставка — доля производства
+     * всех колоний, превращаемая в деньги. Забираем здесь, а не в самом расчёте выработки:
+     * игроку на экране колонии показывают настоящую выработку, обложение — дело конца хода.
+     * Казне прибавляем прямо: игрок управляется этим же ходом, и правка всплывёт его фиксацией.
+     */
+    private int buildable(PlanetEntity planet, TurnContext context) {
+        int made = colonyService.production(planet, context.colonyContext());
+        PlayerEntity owner = context.players().stream()
+                .filter(one -> one.getId().equals(planet.getOwnerPlayerId()))
+                .findFirst().orElse(null);
+        int tax = TaxRules.taxed(made, owner == null ? null : owner.getTaxRate());
+        if (tax > 0) {
+            owner.setCredits(owner.getCredits() + tax);
+        }
+        return made - tax;
     }
 
     /**
@@ -226,12 +314,7 @@ public class ProductionPhase implements TurnPhase {
         if (!Boolean.TRUE.equals(planet.getAutoBuild())) {
             return null;
         }
-        RaceEffects government = context.colonyContext().race(planet);
-        List<ColonyProjectDto> available = colonyService.available(planet, context.colonyContext()).stream()
-                .filter(project -> !MoraleRules.useless(buildingCatalog.byCode().get(project.code()), government))
-                .toList();
-        return AutoBuildRules.next(buildingCatalog.byCode(), planet.getJobs(), available,
-                building -> colonyService.reliefGain(planet, context.colonyContext(), building));
+        return colonyService.autoBuildChoice(planet, context.colonyContext());
     }
 
     /**
@@ -294,19 +377,27 @@ public class ProductionPhase implements TurnPhase {
             return Optional.empty();
         }
 
-        Building building = context.colonyContext().catalog().get(planet.getProjectCode());
-        if (building == null) {
-            // Ничего не строится либо строятся дома или товары — накапливать нечего.
+        if (ColonyProject.STORAGE.equals(planet.getProjectCode())) {
+            // Накопление (21.10.2026): производство ложится в запас и уйдёт в следующую стройку.
+            planet.setProjectPoints(planet.getProjectPoints() + buildable(planet, context));
             return Optional.empty();
         }
 
-        planet.setProjectPoints(planet.getProjectPoints() + colonyService.production(planet, context.colonyContext()));
-        if (planet.getProjectPoints() < building.cost()) {
+        Building building = context.colonyContext().catalog().get(planet.getProjectCode());
+        if (building == null) {
+            // Ничего не строится либо строятся дома или товары — в запас не идёт ничего.
+            return Optional.empty();
+        }
+
+        planet.setProjectPoints(planet.getProjectPoints() + buildable(planet, context));
+        // Цена — с поправкой изученного (Construction Cost Efficiency, 22.10.2026).
+        Integer cost = ColonyService.buildingCost(building, context.colonyContext().effects(planet));
+        if (planet.getProjectPoints() < cost) {
             return Optional.empty();
         }
 
         // Остаток сверх стоимости остаётся на колонии и идёт в следующую стройку.
-        planet.setProjectPoints(planet.getProjectPoints() - building.cost());
+        planet.setProjectPoints(planet.getProjectPoints() - cost);
         planet.setProjectCode(null);
 
         // Второй такой же постройки на планете быть не может: в MOO II здание строится
@@ -339,8 +430,9 @@ public class ProductionPhase implements TurnPhase {
         // перенос MOO II) — вместе с вместимостью, как терраформирование.
         if (building.amount(com.sddnw.server.domain.enums.BuildingEffectType.RADIATION_SHIELD) > 0
                 && planet.getClimate() == com.sddnw.server.domain.enums.PlanetClimate.RADIATED) {
+            planet.setMaxPopulation(populationCalculator.reclimated(planet.getMaxPopulation(), planet.getPlanetSize(),
+                    planet.getClimate(), com.sddnw.server.domain.enums.PlanetClimate.BARREN));
             planet.setClimate(com.sddnw.server.domain.enums.PlanetClimate.BARREN);
-            planet.setMaxPopulation(populationCalculator.maxPopulation(planet.getPlanetSize(), planet.getClimate()));
         }
         int productionGain = reads ? colonyService.production(planet, colonyContext) - productionBefore : 0;
         int researchGain = reads ? research(planet, colonyContext) - researchBefore : 0;
@@ -369,8 +461,7 @@ public class ProductionPhase implements TurnPhase {
 
     /** Наука колонии — тем же правилом, что считает очки хода ({@code ResearchService.researchPerTurn}). */
     private int research(PlanetEntity planet, ColonyService.ColonyContext context) {
-        return context.withLeader(populationCalculator.research(colonyService.jobs(planet).scientists(),
-                context.effects(planet)), planet, "SCIENCE");
+        return populationCalculator.research(colonyService.jobs(planet).scientists(), context.effects(planet));
     }
 
     /** Число со знаком для строки отчёта: «+6», «−1», «0». */
@@ -385,18 +476,21 @@ public class ProductionPhase implements TurnPhase {
      * переходит в него, как и после любой достроенной стройки.
      */
     private void buildColonyBase(PlanetEntity planet, BuildingEffects effects, TurnContext context) {
-        planet.setProjectPoints(planet.getProjectPoints() + colonyService.production(planet, context.colonyContext()));
+        planet.setProjectPoints(planet.getProjectPoints() + buildable(planet, context));
         if (planet.getProjectPoints() < ColonyProject.COLONY_BASE_COST) {
             return;
         }
         /*
           Готовая база на колонии одна: планету ей выбирает игрок, и второй такой же
           отметки на планете нет. Поэтому достроенная вторая ждёт, пока распорядятся
-          первой, — вложенное не пропадает, а стоит на цене проекта. Иначе колония,
-          которой заказали три базы подряд, молча теряла бы производство двух.
+          первой, — вложенное не пропадает. Иначе колония, которой заказали три базы
+          подряд, молча теряла бы производство двух.
+
+          Запас при этом НЕ обрезается до цены базы (21.10.2026): прежде он «вставал на цену
+          проекта», и всё сверх неё — накопленное (`STORAGE`) или остаток прошлой стройки —
+          пропадало. Производство ожидания ложится в запас и уйдёт в следующую стройку.
          */
         if (Boolean.TRUE.equals(planet.getColonyBaseReady())) {
-            planet.setProjectPoints(ColonyProject.COLONY_BASE_COST);
             context.report().add(planet.getOwnerPlayerId(), "COLONY_BASE",
                     new MessageKey("turn.build.baseWaiting", planet.getName()),
                     context.systemOf(planet), planet.getId());
@@ -419,7 +513,7 @@ public class ProductionPhase implements TurnPhase {
      * итоги хода; остаток производства переходит в следующую стройку.
      */
     private void buildReshape(PlanetEntity planet, TurnContext context) {
-        planet.setProjectPoints(planet.getProjectPoints() + colonyService.production(planet, context.colonyContext()));
+        planet.setProjectPoints(planet.getProjectPoints() + buildable(planet, context));
         Integer cost = colonyService.reshapeCost(planet);
         if (planet.getProjectPoints() < cost) {
             return;
@@ -437,7 +531,7 @@ public class ProductionPhase implements TurnPhase {
      * снимается, вложенное остаётся колонии.
      */
     private void buildAndroid(PlanetEntity planet, TurnContext context) {
-        planet.setProjectPoints(planet.getProjectPoints() + colonyService.production(planet, context.colonyContext()));
+        planet.setProjectPoints(planet.getProjectPoints() + buildable(planet, context));
         if (planet.getProjectPoints() < ColonyProject.ANDROID_COST) {
             return;
         }
@@ -460,11 +554,14 @@ public class ProductionPhase implements TurnPhase {
 
     /**
      * Вкладывает производство в шпиона — п. 13. Готовый агент поступает империи, а не
-     * остаётся на планете: колония строит его, но распоряжается им игрок. Остаток
-     * производства переходит в следующую стройку, как и после здания.
+     * остаётся на планете: колония строит его, но распоряжается им игрок.
+     * <p>
+     * <b>Шпион готовится своим счётчиком</b> (21.10.2026, решение хозяина проекта): из запаса колонии
+     * он не берёт, и остаток после него в запас не уходит — запас тратится на здания и корабли.
+     * Остаток остаётся следующему шпиону.
      */
     private void buildSpy(PlanetEntity planet, BuildingEffects effects, TurnContext context) {
-        planet.setProjectPoints(planet.getProjectPoints() + colonyService.production(planet, context.colonyContext()));
+        planet.setProjectPoints(planet.getProjectPoints() + buildable(planet, context));
         if (planet.getProjectPoints() < ColonyProject.SPY_COST) {
             return;
         }
@@ -506,7 +603,8 @@ public class ProductionPhase implements TurnPhase {
         if (Boolean.TRUE.equals(design.getObsolete())) {
             var successor = shipDesignService.successor(design);
             if (successor.isEmpty()) {
-                planet.setProjectCode(ColonyProject.TRADE_GOODS);
+                // Строить нечего — колония копит (21.10.2026): вложенное не уходит в казну.
+                planet.setProjectCode(ColonyProject.STORAGE);
                 planet.setProjectDesignId(null);
                 return;
             }
@@ -521,7 +619,7 @@ public class ProductionPhase implements TurnPhase {
         ShipStats stats = context.shipStats(built.getId(),
                 () -> shipDesignService.stats(built, raceService.effects(owner)));
 
-        planet.setProjectPoints(planet.getProjectPoints() + colonyService.production(planet, context.colonyContext()));
+        planet.setProjectPoints(planet.getProjectPoints() + buildable(planet, context));
         if (planet.getProjectPoints() < stats.cost()) {
             return;
         }
@@ -561,12 +659,12 @@ public class ProductionPhase implements TurnPhase {
     }
 
     /**
-     * Вкладывает производство в грузовой корабль — п. 4.1.1. Готовый грузовик уходит
+     * Вкладывает производство в грузовой флот — п. 4.1.1. Готовые грузовики уходят
      * империи: он не стоит в системе и не воюет, а возит еду голодающим колониям, где бы
      * те ни были. Остаток производства переходит в следующую стройку.
      */
     private void buildFreighter(PlanetEntity planet, BuildingEffects effects, TurnContext context) {
-        planet.setProjectPoints(planet.getProjectPoints() + colonyService.production(planet, context.colonyContext()));
+        planet.setProjectPoints(planet.getProjectPoints() + buildable(planet, context));
         if (planet.getProjectPoints() < ColonyProject.FREIGHTER_COST) {
             return;
         }
@@ -575,10 +673,11 @@ public class ProductionPhase implements TurnPhase {
         planet.setProjectCode(null);
 
         owner(context, planet.getOwnerPlayerId()).ifPresent(owner -> {
-            owner.setFreighters(owner.getFreighters() + 1);
+            // Заказ — грузовой флот из пяти кораблей, как в MOO II (21.10.2026).
+            owner.setFreighters(owner.getFreighters() + ColonyProject.FREIGHTERS_PER_ORDER);
             context.report().add(owner.getId(), "FREIGHTER",
-                    new MessageKey("turn.build.freighter",
-                            planet.getName(), owner.getFreighters()),
+                    new MessageKey("turn.build.freighterFleet",
+                            planet.getName(), ColonyProject.FREIGHTERS_PER_ORDER, owner.getFreighters()),
                     context.systemOf(planet), planet.getId());
             log.info("Колония {} построила грузовой корабль на ходу {}: всего {}",
                     planet.getName(), context.turn(), owner.getFreighters());
@@ -607,7 +706,7 @@ public class ProductionPhase implements TurnPhase {
             return;
         }
 
-        planet.setProjectPoints(planet.getProjectPoints() + colonyService.production(planet, context.colonyContext()));
+        planet.setProjectPoints(planet.getProjectPoints() + buildable(planet, context));
         if (planet.getProjectPoints() < cost) {
             return;
         }
@@ -657,12 +756,51 @@ public class ProductionPhase implements TurnPhase {
      * тот ляжет в казну, и назван игроку поимённо — иначе доход просто «почему-то» падал
      * бы с каждым новым дредноутом.
      */
-    private void payCommandPoints(TurnContext context, Map<UUID, Integer> incomeByPlayer) {
+    /**
+     * Содержание занятых грузовиков — п. 4.1.1, правило MOO II (21.10.2026): подвоз еды этого хода
+     * (по грузовику на единицу) и рейсы жителей в пути (по пять на жителя), по половине кредита за
+     * грузовик. Рейсы читаются одной выборкой на партию, подвоз уже лежит в контексте колоний.
+     */
+    private void payFreighters(TurnContext context, Map<UUID, Integer> incomeByPlayer,
+                               Map<UUID, Integer> upkeepByPlayer) {
+        List<UUID> carriers = context.players().stream()
+                .filter(player -> player.getFreighters() != null && player.getFreighters() > 0)
+                .map(PlayerEntity::getId)
+                .toList();
+        if (carriers.isEmpty()) {
+            return;
+        }
+        Map<UUID, Integer> reserved = transferService.reservedByPlayers(carriers);
+        for (PlayerEntity player : context.players()) {
+            if (!carriers.contains(player.getId())) {
+                continue;
+            }
+            int food = context.coloniesOf(player.getId()).stream()
+                    .mapToInt(planet -> context.colonyContext().delivered(planet))
+                    .sum();
+            int inUse = Math.min(player.getFreighters(),
+                    populationCalculator.freightersForFood(food) + reserved.getOrDefault(player.getId(), 0));
+            Integer cost = populationCalculator.freighterUpkeep(inUse);
+            if (cost == 0) {
+                continue;
+            }
+            incomeByPlayer.merge(player.getId(), -cost, Integer::sum);
+            upkeepByPlayer.merge(player.getId(), cost, Integer::sum);
+            context.report().add(player.getId(), "FREIGHTER",
+                    new MessageKey("turn.freighters.upkeep", inUse, cost));
+        }
+    }
+
+    private void payCommandPoints(TurnContext context, Map<UUID, Integer> incomeByPlayer,
+                                  Map<UUID, Integer> upkeepByPlayer) {
         Map<UUID, Integer> used = fleetService.commandUsedByPlayer(context.game().getId());
         if (used.isEmpty()) {
             return;
         }
 
+        // Прибавки лидеров — одной выборкой на партию, а не на игрока: выборка изнутри хода дорога.
+        Map<UUID, LeaderBonusService.Bonuses> officers = leaderBonuses.of(
+                context.players().stream().map(PlayerEntity::getId).toList());
         for (PlayerEntity player : context.players()) {
             Integer points = used.getOrDefault(player.getId(), 0);
             if (points == 0) {
@@ -674,12 +812,15 @@ public class ProductionPhase implements TurnPhase {
                             .anyMatch(building -> OrbitalDefenceRules.orbital(building.code())))
                     .count();
             Integer capacity = commandRules.capacity(colonies.size(), raceService.effects(player), (int) bases,
-                    context.colonyContext().technologiesByOwner().getOrDefault(player.getId(), java.util.Set.of()));
+                    context.colonyContext().technologiesByOwner().getOrDefault(player.getId(), java.util.Set.of()),
+                    officers.getOrDefault(player.getId(), LeaderBonusService.Bonuses.empty())
+                            .empireValue(CommandRules.OPERATIONS));
             Integer cost = commandRules.upkeep(points, capacity);
             if (cost == 0) {
                 continue;
             }
             incomeByPlayer.merge(player.getId(), -cost, Integer::sum);
+            upkeepByPlayer.merge(player.getId(), cost, Integer::sum);
             context.report().add(player.getId(), "COMMAND",
                     new MessageKey("turn.command.over", points, capacity, cost));
         }

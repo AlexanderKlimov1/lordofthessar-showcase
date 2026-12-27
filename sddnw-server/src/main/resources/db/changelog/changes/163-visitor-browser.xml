@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+      Браузер посетителя — backlog-promo, пункт 63 (25.10.2026, решение хозяина проекта): отличать живых людей от
+      ботов в разделе «Visitors» и воронке. Строка браузера (User-Agent) сама по себе показывает поисковых и
+      ссылочных роботов (Googlebot, TelegramBot, HeadlessChrome) — по поведению их от человека, открывшего страницу и
+      ушедшего, не отличить.
+
+      ОДНА СТРОКА НА ПОСЕТИТЕЛЯ, а не колонка в funnel_step: строка браузера почти не меняется, а шагов у посетителя
+      сотни. `visitor` — тот же случайный номер браузера, что в воронке. Живёт в источнике истории, рядом с воронкой.
+      Срок — 180 дней после последнего визита (policy.html, AccountService.purgeStale); удаление записи уносит строки
+      её браузеров (AccountService.removeAccount). IP здесь нет.
+    -->
+    <changeSet id="163-visitor-browser" author="sddnw">
+        <createTable tableName="visitor_browser">
+            <column name="visitor" type="varchar(40)">
+                <constraints primaryKey="true" nullable="false"/>
+            </column>
+            <column name="user_agent" type="varchar(512)"/>
+            <column name="first_seen" type="timestamptz">
+                <constraints nullable="false"/>
+            </column>
+            <column name="last_seen" type="timestamptz">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createIndex tableName="visitor_browser" indexName="idx_visitor_browser_last_seen">
+            <column name="last_seen"/>
+        </createIndex>
+    </changeSet>
+</databaseChangeLog>

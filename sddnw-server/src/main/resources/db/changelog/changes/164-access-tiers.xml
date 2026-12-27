@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+    <!--
+        Ролевая модель (25.10.2026, решение хозяина проекта): ступени доступа — права с именами AccessTier.
+        Пакет за 100 $ (прежнее FOUNDER, миграция 135) — это теперь сооснователь, CO_FOUNDER; имя FOUNDER отдано
+        отцу-основателю, которого назначают только руками. Ранний доступ (EARLY_ACCESS, «сверх обычного игрока не
+        даёт ничего») — это теперь ступень «Игрок», PLAYER. Порядок важен: сперва освобождается имя FOUNDER.
+    -->
+    <changeSet id="164-entitlement-co-founder" author="sddnw">
+        <update tableName="account_entitlement">
+            <column name="kind" value="CO_FOUNDER"/>
+            <where>kind = 'FOUNDER'</where>
+        </update>
+    </changeSet>
+    <changeSet id="164-entitlement-player" author="sddnw">
+        <update tableName="account_entitlement">
+            <column name="kind" value="PLAYER"/>
+            <where>kind = 'EARLY_ACCESS'</where>
+        </update>
+    </changeSet>
+    <!--
+        Нынешние игроки остаются без стены (25.10.2026, решение хозяина проекта): каждой зарегистрированной записи
+        (игрок и модератор; гость не зарегистрирован, администратор — отец-основатель по роли), у которой нет
+        действующей ступени, — бессрочная ступень «Игрок». Новичками становятся только записи, заведённые после
+        выкладки. Только PostgreSQL: H2 тестов не знает gen_random_uuid, а записей там к этому мигу нет.
+    -->
+    <changeSet id="164-existing-accounts-player" author="sddnw" dbms="postgresql">
+        <sql><![CDATA[
+            INSERT INTO account_entitlement (id, account_id, kind, source, starts_at, note)
+            SELECT gen_random_uuid(), a.id, 'PLAYER', 'ADMIN', now(), 'до ролевой модели, 25.10.2026'
+            FROM account a
+            WHERE a.role IN ('PLAYER', 'MODERATOR')
+              AND NOT EXISTS (
+                  SELECT 1 FROM account_entitlement e
+                  WHERE e.account_id = a.id
+                    AND e.kind IN ('FOUNDER', 'CO_FOUNDER', 'ALPHA_TESTER', 'PLAYER')
+                    AND e.revoked_at IS NULL
+                    AND (e.ends_at IS NULL OR e.ends_at > now()))
+        ]]></sql>
+    </changeSet>
+</databaseChangeLog>

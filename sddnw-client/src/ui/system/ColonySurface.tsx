@@ -3,8 +3,8 @@ import type { ColonyProject } from '../../api/types';
 import { climateColor, surfaceImage } from './planetVisuals';
 import { justTouched } from '../touch';
 import {
-  BuildingDefs, BuildingSprite, CAPITOL, ColonyCentreSprite, MINEFIELD, OrbitalSprite,
-  colonyCentreLevel, isOrbital, isShield, onGround,
+  BuildingDefs, BuildingSprite, CAPITOL, ColonyCentreSprite, MINEFIELD, OrbitalSprite, OrbitalWeaponSprite,
+  colonyCentreLevel, isOrbital, isOrbitalWeapon, isShield, onGround,
 } from './buildingArt';
 
 /**
@@ -49,10 +49,11 @@ import {
  * мира свой пейзаж, и он один и тот же при каждом открытии. `Math.random` здесь невозможен:
  * сцена перерисовывается на каждое наведение мыши.
  *
- * Не на земле три вещи: орбитальная постройка (база, станция, крепость) висит в небе —
+ * Не на земле четыре вещи: орбитальная постройка (база, станция, крепость) висит в небе —
  * низко, у самого горизонта: верх неба на широком экране срезается, а полоса над горами
  * видна при любых пропорциях окна, —
- * планетарный щит накрывает поселение сводом, а Сеть охотников видна минами над горизонтом.
+ * планетарный щит накрывает поселение сводом, Сеть охотников видна минами над горизонтом, а ракетная база и
+ * гарнизон истребителей — платформы на орбите, слева от станции (22.10.2026: прежде стояли на земле).
  * Продаются они тем же правым щелчком — по своему рисунку.
  */
 
@@ -173,6 +174,9 @@ export function ColonySurface({
   const ground = buildings.filter((building) => onGround(building.code));
   const orbital = buildings.filter((building) => isOrbital(building.code));
   const shield = buildings.filter((building) => isShield(building.code));
+  // Места платформ в небе — у горизонта, как и станция: верх неба на широком экране срезается.
+  const platforms = buildings.filter((building) => isOrbitalWeapon(building.code))
+    .map((building) => ({ building, at: building.code === 'missile-base' ? { x: 250, y: 112 } : { x: 520, y: 96 } }));
   const minefield = buildings.find((building) => building.code === MINEFIELD);
   // В небе висит старшая ступень лестницы: станция заменяет базу, крепость — обе.
   const station = ['star-fortress', 'battle-station', 'star-base']
@@ -267,6 +271,12 @@ export function ColonySurface({
           <OrbitalSprite level={stationLevel} />
         </g>
       ) : null}
+
+      {platforms.map(({ building, at }) => (
+        <g key={building.code} transform={`translate(${at.x} ${at.y})`} {...handlers(building)} data-tip={building.name}>
+          <OrbitalWeaponSprite code={building.code} />
+        </g>
+      ))}
 
       {/* Гряда на горизонте — силуэт, а не рельеф: у дальних гор воздух съедает и цвет, и
           контраст, и рисовать им склоны значило бы приблизить их к зрителю. */}

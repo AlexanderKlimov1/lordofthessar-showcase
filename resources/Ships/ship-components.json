@@ -213,12 +213,17 @@
       },
       "space": 80,
       "cost": 0,
-      "structure": 150,
+      "structure": 400,
       "command": 0,
-      "hit_chance_percent": 60,
-      "system_factor": 3,
+      "hit_chance_percent": 40,
+      "system_factor": 4,
       "sort_order": 101,
-      "monster": true
+      "monster": true,
+      "loadout": [
+        { "component": "amoeba-pseudopods", "count": 1 },
+        { "component": "optronic-computer", "count": 1 },
+        { "component": "caustic-slime", "count": 1 }
+      ]
     },
     {
       "code": "crystal-body",
@@ -229,12 +234,18 @@
       },
       "space": 90,
       "cost": 0,
-      "structure": 300,
+      "structure": 500,
       "command": 0,
-      "hit_chance_percent": 70,
+      "hit_chance_percent": 40,
       "system_factor": 4,
       "sort_order": 102,
-      "monster": true
+      "monster": true,
+      "loadout": [
+        { "component": "crystal-drift", "count": 1 },
+        { "component": "moleculartronic-computer", "count": 1 },
+        { "component": "crystal-ray", "count": 1, "modifications": ["continuous"] },
+        { "component": "death-spores", "count": 5 }
+      ]
     },
     {
       "code": "eel-body",
@@ -245,12 +256,18 @@
       },
       "space": 110,
       "cost": 0,
-      "structure": 380,
+      "structure": 300,
       "command": 0,
-      "hit_chance_percent": 45,
+      "hit_chance_percent": 40,
       "system_factor": 4,
       "sort_order": 103,
-      "monster": true
+      "monster": true,
+      "loadout": [
+        { "component": "eel-fins", "count": 1 },
+        { "component": "cybertronic-computer", "count": 1 },
+        { "component": "plasma-flux", "count": 1 },
+        { "component": "lightning-field", "count": 1 }
+      ]
     },
     {
       "code": "hydra-body",
@@ -261,12 +278,18 @@
       },
       "space": 150,
       "cost": 0,
-      "structure": 560,
+      "structure": 500,
       "command": 0,
-      "hit_chance_percent": 75,
-      "system_factor": 5,
+      "hit_chance_percent": 40,
+      "system_factor": 4,
       "sort_order": 104,
-      "monster": true
+      "monster": true,
+      "loadout": [
+        { "component": "hydra-coils", "count": 1 },
+        { "component": "optronic-computer", "count": 1 },
+        { "component": "plasma-breath", "count": 3 },
+        { "component": "energy-absorber", "count": 1 }
+      ]
     },
     {
       "code": "dragon-body",
@@ -277,12 +300,18 @@
       },
       "space": 200,
       "cost": 0,
-      "structure": 900,
+      "structure": 500,
       "command": 0,
-      "hit_chance_percent": 80,
-      "system_factor": 6,
+      "hit_chance_percent": 40,
+      "system_factor": 4,
       "sort_order": 105,
-      "monster": true
+      "monster": true,
+      "loadout": [
+        { "component": "dragon-wings", "count": 1 },
+        { "component": "moleculartronic-computer", "count": 1 },
+        { "component": "phasor-eye", "count": 8, "modifications": ["point-defense"] },
+        { "component": "dragon-breath", "count": 1 }
+      ]
     },
     {
       "code": "guardian-body",
@@ -291,14 +320,33 @@
         "en": "The body of the Guardian: the mightiest creature of the galaxy, and it moves from its star for nothing.",
         "ru": "Тело Стража: сильнейшее существо галактики, и со своей звезды оно не сходит ни для чего."
       },
-      "space": 400,
+      "space": 500,
       "cost": 0,
-      "structure": 1600,
+      "structure": 800,
       "command": 0,
-      "hit_chance_percent": 90,
-      "system_factor": 8,
+      "hit_chance_percent": 80,
+      "system_factor": 16,
       "sort_order": 106,
-      "monster": true
+      "monster": true,
+      "loadout": [
+        { "component": "guardian-drive", "count": 1 },
+        { "component": "xentronium-plating", "count": 1 },
+        { "component": "class-v-shield", "count": 1 },
+        { "component": "moleculartronic-computer", "count": 1 },
+        { "component": "death-ray", "count": 2, "modifications": ["heavy-mount", "continuous"] },
+        { "component": "particle-beam", "count": 10, "modifications": ["point-defense", "shield-piercing"] },
+        { "component": "plasma-torpedo", "count": 2, "modifications": ["eccm", "overloaded"] },
+        { "component": "spatial-compressor", "count": 1 },
+        { "component": "hard-shields", "count": 1 },
+        { "component": "achilles-targeting-unit", "count": 1 },
+        { "component": "battle-scanner", "count": 1 },
+        { "component": "rangemaster-targeting-unit", "count": 1 },
+        { "component": "lightning-field", "count": 1 },
+        { "component": "multi-wave-ecm-jammer", "count": 1 },
+        { "component": "inertial-stabilizer", "count": 1 },
+        { "component": "automated-repair-unit", "count": 1 },
+        { "component": "guardian-core", "count": 1 }
+      ]
     }
   ],
   "components": [
@@ -849,12 +897,16 @@
     {
       "code": "gauss-cannon",
       "name": { "en": "Gauss Cannon", "ru": "Гаусс-пушка" },
-      "description": { "en": "A gauss cannon.", "ru": "Гаусс-пушка." },
+      "description": {
+        "en": "A gauss cannon: compact, and it shoots down missiles and fighters on its own.",
+        "ru": "Гаусс-пушка: компактна и сама сбивает ракеты и истребители."
+      },
       "slot": "WEAPON",
-      "space": 10,
+      "space": 8,
       "cost": 24,
       "weapon_kind": "PROJECTILE",
       "required_tech": "gauss-cannon",
+      "modifications": ["heavy-mount", "armor-piercing", "shield-piercing", "continuous", "auto-fire"],
       "effects": [
         {
           "type": "WEAPON_DAMAGE",
@@ -862,6 +914,10 @@
         },
         {
           "type": "WEAPON_SHOTS",
+          "amount": 1
+        },
+        {
+          "type": "POINT_DEFENCE",
           "amount": 1
         }
       ],
@@ -912,7 +968,7 @@
     {
       "code": "plasma-cannon",
       "name": { "en": "Plasma Cannon", "ru": "Плазменная пушка" },
-      "description": { "en": "A plasma cannon: its blow envelops the target from all four sides at once.", "ru": "Плазменная пушка: её удар охватывает цель со всех четырёх сторон разом." },
+      "description": { "en": "A plasma cannon: its blow envelops the target, and shields stop it only half as well.", "ru": "Плазменная пушка: её удар охватывает цель, и щиты гасят его вдвое слабее." },
       "slot": "WEAPON",
       "envelops": true,
       "space": 10,
@@ -942,7 +998,10 @@
     {
       "code": "disruptor-cannon",
       "name": { "en": "Disruptor Cannon", "ru": "Дисраптор" },
-      "description": { "en": "A disruptor cannon.", "ru": "Дисраптор." },
+      "description": {
+        "en": "A disruptor cannon: distance does not weaken its blow.",
+        "ru": "Дисраптор: расстояние не ослабляет его удар."
+      },
       "slot": "WEAPON",
       "space": 20,
       "cost": 70,
@@ -951,10 +1010,14 @@
       "effects": [
         {
           "type": "WEAPON_DAMAGE",
-          "amount": 40
+          "amount": 50
         },
         {
           "type": "WEAPON_SHOTS",
+          "amount": 1
+        },
+        {
+          "type": "NO_RANGE_PENALTY",
           "amount": 1
         }
       ],
@@ -964,7 +1027,6 @@
         "armor-piercing",
         "shield-piercing",
         "continuous",
-        "no-range-penalty",
         "auto-fire",
         "enveloping"
       ]
@@ -984,7 +1046,7 @@
       "effects": [
         {
           "type": "WEAPON_DAMAGE",
-          "amount": 100
+          "amount": 200
         },
         {
           "type": "WEAPON_SHOTS",
@@ -1006,8 +1068,8 @@
       "code": "stellar-converter",
       "name": { "en": "Nova Lance", "ru": "Копьё новы" },
       "description": {
-        "en": "A nova lance, the heaviest gun in the game: its blow envelops the target from all four sides at once.",
-        "ru": "Копьё новы, тяжелейшее орудие игры: его удар охватывает цель со всех четырёх сторон разом."
+        "en": "A nova lance, the heaviest gun in the game: its blow envelops the target, and shields stop it only half as well.",
+        "ru": "Копьё новы, тяжелейшее орудие игры: его удар охватывает цель, и щиты гасят его вдвое слабее."
       },
       "slot": "WEAPON",
       "envelops": true,
@@ -1115,7 +1177,10 @@
     {
       "code": "anti-matter-torpedoes",
       "name": { "en": "Anti-Matter Torpedoes", "ru": "Аннигиляционные торпеды" },
-      "description": { "en": "Anti-matter torpedoes.", "ru": "Аннигиляционные торпеды." },
+      "description": {
+        "en": "Anti-matter torpedoes: a torpedo through the shield knocks out the engine one time in four.",
+        "ru": "Аннигиляционные торпеды: пробив щит, торпеда в одном случае из четырёх выбивает двигатель."
+      },
       "slot": "WEAPON",
       "space": 40,
       "cost": 60,
@@ -1124,11 +1189,15 @@
       "effects": [
         {
           "type": "WEAPON_DAMAGE",
-          "amount": 25
+          "amount": 75
         },
         {
           "type": "WEAPON_SHOTS",
           "amount": 1
+        },
+        {
+          "type": "ENGINE_HIT_PERCENT",
+          "amount": 25
         }
       ],
       "sort_order": 80
@@ -1136,7 +1205,10 @@
     {
       "code": "proton-torpedo",
       "name": { "en": "Proton Torpedo", "ru": "Протонные торпеды" },
-      "description": { "en": "Proton torpedoes.", "ru": "Протонные торпеды." },
+      "description": {
+        "en": "Proton torpedoes: a torpedo through the shield knocks out the engine one time in four.",
+        "ru": "Протонные торпеды: пробив щит, торпеда в одном случае из четырёх выбивает двигатель."
+      },
       "slot": "WEAPON",
       "space": 50,
       "cost": 80,
@@ -1145,11 +1217,15 @@
       "effects": [
         {
           "type": "WEAPON_DAMAGE",
-          "amount": 40
+          "amount": 120
         },
         {
           "type": "WEAPON_SHOTS",
           "amount": 1
+        },
+        {
+          "type": "ENGINE_HIT_PERCENT",
+          "amount": 25
         }
       ],
       "sort_order": 81
@@ -1157,7 +1233,10 @@
     {
       "code": "plasma-torpedo",
       "name": { "en": "Plasma Torpedo", "ru": "Плазменные торпеды" },
-      "description": { "en": "Plasma torpedoes.", "ru": "Плазменные торпеды." },
+      "description": {
+        "en": "Plasma torpedoes: a torpedo through the shield knocks out the engine one time in four.",
+        "ru": "Плазменные торпеды: пробив щит, торпеда в одном случае из четырёх выбивает двигатель."
+      },
       "slot": "WEAPON",
       "space": 60,
       "cost": 120,
@@ -1166,11 +1245,15 @@
       "effects": [
         {
           "type": "WEAPON_DAMAGE",
-          "amount": 120
+          "amount": 240
         },
         {
           "type": "WEAPON_SHOTS",
           "amount": 1
+        },
+        {
+          "type": "ENGINE_HIT_PERCENT",
+          "amount": 25
         }
       ],
       "sort_order": 82
@@ -1864,18 +1947,18 @@
       "code": "death-spores",
       "name": { "en": "Death Spores", "ru": "Споры смерти" },
       "description": {
-        "en": "A biological bomb: hits planets only. Each bomb has a 10% chance to kill a colonist; buildings are untouched. Medicine of the victim weakens it, and relations suffer badly.",
-        "ru": "Биологическая бомба: бьёт только по планетам. Каждая с шансом 10 % убивает жителя, постройки не трогает. Медицина жертвы её ослабляет, а отношения страдают сильно."
+        "en": "A biological bomb: hits planets only. Each bomb kills a colonist; buildings are untouched. Medicine of the victim weakens it (microbiotics halve it, the universal antidote cuts it by three quarters), and relations suffer badly.",
+        "ru": "Биологическая бомба: бьёт только по планетам. Каждая убивает жителя, постройки не трогает. Медицина жертвы её ослабляет (микробиотика вдвое, универсальный антидот — на три четверти), а отношения страдают сильно."
       },
       "slot": "WEAPON",
       "space": 10,
-      "cost": 6,
+      "cost": 15,
       "weapon_kind": "BOMB",
       "required_tech": "death-spores",
       "effects": [
         {
           "type": "BIO_KILL_PERCENT",
-          "amount": 10
+          "amount": 100
         },
         {
           "type": "WEAPON_DAMAGE",
@@ -1892,18 +1975,18 @@
       "code": "bio-terminator",
       "name": { "en": "Bio Terminator", "ru": "Биотерминатор" },
       "description": {
-        "en": "A biological bomb: hits planets only. Each bomb has a 20% chance to kill a colonist; buildings are untouched. Medicine of the victim weakens it, and relations suffer badly.",
-        "ru": "Биологическая бомба: бьёт только по планетам. Каждая с шансом 20 % убивает жителя, постройки не трогает. Медицина жертвы её ослабляет, а отношения страдают сильно."
+        "en": "A biological bomb: hits planets only. Each bomb kills two colonists; buildings are untouched. Medicine of the victim weakens it (microbiotics halve it, the universal antidote cuts it by three quarters), and relations suffer badly.",
+        "ru": "Биологическая бомба: бьёт только по планетам. Каждая убивает двоих жителей, постройки не трогает. Медицина жертвы её ослабляет (микробиотика вдвое, универсальный антидот — на три четверти), а отношения страдают сильно."
       },
       "slot": "WEAPON",
       "space": 10,
-      "cost": 10,
+      "cost": 25,
       "weapon_kind": "BOMB",
       "required_tech": "bio-terminator",
       "effects": [
         {
           "type": "BIO_KILL_PERCENT",
-          "amount": 20
+          "amount": 200
         },
         {
           "type": "WEAPON_DAMAGE",
@@ -2177,6 +2260,316 @@
       ],
       "sort_order": 112,
       "monster": true
+    },
+
+    {
+      "code": "amoeba-pseudopods",
+      "_note": "СОСТАВ ЧУДИЩ — MOO II (22.10.2026, п. 11.1): лист monsters таблиц патча 1.50 (MANUAL_150.xls), значения по умолчанию config.json — monster_hit_points, monster_drive, system_amoeba … system_dragon, guardian. Сторож системы — это system-вариант оригинала (бродячие event-чудища крупнее, у нас их нет). Прочность тела — monster_hit_points; BA — компьютер (оптронный 50, кибертронный 100, молекулярный 125); боевая скорость — столбец combat speed листа. BD оригинала у чудища — боевая скорость × 5 (амёба 8 → 40, угорь 24 → 120, дракон 20 → 100; у линкора на снимке окна дизайна так же: 6 × 5 + 50 стабилизатора = 80), а размер корпуса у нас уже сидит в шансе попадания (тела — крейсеры оригинала, hull_size 2, отсюда 40 %), поэтому DEFENSE движителя — BD сверх обычного крейсера с ядерным двигателем (6 × 5 = 30). Урон стволов — верхняя граница разброса, как у всего оружия справочника. Прежние когти, шкура и плавники ниже остаются только ради проектов боёв, сыгранных до этой правки.",
+      "name": { "en": "Pseudopods", "ru": "Ложноножки" },
+      "description": {
+        "en": "How a space amoeba crawls across the battlefield: slowly, and it is easy to hit — s. 11.1.",
+        "ru": "Так космическая амёба ползёт по полю боя: медленно, и попасть в неё нетрудно — п. 11.1."
+      },
+      "slot": "ENGINE",
+      "space": 4,
+      "cost": 0,
+      "effects": [
+        { "type": "COMBAT_SPEED", "amount": 8 },
+        { "type": "DEFENSE", "amount": 10 }
+      ],
+      "sort_order": 113,
+      "monster": true
+    },
+    {
+      "code": "crystal-drift",
+      "name": { "en": "Gravity Drift", "ru": "Гравитационный дрейф" },
+      "description": {
+        "en": "A space crystal has no engine: it drifts, turning its facets — s. 11.1.",
+        "ru": "Двигателя у космического кристалла нет: он дрейфует, поворачиваясь гранями — п. 11.1."
+      },
+      "slot": "ENGINE",
+      "space": 4,
+      "cost": 0,
+      "effects": [
+        { "type": "COMBAT_SPEED", "amount": 12 },
+        { "type": "DEFENSE", "amount": 30 }
+      ],
+      "sort_order": 114,
+      "monster": true
+    },
+    {
+      "code": "eel-fins",
+      "name": { "en": "Eel's Fins", "ru": "Плавники угря" },
+      "description": {
+        "en": "The fastest creature of the battlefield, and the hardest to hit — s. 11.1.",
+        "ru": "Самое быстрое существо на поле боя — и самое увёртливое — п. 11.1."
+      },
+      "slot": "ENGINE",
+      "space": 4,
+      "cost": 0,
+      "effects": [
+        { "type": "COMBAT_SPEED", "amount": 24 },
+        { "type": "DEFENSE", "amount": 90 }
+      ],
+      "sort_order": 115,
+      "monster": true
+    },
+    {
+      "code": "hydra-coils",
+      "name": { "en": "Hydra's Coils", "ru": "Кольца гидры" },
+      "description": {
+        "en": "A hydra drags itself along on its coils: as slow as the amoeba — s. 11.1.",
+        "ru": "Гидра тянется на своих кольцах — не быстрее амёбы — п. 11.1."
+      },
+      "slot": "ENGINE",
+      "space": 4,
+      "cost": 0,
+      "effects": [
+        { "type": "COMBAT_SPEED", "amount": 8 },
+        { "type": "DEFENSE", "amount": 10 }
+      ],
+      "sort_order": 116,
+      "monster": true
+    },
+    {
+      "code": "dragon-wings",
+      "name": { "en": "Dragon's Wings", "ru": "Крылья дракона" },
+      "description": {
+        "en": "A space dragon is quick for its bulk and dodges well — s. 11.1.",
+        "ru": "Космический дракон для своей громады быстр и хорошо уходит от выстрела — п. 11.1."
+      },
+      "slot": "ENGINE",
+      "space": 4,
+      "cost": 0,
+      "effects": [
+        { "type": "COMBAT_SPEED", "amount": 20 },
+        { "type": "DEFENSE", "amount": 70 }
+      ],
+      "sort_order": 117,
+      "monster": true
+    },
+    {
+      "code": "guardian-drive",
+      "name": { "en": "Guardian's Drive", "ru": "Двигатель Стража" },
+      "description": {
+        "en": "The Guardian is a machine, not a beast: an anti-matter drive moves it about the battlefield — s. 11.1.",
+        "ru": "Страж — машина, а не зверь: по полю боя его двигает антиматериальный двигатель — п. 11.1."
+      },
+      "slot": "ENGINE",
+      "space": 4,
+      "cost": 0,
+      "effects": [
+        { "type": "COMBAT_SPEED", "amount": 10 },
+        { "type": "DEFENSE", "amount": 30 }
+      ],
+      "sort_order": 118,
+      "monster": true
+    },
+    {
+      "code": "xentronium-plating",
+      "name": { "en": "Xentronium Armour", "ru": "Ксентрониевая броня" },
+      "description": {
+        "en": "The best armour of the original, ten times the titanium: no empire of the galaxy can make it — s. 11.1.",
+        "ru": "Лучшая броня оригинала, вдесятеро крепче титановой: ни одной империи галактики её не сделать — п. 11.1."
+      },
+      "slot": "ARMOR",
+      "space": 3,
+      "cost": 0,
+      "effects": [
+        { "type": "ARMOUR", "amount": 50 }
+      ],
+      "sort_order": 119,
+      "monster": true
+    },
+    {
+      "code": "guardian-core",
+      "_note": "Боевые надбавки Стража оригинала — Beam Attack +175, Missile Evasion 125% (окно осмотра MOO II, данные moo3.at). Компьютер (125) и наш боевой сканер (15) дают 140; остальное и уклонение от ракет, которого наши приборы Стражу не дают, — здесь.",
+      "name": { "en": "Guardian's Core", "ru": "Ядро Стража" },
+      "description": {
+        "en": "Whatever the Guardian's makers built into it beyond the listed systems: it aims better than any ship (+175 beam attack in all) and dodges missiles by itself — s. 11.1.",
+        "ru": "То, что создатели Стража встроили в него сверх перечисленных систем: он метче любого корабля (+175 к атаке лучом в сумме) и сам уходит от ракет — п. 11.1."
+      },
+      "slot": "SPECIAL",
+      "space": 5,
+      "cost": 0,
+      "effects": [
+        { "type": "ATTACK_PERCENT", "amount": 35 },
+        { "type": "MISSILE_EVASION", "amount": 125 }
+      ],
+      "sort_order": 129,
+      "monster": true
+    },
+    {
+      "code": "caustic-slime",
+      "name": { "en": "Caustic Slime", "ru": "Едкая слизь" },
+      "description": {
+        "en": "The amoeba envelops its prey in slime that burns for 25–50 damage and keeps burning, a little less each turn, — like a plasma web. Range 15 — s. 11.1.",
+        "ru": "Амёба обволакивает добычу слизью: 25–50 урона, и слизь жжёт дальше, каждый ход чуть слабее, — как плазменная сеть. Дальность 15 — п. 11.1."
+      },
+      "slot": "SPECIAL",
+      "space": 8,
+      "cost": 0,
+      "effects": [
+        { "type": "PLASMA_WEB", "amount": 15 },
+        { "type": "WEAPON_DAMAGE", "amount": 50 },
+        { "type": "WEAPON_DAMAGE_MIN", "amount": 25 }
+      ],
+      "sort_order": 120,
+      "monster": true
+    },
+    {
+      "code": "plasma-flux",
+      "name": { "en": "Plasma Flux", "ru": "Плазменный выброс" },
+      "description": {
+        "en": "The eel flares all around itself: 10–40 damage to every ship within 6 squares, and missiles in flight there burn up — like a pulsar — s. 11.1.",
+        "ru": "Угорь вспыхивает вокруг себя: 10–40 урона каждому кораблю в 6 клетках, и ракеты там же сгорают в полёте — как у пульсара — п. 11.1."
+      },
+      "slot": "SPECIAL",
+      "space": 8,
+      "cost": 0,
+      "effects": [
+        { "type": "PULSAR", "amount": 6 },
+        { "type": "WEAPON_DAMAGE", "amount": 40 },
+        { "type": "WEAPON_DAMAGE_MIN", "amount": 10 }
+      ],
+      "sort_order": 121,
+      "monster": true
+    },
+    {
+      "code": "crystal-ray",
+      "name": { "en": "Crystal Ray", "ru": "Кристаллический луч" },
+      "description": {
+        "en": "A continuous ray of 40–80 damage that also kills the marines aboard — s. 11.1.",
+        "ru": "Непрерывный луч на 40–80 урона; заодно убивает пехоту на борту — п. 11.1."
+      },
+      "slot": "WEAPON",
+      "space": 60,
+      "cost": 0,
+      "weapon_kind": "BEAM",
+      "modifications": [],
+      "effects": [
+        { "type": "WEAPON_DAMAGE", "amount": 80 },
+        { "type": "WEAPON_SHOTS", "amount": 1 },
+        { "type": "KILLS_MARINES", "amount": 5 }
+      ],
+      "sort_order": 122,
+      "monster": true
+    },
+    {
+      "code": "plasma-breath",
+      "name": { "en": "Plasma Breath", "ru": "Плазменное дыхание" },
+      "description": {
+        "en": "Each head of the hydra breathes plasma for 60 damage, and it never misses — s. 11.1.",
+        "ru": "Каждая голова гидры дышит плазмой на 60 урона — и никогда не промахивается — п. 11.1."
+      },
+      "slot": "WEAPON",
+      "space": 50,
+      "cost": 0,
+      "weapon_kind": "BEAM",
+      "modifications": [],
+      "effects": [
+        { "type": "WEAPON_DAMAGE", "amount": 60 },
+        { "type": "WEAPON_SHOTS", "amount": 1 },
+        { "type": "ALWAYS_HITS", "amount": 1 }
+      ],
+      "sort_order": 123,
+      "monster": true
+    },
+    {
+      "code": "phasor-eye",
+      "name": { "en": "Phasor Eye", "ru": "Фазерный глаз" },
+      "description": {
+        "en": "The dragon's eyes burn like small phasors and shoot down missiles on approach — s. 11.1.",
+        "ru": "Глаза дракона жгут, как малые фазеры, и сбивают ракеты на подлёте — п. 11.1."
+      },
+      "slot": "WEAPON",
+      "space": 10,
+      "cost": 0,
+      "weapon_kind": "BEAM",
+      "modifications": [],
+      "effects": [
+        { "type": "WEAPON_DAMAGE", "amount": 10 },
+        { "type": "WEAPON_SHOTS", "amount": 1 }
+      ],
+      "sort_order": 124,
+      "monster": true
+    },
+    {
+      "code": "dragon-breath",
+      "name": { "en": "Dragon Breath", "ru": "Дыхание дракона" },
+      "description": {
+        "en": "300 damage that never misses: one breath burns through a cruiser — s. 11.1.",
+        "ru": "300 урона без промаха: одним выдохом дракон прожигает крейсер — п. 11.1."
+      },
+      "slot": "WEAPON",
+      "space": 25,
+      "cost": 0,
+      "weapon_kind": "BEAM",
+      "modifications": [],
+      "effects": [
+        { "type": "WEAPON_DAMAGE", "amount": 300 },
+        { "type": "WEAPON_SHOTS", "amount": 1 },
+        { "type": "ALWAYS_HITS", "amount": 1 }
+      ],
+      "sort_order": 125,
+      "monster": true
+    },
+    {
+      "code": "death-ray",
+      "name": { "en": "Death Ray", "ru": "Луч смерти" },
+      "description": {
+        "en": "The Guardian's main gun: a continuous ray of 50–100 damage that kills the marines aboard — s. 11.1.",
+        "ru": "Главное орудие Стража: непрерывный луч на 50–100 урона, убивающий пехоту на борту — п. 11.1."
+      },
+      "slot": "WEAPON",
+      "space": 30,
+      "cost": 0,
+      "weapon_kind": "BEAM",
+      "modifications": [],
+      "effects": [
+        { "type": "WEAPON_DAMAGE", "amount": 100 },
+        { "type": "WEAPON_SHOTS", "amount": 1 },
+        { "type": "KILLS_MARINES", "amount": 5 }
+      ],
+      "sort_order": 126,
+      "monster": true
+    },
+    {
+      "code": "particle-beam",
+      "name": { "en": "Particle Beam", "ru": "Пучок частиц" },
+      "description": {
+        "en": "A beam of 10–30 damage that shields do not stop — s. 11.1.",
+        "ru": "Луч на 10–30 урона, которого щиты не останавливают — п. 11.1."
+      },
+      "slot": "WEAPON",
+      "space": 15,
+      "cost": 0,
+      "weapon_kind": "BEAM",
+      "modifications": [],
+      "effects": [
+        { "type": "WEAPON_DAMAGE", "amount": 30 },
+        { "type": "WEAPON_SHOTS", "amount": 1 }
+      ],
+      "sort_order": 127,
+      "monster": true
+    },
+    {
+      "code": "spatial-compressor",
+      "name": { "en": "Spatial Compressor", "ru": "Пространственный сжиматель" },
+      "description": {
+        "en": "The Guardian's two compressors crush every ship within 4 squares of it for 8–64 damage, and missiles in flight there are crushed too — s. 11.1.",
+        "ru": "Два сжимателя Стража давят каждый корабль в 4 клетках от него на 8–64 урона, и ракеты там же гибнут в полёте — п. 11.1."
+      },
+      "slot": "SPECIAL",
+      "space": 30,
+      "cost": 0,
+      "effects": [
+        { "type": "PULSAR", "amount": 4 },
+        { "type": "WEAPON_DAMAGE", "amount": 64 },
+        { "type": "WEAPON_DAMAGE_MIN", "amount": 8 }
+      ],
+      "sort_order": 128,
+      "monster": true
     }
   ],
   "weapon_modifications": [
@@ -2370,8 +2763,8 @@
       "code": "enveloping",
       "name": { "en": "Enveloping (ENV)", "ru": "Обволакивающее (ENV)" },
       "description": {
-        "en": "The blow envelops the target from all four sides at once, and each side takes the full force of the shot. Cost and space double.",
-        "ru": "Удар охватывает цель со всех четырёх сторон разом, и каждая получает полную силу выстрела. Цена и место — вдвое больше."
+        "en": "The blow envelops the target: shields stop it only half as well, though the damage itself does not grow. Cost and space double.",
+        "ru": "Удар охватывает цель: щиты гасят его вдвое слабее, хотя сам урон не растёт. Цена и место — вдвое больше."
       },
       "applies_to": [
         "BEAM"
@@ -2420,10 +2813,10 @@
     },
     {
       "code": "fast-missile",
-      "name": { "en": "Fast Missile Racks (FST)", "ru": "Быстрые (FST)" },
+      "name": { "en": "Fast (FST)", "ru": "Быстрые (FST)" },
       "description": {
-        "en": "The missiles fly four units faster and are harder to intercept. Cost and space grow by a quarter.",
-        "ru": "Ракеты летят на четыре единицы быстрее, и перехватить их труднее. Цена и место — на четверть больше."
+        "en": "The missiles fly four units faster: they reach the target sooner and are harder to intercept. The launch range stays the same. Cost and space grow by a quarter.",
+        "ru": "Ракеты летят на четыре единицы быстрее: до цели доходят раньше, и перехватить их труднее. Дальность пуска та же. Цена и место — на четверть больше."
       },
       "applies_to": [
         "MISSILE"

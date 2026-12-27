@@ -23,6 +23,9 @@ public interface FleetRepository extends JpaRepository<FleetEntity, UUID> {
     Optional<FleetEntity> findByOwnerPlayerIdAndStarSystemIdAndTargetSystemIdIsNull(UUID ownerPlayerId,
                                                                                     UUID starSystemId);
 
+    /** Стоящие флоты системы — орбита, за которую идёт бой перед высадкой (журнал задач, пункт 40). */
+    List<FleetEntity> findAllByStarSystemIdAndTargetSystemIdIsNull(UUID starSystemId);
+
     /** Флоты партии, которые сейчас в пути, — их ведёт фаза прибытия (п. 8). */
     List<FleetEntity> findAllByGameIdAndTargetSystemIdIsNotNull(UUID gameId);
 

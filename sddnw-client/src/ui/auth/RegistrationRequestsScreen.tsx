@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react';
 
 import { gameApi, GameApiError } from '../../api/client';
-import type { AccountSummary } from '../../api/types';
+import type { AccountSummary, TierSeats } from '../../api/types';
 import { SIDE_PANEL_EDGE_HEIGHT } from '../layout';
 import { useModalEscape } from '../useModalEscape';
-import { locale, t, tf, useT } from '../../i18n';
+import { locale, t, tf, useT, type Key } from '../../i18n';
 import { Figure } from '../Figure';
 import { figureLabelClass } from '../accent';
 import { ActionError } from '../feedback/ActionError';
+import { canDelete } from '../../state/access';
+import { TierMark } from '../TierMark';
+import { PlayerProfileScreen } from './PlayerProfileScreen';
 
 /**
  * Запросы на регистрацию — п. 3.1: страница администратора.
@@ -44,8 +47,18 @@ export function RegistrationRequestsScreen({ onClose, mode = 'requests' }: {
    */
   const [confirming, setConfirming] = useState<string | null>(null);
 
+  /** Чей профиль открыт — клик по строке записи (25.10.2026). */
+  const [profile, setProfile] = useState<AccountSummary | null>(null);
+
+  /** Места ступеней (ролевая модель, 25.10.2026): у выбора ступени видно, сколько занято. */
+  const [seats, setSeats] = useState<TierSeats[]>([]);
+
   useModalEscape(true, onClose);
   useT();
+
+  useEffect(() => {
+    gameApi.tierSeats().then(setSeats).catch(() => setSeats([]));
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,6 +145,33 @@ export function RegistrationRequestsScreen({ onClose, mode = 'requests' }: {
       .finally(() => setBusy(false));
   };
 
+  /**
+   * Ступень доступа (ролевая модель, 25.10.2026): назначается руками, выбором из списка. Сервер отзывает прежнюю
+   * ступень и держит места — сто сооснователей, десять альфа-тестеров.
+   */
+  const changeTier = (account: AccountSummary, tier: string) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    gameApi
+      .changeAccountTier(account.id, tier)
+      .then((updated) => {
+        setAccounts((current) => (current ?? []).map((entry) => (entry.id === updated.id ? updated : entry)));
+        setNotice(t('accounts.tier.changed', { name: updated.name, tier: updated.tierLabel ?? tier }));
+        return gameApi.tierSeats().then(setSeats);
+      })
+      .catch((failure: unknown) =>
+        setError(failure instanceof GameApiError ? failure.message : t('accounts.tier.failed')),
+      )
+      .finally(() => setBusy(false));
+  };
+
+  const tierOption = (tier: string): string => {
+    const name = tier === 'NOVICE' ? t('accounts.tier.novice') : t(`profile.entitlement.${tier}` as Key);
+    const row = seats.find((one) => one.tier === tier);
+    return row?.seats ? `${name} (${t('accounts.tier.seats', { taken: row.taken, seats: row.seats })})` : name;
+  };
+
   const waiting = (accounts ?? []).filter((account) => !account.confirmed);
   const needle = query.trim().toLowerCase();
   const found = (accounts ?? []).filter((account) => needle === ''
@@ -197,7 +237,7 @@ export function RegistrationRequestsScreen({ onClose, mode = 'requests' }: {
                 </thead>
                 <tbody>
                   {waiting.map((account) => (
-                    <tr key={account.id} className="border-t border-space-700 text-ink">
+                    <tr key={account.id} className="border-t border-space-700 text-ink hover:bg-space-800">
                       <td className="py-1">{account.name}</td>
                       <td className="py-1 text-ink-dim">{account.email ?? account.login}</td>
                       <td className="py-1 text-ink-dim">{applied(account.createdAt)}</td>
@@ -213,9 +253,10 @@ export function RegistrationRequestsScreen({ onClose, mode = 'requests' }: {
                           </button>
                           {/*
                             Отказ по заявке — то же удаление записи: подтверждать брошенную
-                            регистрацию незачем, а висеть в очереди она будет вечно.
+                            регистрацию незачем, а висеть в очереди она будет вечно. Удаление — только
+                            роли администратора, не отцу-основателю (25.10.2026).
                           */}
-                          <button
+                          {canDelete() ? <button
                             type="button"
                             disabled={busy}
                             className={
@@ -225,7 +266,7 @@ export function RegistrationRequestsScreen({ onClose, mode = 'requests' }: {
                             onClick={() => remove(account)}
                           >
                             {confirming === account.id ? t('load.delete.confirm') : t('load.delete')}
-                          </button>
+                          </button> : null}
                         </span>
                       </td>
                     </tr>
@@ -250,6 +291,7 @@ export function RegistrationRequestsScreen({ onClose, mode = 'requests' }: {
                   <th className="pb-2 font-normal">{t('requests.col.name')}</th>
                   <th className="pb-2 font-normal">{t('requests.col.email')}</th>
                   <th className="pb-2 font-normal">{t('requests.col.role')}</th>
+                  <th className="pb-2 font-normal">{t('requests.col.tier')}</th>
                   <th className="pb-2 font-normal">{t('requests.col.created')}</th>
                   <th className="pb-2 font-normal">{t('requests.col.confirmed')}</th>
                   <th className="pb-2 font-normal" />
@@ -257,8 +299,23 @@ export function RegistrationRequestsScreen({ onClose, mode = 'requests' }: {
               </thead>
               <tbody>
                 {found.map((account) => (
-                  <tr key={account.id} className="border-t border-space-700 text-ink">
-                    <td className="py-1">{account.name}</td>
+                  <tr
+                    key={account.id}
+                    className="cursor-pointer border-t border-space-700 text-ink hover:bg-space-800"
+                    title={t('playerProfile.open')}
+                    onClick={(event) => {
+                      // Клик по выбору ступени и по кнопкам — их действие, а не переход в профиль.
+                      if (!(event.target as HTMLElement).closest('button, select, a, input')) {
+                        setProfile(account);
+                      }
+                    }}
+                  >
+                    <td className="py-1">
+                      <button type="button" className="link text-left" onClick={() => setProfile(account)}>
+                        {account.name}
+                      </button>
+                      <TierMark tier={account.tier} />
+                    </td>
                     <td className="py-1 text-ink-dim">{account.email ?? account.login}</td>
                     <td className="py-1 text-ink-dim">
                       {account.roleLabel}
@@ -274,22 +331,44 @@ export function RegistrationRequestsScreen({ onClose, mode = 'requests' }: {
                         </button>
                       ) : null}
                     </td>
+                    <td className="py-1 text-ink-dim">
+                      {/* Гостю и администратору ступень не назначают: гостя сперва регистрируют, администратор —
+                          отец-основатель по роли. */}
+                      {account.role === 'GUEST' || account.role === 'ADMIN' ? (
+                        account.tierLabel ?? '—'
+                      ) : (
+                        <select
+                          className="field py-0"
+                          disabled={busy}
+                          value={account.tier ?? 'NOVICE'}
+                          aria-label={t('requests.col.tier')}
+                          onChange={(event) => changeTier(account, event.target.value)}
+                        >
+                          {TIERS.map((tier) => (
+                            <option key={tier} value={tier}>{tierOption(tier)}</option>
+                          ))}
+                        </select>
+                      )}
+                    </td>
                     <td className="py-1 text-ink-dim">{applied(account.createdAt)}</td>
                     <td className={`py-1 ${account.confirmed ? 'text-ink-dim' : 'text-warn'}`}>
                       {account.confirmed ? t('requests.yes') : t('requests.pending')}
                     </td>
                     <td className="py-1 text-right">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        className={
-                          'link disabled:opacity-40 ' +
-                          (confirming === account.id ? 'text-danger' : '')
-                        }
-                        onClick={() => remove(account)}
-                      >
-                        {confirming === account.id ? t('load.delete.confirm') : t('load.delete')}
-                      </button>
+                      {/* Администратора не удаляет никто (миграция 152): кнопки у его строки нет. */}
+                      {account.role === 'ADMIN' || !canDelete() ? null : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          className={
+                            'link disabled:opacity-40 ' +
+                            (confirming === account.id ? 'text-danger' : '')
+                          }
+                          onClick={() => remove(account)}
+                        >
+                          {confirming === account.id ? t('load.delete.confirm') : t('load.delete')}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -298,6 +377,8 @@ export function RegistrationRequestsScreen({ onClose, mode = 'requests' }: {
           </section>
         ) : null}
       </div>
+
+      {profile ? <PlayerProfileScreen account={profile} onClose={() => setProfile(null)} /> : null}
 
       <footer
         style={{ height: SIDE_PANEL_EDGE_HEIGHT }}
@@ -313,6 +394,9 @@ export function RegistrationRequestsScreen({ onClose, mode = 'requests' }: {
     </div>
   );
 }
+
+/** Ступени, которые назначает администратор, — от старшей к младшей, как `AccessTier` на сервере. */
+const TIERS = ['FOUNDER', 'CO_FOUNDER', 'ALPHA_TESTER', 'PLAYER', 'NOVICE'];
 
 /**
  * Когда подана заявка. Дата и время местные: администратор смотрит на свои часы, а

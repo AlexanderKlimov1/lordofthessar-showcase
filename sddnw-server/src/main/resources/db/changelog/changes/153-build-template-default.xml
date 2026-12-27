@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Порядок стройки по умолчанию — 21.10.2026, решение хозяина проекта.
+
+        Шаблон стройки учётной записи может быть порядком по умолчанию для новых колоний: основанных
+        колониальным кораблём (SHIP), колониальной базой (BASE) и взятых в бою (CAPTURED). Случаи
+        лежат строкой через запятую; каждый случай у записи — не больше чем у одного шаблона, это
+        держит BuildTemplateService. Пусто — шаблон по умолчанию ни для чего.
+    -->
+    <changeSet id="153-01-build-template-default-for" author="sddnw">
+        <addColumn tableName="build_template">
+            <column name="default_for" type="VARCHAR(64)"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

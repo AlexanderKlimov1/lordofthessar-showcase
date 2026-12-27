@@ -144,6 +144,26 @@ public class ShipCatalog {
         return hull;
     }
 
+    /**
+     * Что несёт тело чудища — п. 11.1: состав оригинала (лист monsters таблиц патча 1.50), записанный
+     * у тела в справочнике полем {@code loadout}. Части и модификации берутся из того же справочника,
+     * поэтому состав чудища считается тем же правилом, что и проект корабля.
+     */
+    public List<ShipDesignRules.Item> monsterLoadout(String hullCode) {
+        monsterHull(hullCode);
+        List<LoadoutEntry> loadout = current().loadouts().get(hullCode);
+        if (loadout == null) {
+            throw new NotFoundException("ship.hullNotFound", hullCode);
+        }
+        return loadout.stream()
+                .map(part -> new ShipDesignRules.Item(component(part.component()),
+                        part.count() == null ? 1 : part.count(),
+                        (part.modifications() == null ? List.<String>of() : part.modifications()).stream()
+                                .map(this::modification)
+                                .toList()))
+                .toList();
+    }
+
     /** Модификации оружия в порядке описания — п. 8. */
     public List<WeaponModification> modifications() {
         return List.copyOf(current().modifications().values());
@@ -297,7 +317,28 @@ public class ShipCatalog {
 
         log.debug("Справочник кораблей: {} корпусов, {} компонентов и {} модификаций из {}",
                 hulls.size(), components.size(), modifications.size(), file);
-        return new Snapshot(modifiedAt, hulls, components, modifications);
+        // Состав тел чудищ (п. 11.1): по коду тела — что оно несёт. Части проверяются здесь же, при
+        // чтении: опечатка в составе иначе всплыла бы только в бою, на ходу у игрока.
+        Map<String, List<LoadoutEntry>> loadouts = new LinkedHashMap<>();
+        parsed.hulls().stream()
+                .filter(entry -> entry.loadout() != null && !entry.loadout().isEmpty())
+                .forEach(entry -> {
+                    for (LoadoutEntry part : entry.loadout()) {
+                        if (!components.containsKey(part.component())) {
+                            throw new IllegalStateException("В составе тела " + entry.code()
+                                    + " неизвестная часть " + part.component() + ": " + file);
+                        }
+                        for (String code : part.modifications() == null ? List.<String>of() : part.modifications()) {
+                            if (!modifications.containsKey(code)) {
+                                throw new IllegalStateException("В составе тела " + entry.code()
+                                        + " неизвестная модификация " + code + ": " + file);
+                            }
+                        }
+                    }
+                    loadouts.put(entry.code(), List.copyOf(entry.loadout()));
+                });
+
+        return new Snapshot(modifiedAt, hulls, components, modifications, loadouts);
     }
 
     private ShipHull toHull(HullEntry entry) {
@@ -345,7 +386,8 @@ public class ShipCatalog {
     private record Snapshot(long modifiedAt,
                             Map<String, ShipHull> hulls,
                             Map<String, ShipComponent> components,
-                            Map<String, WeaponModification> modifications) {
+                            Map<String, WeaponModification> modifications,
+                            Map<String, List<LoadoutEntry>> loadouts) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -389,7 +431,13 @@ public class ShipCatalog {
                              @JsonProperty("sort_order") Integer sortOrder,
                              Boolean platform,
                              Boolean unarmed,
-                             Boolean monster) {
+                             Boolean monster,
+                             List<LoadoutEntry> loadout) {
+    }
+
+    /** Одна строка состава тела чудища: часть, сколько её и модификации ствола — п. 11.1. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record LoadoutEntry(String component, Integer count, List<String> modifications) {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

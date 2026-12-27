@@ -38,17 +38,17 @@ import java.util.Set;
 public class ShipDesignRules {
 
     /**
-     * Во сколько раз обволакивающий удар (ENV) сильнее обычного — п. 8.
+     * Во сколько раз обволакивающий удар (ENV, плазменная пушка, Копьё новы) сильнее ПРОТИВ ЩИТА — п. 8.
      * <p>
-     * <b>Реконструкция под наш щит.</b> В MOO II у корабля четыре стороны со своими
-     * щитами, и такой удар приходится на все четыре разом, каждая получает полную силу.
-     * Щит здесь один на корабль, поэтому то же самое выражено множителем.
+     * <b>Решение хозяина проекта (15.10.2026):</b> урон такого удара не множится, а щит гасит его вдвое слабее —
+     * и класс, и запас ({@code BattleRules.envelopingShieldHit}). Прежде удар приходился «на четыре стороны» и входил
+     * вчетверо и в бой, и в силу: плазменная пушка давала 12 урона на клетку против 2 у резонаторов, дисраптора и
+     * Дробителя, и всё оружие после неё в дереве было мёртвым выбором (замер 15.10.2026, backlog, пункт 31).
      * <p>
-     * Стоит оно ЗДЕСЬ, а не в правилах боя: множитель нужен обоим — и бою
-     * ({@code BattleRules.envelopingFactor}), и силе проекта ({@code salvo}), — а одно
-     * число в двух местах однажды разойдётся.
+     * Стоит оно ЗДЕСЬ, а не в правилах боя: число нужно и бою, и выбору ствола, — а одно число в двух местах
+     * однажды разойдётся.
      */
-    public static final int ENVELOPING_SIDES = 4;
+    public static final int ENVELOPING_SHIELD_FACTOR = 2;
 
     /**
      * Ядерный двигатель — Power, уровень 1 («Nuclear Fission»). Без него кораблю нечем
@@ -116,6 +116,9 @@ public class ShipDesignRules {
      * Проект и его состав: компонент и сколько раз он взят. Пушек в проекте бывает
      * несколько одинаковых, поэтому состав — не множество, а пары с количеством.
      */
+    /** Код модификации «ближняя оборона» — п. 8. */
+    static final String POINT_DEFENCE_CODE = "point-defense";
+
     public record Item(ShipComponent component, Integer count,
                        /** Модификации этого ствола — п. 8; у прочих гнёзд пусто. */
                        List<WeaponModification> modifications) {
@@ -185,9 +188,25 @@ public class ShipDesignRules {
                     || modifications.stream().anyMatch(m -> Boolean.TRUE.equals(m.envelops()));
         }
 
-        /** Не слабеет ли удар с расстоянием — NR. */
+        /** Не слабеет ли удар с расстоянием — NR или сам ствол (дисраптор, {@link ShipEffectType#NO_RANGE_PENALTY}). */
         public Boolean noRangePenalty() {
-            return modifications.stream().anyMatch(m -> Boolean.TRUE.equals(m.noRangePenalty()));
+            return component.amount(ShipEffectType.NO_RANGE_PENALTY) > 0
+                    || modifications.stream().anyMatch(m -> Boolean.TRUE.equals(m.noRangePenalty()));
+        }
+
+        /**
+         * Сбивает ли ствол ракеты — модификация «ближняя оборона» или сам ствол (гаусс,
+         * {@link ShipEffectType#POINT_DEFENCE}). Ракетой ракету не сбить.
+         */
+        public Boolean pointDefence() {
+            return component.weaponKind() != com.sddnw.server.domain.enums.WeaponKind.MISSILE
+                    && (component.amount(ShipEffectType.POINT_DEFENCE) > 0
+                    || modifications.stream().anyMatch(m -> POINT_DEFENCE_CODE.equals(m.code())));
+        }
+
+        /** Шанс выбить двигатель пробившим щит выстрелом — торпеды ({@link ShipEffectType#ENGINE_HIT_PERCENT}). */
+        public Integer engineHitPercent() {
+            return component.amount(ShipEffectType.ENGINE_HIT_PERCENT);
         }
 
         /** Срезает ли ракета уклонение цели вдвое — помехозащита ECCM. */
@@ -423,19 +442,23 @@ public class ShipDesignRules {
         int salvo = 0;
         // Фокусировщик энергии прибавляет к лучам и снарядам (п. 8), но не к ракетам.
         int beamPercent = sum(items, ShipEffectType.BEAM_DAMAGE_PERCENT);
-        // Обволакивающий удар входит в залп вчетверо: в бою он и приходится на цель
-        // четыре раза (ENVELOPING_SIDES). Без этого сила проекта расходилась бы с боем —
-        // а её читают ИИ, сравнение флотов и прибор балансировки.
+        // Обволакивающий удар входит в залп своим уроном (15.10.2026): его сила — против щита, а щиты в силу
+        // проекта не входят; прежде он входил вчетверо.
         for (Item item : items) {
             // Бомбы в силу корабля не входят — пункт 25: по кораблям они не бьют.
             if (item.component().slot() == ShipComponentSlot.WEAPON
                     && item.component().weaponKind() != WeaponKind.BOMB) {
-                int sides = Boolean.TRUE.equals(item.envelops()) ? ENVELOPING_SIDES : 1;
                 int damage = item.component().weaponKind() == WeaponKind.BEAM
                         || item.component().weaponKind() == WeaponKind.PROJECTILE
                         ? item.damage() * (100 + beamPercent) / 100
                         : item.damage();
-                salvo += damage * item.shots() * item.count() * sides;
+                salvo += damage * item.shots() * item.count();
+            } else if (item.component().slot() != ShipComponentSlot.WEAPON
+                    && item.component().amount(ShipEffectType.WEAPON_DAMAGE) > 0) {
+                // Устройство со своим уроном — паутина амёбы, вспышка угря (п. 11.1): бьёт с залпом
+                // и входит в него верхней границей, как стволы с разбросом. У сети и пульсара игрока
+                // своего урона нет — их сила не менялась.
+                salvo += item.component().amount(ShipEffectType.WEAPON_DAMAGE) * item.count();
             }
         }
         return salvo;
@@ -469,15 +492,20 @@ public class ShipDesignRules {
     }
 
     /**
-     * Сколько урона по планете даёт проект за заход — пункт 25: бомбы, урон каждой на число
-     * стволов. Ноль — бомб на корабле нет.
+     * Сколько урона по планете даёт проект за заход — пункт 25: бомбы и РАКЕТЫ (с торпедами), урон каждой на число
+     * стволов. Ноль — бить по планете нечем.
+     * <p>
+     * Ракеты бьют по планете с 16.10.2026 (решение хозяина проекта, журнал, пункт 32): бомбит весь флот похода, а не
+     * одни бомбардировщики, — иначе налёт клал 24–96 урона, и столица отрастала быстрее, чем гибла. Лучи и снаряды
+     * по планете не работают: в бомбёжку идёт только то, что сбрасывают или пускают.
      */
     public Integer bombSalvo(List<Item> items) {
         int total = 0;
         for (Item item : items) {
+            WeaponKind kind = item.component().weaponKind();
             // Биологические бомбы урона не дают — они убивают жителей шансом (пункт 25).
             if (item.component().slot() == ShipComponentSlot.WEAPON
-                    && item.component().weaponKind() == WeaponKind.BOMB
+                    && (kind == WeaponKind.BOMB || kind == WeaponKind.MISSILE)
                     && item.component().amount(ShipEffectType.BIO_KILL_PERCENT) <= 0) {
                 total += item.damage() * item.shots() * item.count();
             }
@@ -486,7 +514,7 @@ public class ShipDesignRules {
     }
 
     /**
-     * Биологические бомбы проекта — пункт 25: по шансу на каждую бомбу (10 у спор смерти, 20 у
+     * Биологические бомбы проекта — пункт 25: процент на каждую бомбу (100 у спор смерти — житель, 200 у
      * биотерминатора). Урона они не дают и в {@link #bombSalvo} не входят.
      */
     public List<Integer> bioBombs(List<Item> items) {

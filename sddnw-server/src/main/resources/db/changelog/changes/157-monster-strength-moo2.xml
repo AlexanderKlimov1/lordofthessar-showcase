@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Чудища — по составу оригинала (22.10.2026, п. 11.1): сила сторожа теперь равна силе его состава из
+        таблиц патча MOO II 1.50 (`SpaceMonster`, `MonsterBattleRules`), и мера у неё та же, что у флота.
+        Сила хранится в системе (`star_system.monster_strength`) и в памяти империй (`monster_intel.strength`),
+        поэтому переводим и её: раненое чудище остаётся раненым в той же доле — старая сила делится на
+        старую полную и множится на новую. Ноль в памяти значит «сторожа нет», он и остаётся нулём.
+        Полные силы: амёба 120 → 510, кристалл 200 → 1710, угорь 320 → 600, гидра 500 → 3056,
+        дракон 800 → 8797, Страж 2000 → 102154.
+    -->
+    <changeSet id="157-01-monster-strength-moo2" author="sddnw">
+        <sql>
+            UPDATE star_system SET monster_strength = GREATEST(1, CAST(CAST(monster_strength AS BIGINT) * CASE monster_code
+                    WHEN 'AMOEBA' THEN 510 WHEN 'CRYSTAL' THEN 1710 WHEN 'EEL' THEN 600
+                    WHEN 'HYDRA' THEN 3056 WHEN 'DRAGON' THEN 8797 WHEN 'GUARDIAN' THEN 102154 END
+                / CASE monster_code
+                    WHEN 'AMOEBA' THEN 120 WHEN 'CRYSTAL' THEN 200 WHEN 'EEL' THEN 320
+                    WHEN 'HYDRA' THEN 500 WHEN 'DRAGON' THEN 800 WHEN 'GUARDIAN' THEN 2000 END AS INTEGER))
+            WHERE monster_code IN ('AMOEBA', 'CRYSTAL', 'EEL', 'HYDRA', 'DRAGON', 'GUARDIAN')
+              AND monster_strength > 0;
+        </sql>
+        <sql>
+            UPDATE monster_intel SET strength = GREATEST(1, CAST(CAST(strength AS BIGINT) * CASE monster_code
+                    WHEN 'AMOEBA' THEN 510 WHEN 'CRYSTAL' THEN 1710 WHEN 'EEL' THEN 600
+                    WHEN 'HYDRA' THEN 3056 WHEN 'DRAGON' THEN 8797 WHEN 'GUARDIAN' THEN 102154 END
+                / CASE monster_code
+                    WHEN 'AMOEBA' THEN 120 WHEN 'CRYSTAL' THEN 200 WHEN 'EEL' THEN 320
+                    WHEN 'HYDRA' THEN 500 WHEN 'DRAGON' THEN 800 WHEN 'GUARDIAN' THEN 2000 END AS INTEGER))
+            WHERE monster_code IN ('AMOEBA', 'CRYSTAL', 'EEL', 'HYDRA', 'DRAGON', 'GUARDIAN')
+              AND strength > 0;
+        </sql>
+    </changeSet>
+
+    <!--
+        Страж получил боевые надбавки оригинала (22.10.2026): меткость +175 и уклонение от ракет 125 %
+        (`guardian-core`), и полная сила его состава стала 117058 вместо 102154. Доля раны та же.
+    -->
+    <changeSet id="157-02-guardian-core" author="sddnw">
+        <sql>
+            UPDATE star_system SET monster_strength = GREATEST(1, CAST(CAST(monster_strength AS BIGINT) * 117058 / 102154 AS INTEGER))
+            WHERE monster_code = 'GUARDIAN' AND monster_strength > 0;
+        </sql>
+        <sql>
+            UPDATE monster_intel SET strength = GREATEST(1, CAST(CAST(strength AS BIGINT) * 117058 / 102154 AS INTEGER))
+            WHERE monster_code = 'GUARDIAN' AND strength > 0;
+        </sql>
+    </changeSet>
+
+</databaseChangeLog>

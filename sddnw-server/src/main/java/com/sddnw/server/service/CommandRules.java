@@ -12,13 +12,15 @@ import org.springframework.stereotype.Service;
  * лишний корабль из казны: у оригинала это и есть тормоз, не дающий построить сотню
  * дредноутов на трёх колониях.
  * <p>
- * <b>Что взято у оригинала, а что реконструировано.</b> Из MOO II взяты две вещи:
- * командные очки корабля (они уже лежат в справочнике корпусов) и правило военачальников
- * — «каждая колония увеличивает командные единицы на 2» (п. 7). Сколько даёт обычная
- * колония и во сколько обходится перебор, оригинал не публикует: здесь колония даёт
- * {@link #POINTS_PER_COLONY} очка, а лишнее очко стоит {@link #COST_PER_EXCESS_POINT}
- * кредит за ход. Числа подобраны так, чтобы прибавка военачальников была ровно
- * удвоением — тем самым, ради которого её и берут.
+ * <b>Что взято у оригинала, а что реконструировано.</b> Из MOO II взяты: командные очки
+ * корабля (справочник корпусов), прибавка военачальников («каждая колония увеличивает
+ * командные единицы на 2», п. 7), очки связи от баз (+1/+2/+3) и цена перебора —
+ * <b>10 BC за очко в ход</b> («If the number is negative, each point is costing you 10 BC
+ * per turn», HELP.LBX патча 1.50, «Command Points Window»; свёрнуто 21.12.2026, п. 14 —
+ * прежде стояла реконструкция в 1 кредит). <i>Реконструкция осталась одна:</i> сколько даёт
+ * обычная колония — оригинал колониям базовых очков не даёт вовсе (старт 5 + базы со связью
+ * + Империум ×1,5), здесь колония даёт {@link #POINTS_PER_COLONY} очка, чтобы прибавка
+ * военачальников была ровно удвоением — тем самым, ради которого её и берут.
  */
 @Service
 public class CommandRules {
@@ -32,8 +34,12 @@ public class CommandRules {
     /** Сколько очков добавляет колония военачальникам — п. 7, число MOO II. */
     public static final int WARLORD_POINTS_PER_COLONY = 2;
 
-    /** Во сколько кредитов за ход обходится каждое очко сверх запаса. <i>Реконструкция.</i> */
-    public static final int COST_PER_EXCESS_POINT = 1;
+    /**
+     * Во сколько кредитов за ход обходится каждое очко сверх запаса — HELP.LBX патча 1.50,
+     * «Command Points Window»: «each point is costing you 10 BC per turn» (21.12.2026, п. 14;
+     * прежде — реконструкция в 1 кредит).
+     */
+    public static final int COST_PER_EXCESS_POINT = 10;
 
     /**
      * Запас командных очков империи — п. 8: его дают колонии.
@@ -69,6 +75,21 @@ public class CommandRules {
                 : technologies.contains(SUBSPACE_COMMUNICATIONS) ? 2
                 : technologies.contains(TACHYON_COMMUNICATIONS) ? 1 : 0;
         return capacity(colonies, race) + Math.max(0, bases) * perBase;
+    }
+
+    /** Способность лидера «Штабист» (Operations) — {@link #capacity(Integer, RaceEffects, Integer, java.util.Set, Integer)}. */
+    public static final String OPERATIONS = "OPERATIONS";
+
+    /**
+     * Запас со связью и штабистами — п. 6, п. 8 (перенос MOO II, 22.10.2026): лидер со способностью Operations
+     * прибавляет империи командные очки по своему числу (растёт со званием). Работает и из резерва офицеров, как в
+     * оригинале, — способность «ALWAYS» в справочнике лидеров.
+     *
+     * @param officers сумма способности Operations нанятых лидеров ({@link LeaderBonusService.Bonuses#empireValue})
+     */
+    public Integer capacity(Integer colonies, RaceEffects race, Integer bases, java.util.Set<String> technologies,
+                            Integer officers) {
+        return capacity(colonies, race, bases, technologies) + Math.max(0, officers);
     }
 
     /**

@@ -58,6 +58,11 @@ class MailServiceTest {
         }
     }
 
+    /** Проверка почты без почтового сервера: в этих тестах она молчит и в сеть не ходит. */
+    private MailHealth idle() {
+        return new MailHealth(provider(null), "");
+    }
+
     private ObjectProvider<JavaMailSender> provider(JavaMailSender sender) {
         return new ObjectProvider<>() {
             @Override
@@ -86,7 +91,7 @@ class MailServiceTest {
     @DisplayName("Письмо уходит на SMTP: кириллица в теме, обе части и ссылка внутри")
     void sendsRealLetter() throws Exception {
         CapturingSender sender = new CapturingSender();
-        MailService mail = new MailService(provider(sender), properties, messages, "smtp.example.test", "");
+        MailService mail = new MailService(provider(sender), properties, messages, "smtp.example.test", "", idle());
         String link = "http://localhost:5173/?confirm=abc123";
 
         assertTrue(mail.sendsForReal());
@@ -126,7 +131,7 @@ class MailServiceTest {
     void englishLetterForEnglishRequest() throws Exception {
         LocaleContextHolder.setLocale(Locale.ENGLISH);
         CapturingSender sender = new CapturingSender();
-        MailService mail = new MailService(provider(sender), properties, messages, "smtp.example.test", "");
+        MailService mail = new MailService(provider(sender), properties, messages, "smtp.example.test", "", idle());
 
         mail.sendConfirmation("player@example.test", "Player", "http://localhost:5173/?confirm=abc123");
 
@@ -152,7 +157,7 @@ class MailServiceTest {
     void senderIsTheSmtpMailbox() throws Exception {
         CapturingSender sender = new CapturingSender();
         MailService mail = new MailService(
-                provider(sender), properties, messages, "smtp.gmail.com", "igrok@gmail.com");
+                provider(sender), properties, messages, "smtp.gmail.com", "igrok@gmail.com", idle());
 
         assertEquals("igrok@gmail.com", mail.sender(),
                 "почтовые службы разрешают писать только от того адреса, которым вошли");
@@ -165,7 +170,7 @@ class MailServiceTest {
     @DisplayName("Без имени пользователя отправитель берётся из настройки")
     void senderFallsBackToSettings() {
         MailService mail = new MailService(
-                provider(new CapturingSender()), properties, messages, "relay.local", "");
+                provider(new CapturingSender()), properties, messages, "relay.local", "", idle());
 
         assertEquals("sddnw@example.test", mail.sender(),
                 "открытый релей внутри сети имени пользователя не спрашивает");
@@ -180,7 +185,7 @@ class MailServiceTest {
                 throw new MailSendException("почтовый сервер отверг письмо");
             }
         };
-        MailService mail = new MailService(provider(broken), properties, messages, "smtp.example.test", "");
+        MailService mail = new MailService(provider(broken), properties, messages, "smtp.example.test", "", idle());
 
         assertThrows(MailService.MailDeliveryException.class,
                 () -> mail.sendConfirmation("igrok@example.test", "Игрок", "http://localhost/?confirm=x"),
@@ -192,7 +197,7 @@ class MailServiceTest {
     void withoutSmtpLetterGoesToOutbox(@org.junit.jupiter.api.io.TempDir Path outbox) {
         AuthProperties local = new AuthProperties("admin", "admin.txt", 30, 48,
                 "sddnw@example.test", "http://localhost:5173", outbox.toString(), 5, 20, 15, 5, 10, Boolean.TRUE);
-        MailService mail = new MailService(provider(new JavaMailSenderImpl()), local, messages, "", "");
+        MailService mail = new MailService(provider(new JavaMailSenderImpl()), local, messages, "", "", idle());
 
         assertEquals(Boolean.FALSE, mail.sendsForReal());
         mail.sendConfirmation("igrok@example.test", "Игрок", "http://localhost:5173/?confirm=abc123");

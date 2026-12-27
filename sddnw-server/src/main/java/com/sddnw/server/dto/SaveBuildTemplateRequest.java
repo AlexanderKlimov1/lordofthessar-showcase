@@ -15,6 +15,8 @@ import java.util.UUID;
  * @param tier     стадия развития: 1…9, назначает игрок
  * @param projects коды проектов по порядку; длиннее очереди шаблон заводить можно —
  *                 закладывается он настолько, насколько в очередь влезет
+ * @param defaultFor для каких новых колоний шаблон — порядок по умолчанию ({@code ColonyAcquisition});
+ *                 пусто — не трогать прежнее (старый клиент поля не знает)
  */
 public record SaveBuildTemplateRequest(
         UUID id,
@@ -28,6 +30,9 @@ public record SaveBuildTemplateRequest(
         Integer tier,
 
         @Size(max = 20)
-        List<String> projects
+        List<String> projects,
+
+        @Size(max = 3)
+        List<String> defaultFor
 ) {
 }

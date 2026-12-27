@@ -251,7 +251,8 @@ class HomeworldAllocatorTest {
         PlanetEntity bigWorld = homeworld(bigHome);
         assertThat(bigWorld.getPlanetSize().ordinal())
                 .isEqualTo(plainWorld.getPlanetSize().ordinal() + 1);
-        assertThat(bigWorld.getMinerals()).isNotEqualTo(plainWorld.getMinerals());
+        // «Богатый мир» — именно Rich, а не Ultra rich (баг хозяина проекта 24.10.2026: уровни стояли не по порядку).
+        assertThat(bigWorld.getMinerals()).isEqualTo(MineralRichness.RICH);
         assertThat(plainWorld.getMinerals()).isEqualTo(MineralRichness.AVERAGE);
     }
 

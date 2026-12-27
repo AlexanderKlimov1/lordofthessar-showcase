@@ -44,7 +44,10 @@ export function EncounterDialog({ encounter }: { encounter: Encounter }) {
   const setMap = useGameStore((state) => state.setMap);
   const espionage = useGameStore((state) => state.espionage);
 
-  const [auto, setAuto] = useState(true);
+  // По умолчанию — тактический бой, как в оригинале (настройка TACTICAL COMBAT включена): «атаковать»
+  // открывает поле. Прежде галочка «авто» стояла сама, и нападение молча уходило в формулу —
+  // игрок выбирал бой и видел только итог (15.10.2026, жалоба хозяина проекта).
+  const [auto, setAuto] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [postponed, setPostponed] = useState(false);
@@ -116,6 +119,9 @@ export function EncounterDialog({ encounter }: { encounter: Encounter }) {
         <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-11">
           <Line label={t('encounter.yourFleet')} value={tf('encounter.ships', { n: <Figure accent="value">{encounter.yourShips}</Figure> })} />
           <Line label={t('encounter.theirFleet')} value={tf('encounter.ships', { n: <Figure accent="value">{encounter.opponentShips}</Figure> })} />
+          {encounter.opponentDefences && encounter.opponentDefences.length > 0 ? (
+            <Line label={t('encounter.theirDefence')} value={encounter.opponentDefences.join(' · ')} />
+          ) : null}
           <Line label={t('encounter.yourInitiative')} value={<Figure accent="value">{encounter.yourInitiative}</Figure>} />
           <Line label={t('encounter.theirInitiative')} value={<Figure accent="value">{encounter.opponentInitiative}</Figure>} />
           {/*

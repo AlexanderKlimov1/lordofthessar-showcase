@@ -45,6 +45,7 @@ export function ColonyBuildings({ planet, colony, own, governor }: {
   const game = useGameStore((state) => state.game);
   const credentials = useGameStore((state) => state.credentials);
   const updatePlanet = useGameStore((state) => state.updatePlanet);
+  const setLobby = useGameStore((state) => state.setLobby);
 
   const [selling, setSelling] = useState<{ building: ColonyProject; at: { x: number; y: number } } | null>(null);
   const [hovered, setHovered] = useState<ColonyProject | null>(null);
@@ -88,6 +89,9 @@ export function ColonyBuildings({ planet, colony, own, governor }: {
         setDropped(before && updated.colony ? lostProjects(before, updated.colony) : []);
         setSelling(null);
         setHovered(null);
+        // Выручка ложится в казну сразу (`ColonyService.sellBuilding`), а казну показывают игроки партии —
+        // перечитываем их, иначе она обновлялась бы только со следующим ходом (баг хозяина проекта 24.10.2026).
+        return gameApi.getGame(game.id).then((details) => setLobby(details.game, details.players));
       })
       .catch((failure: Error) => setError(failure.message))
       .finally(() => setSaving(false));
@@ -181,7 +185,7 @@ export function ColonyBuildings({ planet, colony, own, governor }: {
 function lostProjects(before: Colony, after: Colony): string[] {
   const lost = new Set<string>();
   if (before.projectCode && before.projectCode !== after.projectCode
-      && after.projectCode === 'TRADE_GOODS' && before.projectName) {
+      && (after.projectCode === 'TRADE_GOODS' || after.projectCode === 'STORAGE') && before.projectName) {
     lost.add(before.projectName);
   }
   const left = new Map<string, number>();

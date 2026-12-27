@@ -14,6 +14,7 @@ import { t, tf, useT, type Key } from '../../i18n';
 import { Figure, TurnsFigure } from '../Figure';
 import { figureLabelClass } from '../accent';
 import { ActionError } from '../feedback/ActionError';
+import { hoverOnly } from '../touch';
 
 /**
  * Сцена «Постройки колонии» — п. 10, окном стройки MOO II во весь экран.
@@ -72,6 +73,7 @@ export function ColonyBuildScreen({
   onDropCurrent,
   onMove,
   onBuy,
+  onTemplate,
   onClose,
 }: {
   planet: Planet;
@@ -93,6 +95,8 @@ export function ColonyBuildScreen({
   onMove: (index: number, toIndex: number) => void;
   /** Выкупить текущую стройку — п. 10: монетка у верхней строки очереди. */
   onBuy: () => void;
+  /** Заложить сохранённый порядок стройки (21.10.2026): окно выбора рисует `ColonyBuild`. */
+  onTemplate: () => void;
   onClose: () => void;
 }) {
   const credits = useGameStore((state) => selectSelf(state)?.credits ?? 0);
@@ -115,6 +119,8 @@ export function ColonyBuildScreen({
   const [picking, setPicking] = useState(false);
   /** Выбранная строка очереди: её убирает клавиша D. */
   const [selectedQueue, setSelectedQueue] = useState<number | null>(null);
+  const [pickedProject, setPickedProject] = useState<ColonyProject | null>(null);
+  const [hovered, setHovered] = useState<ColonyProject | null>(null);
   const designing = designSlot !== null;
   useT();
   const advice = useAdvice();
@@ -164,8 +170,15 @@ export function ColonyBuildScreen({
     .map((code) => byCode.get(code))
     .filter((project): project is NonNullable<typeof project> => !!project);
 
+  // Выбранное помнится САМИМ проектом, а не только кодом (15.10.2026, жалоба хозяина проекта): щелчок ставит здание
+  // в очередь, а список доступного поставленное в очередь убирает — по одному коду выбранное пропадало, и поле
+  // описания откатывалось на первое здание списка, то есть рассказывало не о том, что выбрали.
   const selected =
-    (selectedCode === null ? null : byCode.get(selectedCode) ?? null) ?? planetside[0] ?? null;
+    (selectedCode === null ? null : byCode.get(selectedCode)
+      ?? (pickedProject?.code === selectedCode ? pickedProject : null)) ?? planetside[0] ?? null;
+  // Средние сегменты — название, числа и описание — показывают то, на что смотрят: строку под курсором, а без
+  // наведения выбранное. Так о здании читают ДО того, как поставить его в очередь, — как на экране исследований.
+  const shown = hovered ?? selected;
 
   // R — повтор очереди, D — убрать выбранную строку. Окно стройки полноэкранное и
   // открыто поверх всего, поэтому клавиатура принадлежит ему целиком; пока ждут выбора
@@ -176,7 +189,7 @@ export function ColonyBuildScreen({
     onDelete: () => {
       // Текущую стройку D снимает так же, как крестик в её строке (09.10.2026).
       if (selectedQueue === CURRENT) {
-        if (colony.projectCode && !(colony.projectCode === 'TRADE_GOODS' && colony.queue.length === 0)) {
+        if (colony.projectCode && !(colony.projectCode === 'STORAGE' && colony.queue.length === 0)) {
           onDropCurrent();
         }
         setSelectedQueue(null);
@@ -233,6 +246,7 @@ export function ColonyBuildScreen({
    */
   const pick = (project: ColonyProject) => {
     setSelectedCode(project.code);
+    setPickedProject(project);
     if (saving) {
       return;
     }
@@ -255,6 +269,8 @@ export function ColonyBuildScreen({
 
   return (
     <div
+      // Окно стройки открыто — указке обучения (26.10.2026).
+      data-build-screen
       /*
         Пока ждут выбора цели дизайна, указатель по всему окну — прицел: в оригинале
         DESIGN именно меняет курсор, а не открывает список (п. 8).
@@ -290,6 +306,7 @@ export function ColonyBuildScreen({
             selectedCode={selected?.code ?? null}
             currentCode={colony.projectCode}
             onPick={pick}
+            onHover={setHovered}
           />
         </Panel>
 
@@ -302,31 +319,31 @@ export function ColonyBuildScreen({
               появлением картинок останется заменить содержимое.
             */}
             <div className="flex h-[7.5rem] items-center justify-center border border-space-700 bg-space-900/60 p-2 text-center text-19 leading-tight text-ink-soft">
-              {selected?.name ?? '—'}
+              {shown?.name ?? '—'}
             </div>
 
-            <Panel title={selected?.name ?? t('buildScreen.nothingSelected')}>
-              {selected ? (
+            <Panel title={shown?.name ?? t('buildScreen.nothingSelected')}>
+              {shown ? (
                 <dl className={'grid grid-cols-[11rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-0.5 '
                   + figureLabelClass('value')}>
                   <dt>{t('buildScreen.cost')}</dt>
                   <dd>
-                    {selected.cost === undefined ? t('build.endless') : tf('buildScreen.units', { n: <Figure accent="value">{selected.cost}</Figure> })}
+                    {shown.cost === undefined ? t('build.endless') : tf('buildScreen.units', { n: <Figure accent="value">{shown.cost}</Figure> })}
                   </dd>
                   <dt>{t('buildScreen.upkeep')}</dt>
                   <dd>
-                    {selected.upkeep > 0 ? tf('buildScreen.upkeep.value', { n: <Figure accent="value">{selected.upkeep}</Figure> }) : t('common.none')}
+                    {shown.upkeep > 0 ? tf('buildScreen.upkeep.value', { n: <Figure accent="value">{shown.upkeep}</Figure> }) : t('common.none')}
                   </dd>
                   <dt>{t('buildScreen.time')}</dt>
-                  <dd>{buildTime(colony, selected)}</dd>
+                  <dd>{buildTime(colony, shown)}</dd>
                   {/* Окупаемость на ЭТОЙ колонии — пункт 122; без неё — ради чего строят. */}
-                  {selected.paybackTurns !== undefined || selected.purpose ? (
+                  {shown.paybackTurns !== undefined || shown.purpose ? (
                     <>
                       <dt>{t('buildScreen.payback')}</dt>
                       <dd>
-                        {selected.paybackTurns !== undefined
-                          ? tf('buildScreen.payback.turns', { n: <Figure accent="value">{selected.paybackTurns}</Figure> })
-                          : t(`buildScreen.purpose.${selected.purpose}` as Key)}
+                        {shown.paybackTurns !== undefined
+                          ? tf('buildScreen.payback.turns', { n: <Figure accent="value">{shown.paybackTurns}</Figure> })
+                          : t(`buildScreen.purpose.${shown.purpose}` as Key)}
                       </dd>
                     </>
                   ) : null}
@@ -337,7 +354,7 @@ export function ColonyBuildScreen({
 
           <Panel title={t('buildScreen.description')} className="min-h-0">
             <p className="text-20 leading-relaxed text-ink-soft">
-              {selected?.description ?? t('buildScreen.description.empty')}
+              {shown?.description ?? t('buildScreen.description.empty')}
             </p>
           </Panel>
         </div>
@@ -349,6 +366,7 @@ export function ColonyBuildScreen({
             selectedCode={selected?.code ?? null}
             currentCode={colony.projectCode}
             onPick={pick}
+            onHover={setHovered}
           />
 
           {/*
@@ -395,6 +413,8 @@ export function ColonyBuildScreen({
                 <li key={design.id}>
                   <button
                     type="button"
+                    // Корабль, который можно заложить, — указке обучения (26.10.2026).
+                    data-tutorial={project !== null && !picking ? 'build-ship' : undefined}
                     className={
                       'block w-full truncate px-1 py-0.5 text-left text-20 '
                       + (picking
@@ -457,6 +477,15 @@ export function ColonyBuildScreen({
             >
               {picking ? t('buildScreen.design.picking') : t('buildScreen.design')}
             </button>
+            {/* Порядок стройки — шаблон записи в очередь этой колонии (21.10.2026, решение хозяина проекта). */}
+            <button
+              type="button"
+              className="link-quiet block w-full truncate px-1 py-0.5 text-left text-20"
+              title={t('build.template.hint')}
+              onClick={onTemplate}
+            >
+              {t('build.template')}
+            </button>
           </div>
 
           {spy ? (
@@ -466,6 +495,7 @@ export function ColonyBuildScreen({
                 selectedCode={selected?.code ?? null}
                 currentCode={colony.projectCode}
                 onPick={pick}
+            onHover={setHovered}
               />
             </div>
           ) : null}
@@ -515,6 +545,7 @@ export function ColonyBuildScreen({
                 return;
               }
               setSelectedCode(project.code);
+              setPickedProject(project);
               if (place === 'current') {
                 onChoose(project, true);
               } else if (typeof place === 'number') {
@@ -554,7 +585,7 @@ export function ColonyBuildScreen({
 
 
 /** Улетающее с планеты: корабли, грузовики и шпион — им место в правой колонке. */
-const isSpace = (code: string): boolean =>
+export const isSpace = (code: string): boolean =>
   code.startsWith('SHIP') || code === 'FREIGHTER' || code === 'SPY'
   || code === 'COLONY_SHIP' || code === 'OUTPOST_SHIP' || code === 'TRANSPORT';
 
@@ -576,7 +607,7 @@ const buildTime = (colony: Colony, project: ColonyProject): ReactNode => {
 };
 
 /** Сегмент сцены: рамка с подписью — их в оригинале семь, и все одинаковые. */
-function Panel({
+export function Panel({
   title,
   className,
   children,
@@ -602,16 +633,19 @@ function Panel({
  * одно движение на оба дела (п. 10). Двойного щелчка у строки нет: он успевал бы сработать
  * первым щелчком и сделал бы заодно второе, другое дело.
  */
-function ProjectList({
+export function ProjectList({
   projects,
   selectedCode,
   currentCode,
   onPick,
+  onHover,
 }: {
   projects: ColonyProject[];
   selectedCode: string | null;
   currentCode?: string;
   onPick: (project: ColonyProject) => void;
+  /** Строка под курсором — её описание встаёт в средние сегменты; пусто — курсор ушёл. */
+  onHover?: (project: ColonyProject | null) => void;
 }) {
   return (
     <ul className="flex flex-col">
@@ -634,6 +668,10 @@ function ProjectList({
             }
             title={t('buildScreen.pick.title')}
             onClick={() => onPick(project)}
+            onMouseEnter={hoverOnly(() => onHover?.(project))}
+            onMouseLeave={hoverOnly(() => onHover?.(null))}
+            onFocus={hoverOnly(() => onHover?.(project))}
+            onBlur={hoverOnly(() => onHover?.(null))}
           >
             <span className="flex items-baseline justify-between gap-2">
               <span className="truncate">

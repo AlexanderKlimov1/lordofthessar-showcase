@@ -7,7 +7,7 @@ import org.springframework.stereotype.Service;
  * Числовые правила лидеров — п. 6. Правятся только здесь.
  * <p>
  * <b>Что взято у оригинала дословно</b> (StrategyWiki, Hiring Leaders): по четыре места
- * на каждый род лидеров; предложение ждёт решения тридцать ходов; нанятый лидер получает
+ * на каждый род лидеров; нанятый лидер получает
  * очко опыта за ход, даже сидя без назначения; отказанный уходит к другим, поднявшись на
  * звание; лидеры появляются примерно в порядке званий — магистратов раньше сотого хода не
  * ждут; способность «Знаменитость» удешевляет наём и жалованье остальных, и из нескольких
@@ -33,8 +33,19 @@ public class LeaderRules {
     /** Мест под лидеров каждого рода — как в оригинале, по четыре. */
     public static final int SLOTS_PER_KIND = 4;
 
-    /** Сколько ходов предложение ждёт решения игрока. */
+    /**
+     * Сколько ходов предложение ждёт решения игрока — тридцать, как в оригинале. С 07.12.2026 (решение хозяина
+     * проекта) срок отсчитывается от появления и не зависит от ответа игрока: отказ больше не прогоняет лидера,
+     * так что предложение живёт свой срок целиком, и брать его — из оригинала.
+     */
     public static final int OFFER_LIFETIME_TURNS = 30;
+
+    /**
+     * ПРЕДЛАГАЮТ ПО КАРМАНУ — отступление от оригинала (решение хозяина проекта 23.10.2026): на сотом ходу лидер
+     * за 1000 gc при доходе 15–20 gc в ход — не предложение, а насмешка, его не нанять, пока он ждёт. Приходит
+     * только тот, на кого казна плюс доход за столько ходов («за 15–20 ходов максимум») уже наберётся.
+     */
+    public static final int AFFORD_TURNS = 20;
 
     /** Очков опыта за ход службы: нанятый растёт, даже сидя в резерве. */
     public static final int EXPERIENCE_PER_TURN = 1;
@@ -56,18 +67,75 @@ public class LeaderRules {
     private static final double REPULSIVE_COST = 1.5;
     private static final double CHARISMATIC_COST = 0.5;
 
-    /** Основа цены найма: за каждое звание лидера. */
-    private static final int COST_PER_RANK = 150;
+    /**
+     * ЦЕНА НАЙМА — как в оригинале (25.10.2026, сверка хозяина проекта: «лидеры стоят слишком дорого»). MOO II, патч
+     * 1.50, руководство («Leaders Skill Cost») и {@code skill_cost} config.json: цена способности — её число × 10 gc за
+     * каждое звание («assassin… 20 BC for a Level 1 leader… 40 BC for a L2»), выдающаяся способность ({@code skill2})
+     * — вдвое; «Богач» удваивает цену всех способностей лидера; технология в приданое — 10 / 30 / 40 gc по цене в
+     * очках (меньше 1000, меньше 5000, больше), тоже за каждое звание. Прежняя реконструкция (150 за звание, 50 за
+     * способность, 150 за технологию) делала лидера первого звания впятеро дороже оригинала.
+     */
+    private static final java.util.Map<String, Integer> SKILL_COST = java.util.Map.ofEntries(
+            java.util.Map.entry("ASSASSIN", 2), java.util.Map.entry("DIPLOMAT", 1),
+            java.util.Map.entry("ENGINEER", 3), java.util.Map.entry("ENVIRONMENTALIST", 2),
+            java.util.Map.entry("FAMOUS", 2), java.util.Map.entry("FARMING", 3),
+            java.util.Map.entry("FIGHTER_PILOT", 3), java.util.Map.entry("FINANCIAL", 3),
+            java.util.Map.entry("GALACTIC_LORE", 2), java.util.Map.entry("HELMSMAN", 4),
+            java.util.Map.entry("INSTRUCTOR", 1), java.util.Map.entry("LABOR", 3),
+            java.util.Map.entry("MEDICINE", 2), java.util.Map.entry("MEGAWEALTH", 1),
+            java.util.Map.entry("NAVIGATOR", 1), java.util.Map.entry("OPERATIONS", 2),
+            java.util.Map.entry("ORDNANCE", 3), java.util.Map.entry("RESEARCHER", 2),
+            java.util.Map.entry("SCIENCE", 3), java.util.Map.entry("SECURITY", 1),
+            java.util.Map.entry("SPIRITUAL", 4), java.util.Map.entry("SPY_MASTER", 3),
+            java.util.Map.entry("TACTICS", 2), java.util.Map.entry("TELEPATH", 2),
+            java.util.Map.entry("TRADER", 2), java.util.Map.entry("WEAPONRY", 3));
 
-    /** Прибавка к цене за каждую способность и за каждую принесённую технологию. */
-    private static final int COST_PER_SKILL = 50;
-    private static final int COST_PER_TECH = 150;
+    /** Командос стоит по-разному у колониального и корабельного лидера ({@code skill_cost_commando}: 1 и 3). */
+    private static final int COMMANDO_COLONY_COST = 1;
+    private static final int COMMANDO_SHIP_COST = 3;
+
+    /**
+     * Прирост способности за уровень у ОБЫЧНОЙ её степени — по справочнику лидеров (StrategyWiki): выдающаяся растёт в
+     * полтора раза быстрее (рабочий 10 и 15, оружейник 5 и 7,5), по этому и отличается — отдельного признака в
+     * справочнике нет.
+     */
+    private static final java.util.Map<String, Double> NORMAL_PER_LEVEL = java.util.Map.ofEntries(
+            java.util.Map.entry("ASSASSIN", 2.0), java.util.Map.entry("COMMANDO", 2.0),
+            java.util.Map.entry("DIPLOMAT", 10.0), java.util.Map.entry("ENGINEER", 2.0),
+            java.util.Map.entry("ENVIRONMENTALIST", 10.0), java.util.Map.entry("FAMOUS", 60.0),
+            java.util.Map.entry("FARMING", 10.0), java.util.Map.entry("FIGHTER_PILOT", 5.0),
+            java.util.Map.entry("FINANCIAL", 10.0), java.util.Map.entry("GALACTIC_LORE", 7.5),
+            java.util.Map.entry("HELMSMAN", 5.0), java.util.Map.entry("INSTRUCTOR", 1.0),
+            java.util.Map.entry("LABOR", 10.0), java.util.Map.entry("MEDICINE", 10.0),
+            java.util.Map.entry("MEGAWEALTH", 0.0), java.util.Map.entry("NAVIGATOR", 0.5),
+            java.util.Map.entry("OPERATIONS", 2.0), java.util.Map.entry("ORDNANCE", 5.0),
+            java.util.Map.entry("RESEARCHER", 5.0), java.util.Map.entry("SCIENCE", 10.0),
+            java.util.Map.entry("SECURITY", 2.0), java.util.Map.entry("SPIRITUAL", 5.0),
+            java.util.Map.entry("SPY_MASTER", 2.0), java.util.Map.entry("TACTICS", 6.0),
+            java.util.Map.entry("TELEPATH", 2.0), java.util.Map.entry("TRADER", 10.0),
+            java.util.Map.entry("WEAPONRY", 5.0));
+
+    /** Число способности у лидера со случайным набором — средняя цена способности оригинала. */
+    private static final int RANDOM_SKILL_COST = 2;
+
+    /** Ниже этой цены наём не опускается и со скидкой «Знаменитости»: даром не служит никто. */
+    private static final int MIN_HIRE_COST = 10;
 
     /** Жалованье — двадцатая часть цены найма за ход. */
     private static final int SALARY_DIVISOR = 20;
 
     /** Сколько кредитов за ход приносит «Богач» — число оригинала. */
     public static final int MEGAWEALTH_CREDITS = 10;
+
+    /**
+     * Наберёт ли игрок на наём, пока лидер ждёт: казна плюс доход за {@link #AFFORD_TURNS} ходов. Долг и убыток
+     * считаются нулём — у разорённой империи предложений нет, пока она не встанет на ноги.
+     *
+     * @param income чистый доход за ход: колонии минус жалованье уже нанятых
+     */
+    public Boolean affordable(Integer cost, Integer credits, Integer income) {
+        return cost <= Math.max(0, credits) + Math.max(0, income) * AFFORD_TURNS;
+    }
 
     /**
      * Вероятность, что в этот ход появится новый лидер, — в процентах.
@@ -93,19 +161,49 @@ public class LeaderRules {
      */
     public Integer hireCost(Leader leader, Integer rankIndex, Integer famousDiscount,
                             Boolean repulsive, Boolean charismatic) {
-        int skills = leader.skills().isEmpty() ? leader.randomSkills() : leader.skills().size();
-        double cost = (double) COST_PER_RANK * (rankIndex + 1)
-                + (double) COST_PER_SKILL * skills
-                + (double) COST_PER_TECH * leader.techs().size();
+        return hireCost(leader, rankIndex, famousDiscount, repulsive, charismatic, java.util.List.of());
+    }
+
+    /**
+     * Цена найма по правилу оригинала (см. {@link #SKILL_COST}).
+     *
+     * @param techLevelCosts цена в очках исследований каждой технологии, которую лидер приносит
+     */
+    public Integer hireCost(Leader leader, Integer rankIndex, Integer famousDiscount,
+                            Boolean repulsive, Boolean charismatic, java.util.List<Integer> techLevelCosts) {
+        int level = rankIndex + 1;
+        int skills = 0;
+        if (leader.skills().isEmpty()) {
+            skills = RANDOM_SKILL_COST * Math.max(0, leader.randomSkills() == null ? 0 : leader.randomSkills());
+        }
+        for (Leader.LeaderSkill skill : leader.skills()) {
+            int base = "COMMANDO".equals(skill.ability())
+                    ? (leader.kind() == com.sddnw.server.domain.enums.LeaderKind.SHIP ? COMMANDO_SHIP_COST
+                            : COMMANDO_COLONY_COST)
+                    : SKILL_COST.getOrDefault(skill.ability(), RANDOM_SKILL_COST);
+            double normal = NORMAL_PER_LEVEL.getOrDefault(skill.ability(), 0.0);
+            boolean superior = Math.abs(skill.perLevel() == null ? 0 : skill.perLevel()) > Math.abs(normal) + 1e-9;
+            skills += superior ? 2 * base : base;
+        }
+        if (Boolean.TRUE.equals(leader.has("MEGAWEALTH"))) {
+            skills *= 2;
+        }
+        int techs = 0;
+        for (Integer points : techLevelCosts) {
+            techs += points == null || points < 1000 ? 1 : points < 5000 ? 3 : 4;
+        }
+        // Технологий, о цене которых не сказали, — по самой дешёвой ступени.
+        techs += Math.max(0, leader.techs().size() - techLevelCosts.size());
+        double cost = 10.0 * level * (skills + techs);
         if (Boolean.TRUE.equals(repulsive)) {
             cost *= REPULSIVE_COST;
         }
         if (Boolean.TRUE.equals(charismatic)) {
             cost *= CHARISMATIC_COST;
         }
-        // Скидка знаменитости вычитается последней и не уводит цену ниже нуля: даром
+        // Скидка знаменитости вычитается последней и не уводит цену ниже MIN_HIRE_COST: даром
         // лидеры не служат даже у самой прославленной империи.
-        return Math.max(0, (int) Math.round(cost) - famousDiscount);
+        return Math.max(MIN_HIRE_COST, (int) Math.round(cost) - famousDiscount);
     }
 
     /**

@@ -93,7 +93,8 @@ public class GameMapper {
                 game.winners().size() > 1 ? game.winners().subList(1, game.winners().size()) : null,
                 game.getPlayedOn(),
                 game.getAiSkill(),
-                game.getPeacefulAi());
+                game.getPeacefulAi(),
+                game.getRestored());
     }
 
     public GameDetailsDto toDetails(GameEntity game, List<PlayerEntity> players, Map<String, String> raceNames) {
@@ -106,22 +107,37 @@ public class GameMapper {
                 ? presence.takeoverSeconds(game, players, java.time.OffsetDateTime.now())
                 : Map.of();
         // Был ли у империи хоть один лидер — предложенный или нанятый (пункт 27): одной выборкой на состав.
-        java.util.Set<UUID> withLeaders = leaders == null ? java.util.Set.of()
-                : leaders.findAllByPlayerIdIn(players.stream().map(PlayerEntity::getId).toList()).stream()
-                        .map(com.sddnw.server.domain.entity.PlayerLeaderEntity::getPlayerId)
-                        .collect(java.util.stream.Collectors.toSet());
+        // Она же даёт ЖАЛОВАНЬЕ за ход (п. 6, 21.12.2026): казна на карте и бюджет «Инфо»
+        // показывают доход империи уже за вычетом платы лидерам, а формула — одна, в
+        // {@code LeaderService.salaryOf}, чтобы копии не разъехались.
+        Map<UUID, List<com.sddnw.server.domain.entity.PlayerLeaderEntity>> leaderRows =
+                leaders == null ? Map.of()
+                        : leaders.findAllByPlayerIdIn(players.stream().map(PlayerEntity::getId).toList())
+                                .stream()
+                                .collect(java.util.stream.Collectors.groupingBy(
+                                        com.sddnw.server.domain.entity.PlayerLeaderEntity::getPlayerId));
+        java.util.Set<UUID> withLeaders = leaderRows.keySet();
+        Map<UUID, Integer> salaries = leaderService == null ? Map.of()
+                : leaderRows.entrySet().stream()
+                        .collect(java.util.stream.Collectors.toMap(Map.Entry::getKey,
+                                entry -> leaderService.salaryOf(entry.getValue())));
         // Знак раннего доступа (пункт 147) — одной выборкой на состав.
         Set<UUID> early = earlyBirds == null ? Set.of()
                 : earlyBirds.among(players.stream().map(PlayerEntity::getAccountId).toList());
         // Знак спутника (пункты 50, 174) — тоже одной выборкой на состав.
         Map<UUID, Integer> companionsBy = companions == null ? Map.of()
                 : companions.count(players.stream().map(PlayerEntity::getAccountId).toList());
+        // Знак ступени доступа (ролевая модель, 25.10.2026) — тоже одной выборкой на состав.
+        Map<UUID, com.sddnw.server.domain.enums.AccessTier> tiers = accountService == null ? Map.of()
+                : accountService.tiersOf(players.stream().map(PlayerEntity::getAccountId).toList());
         return new GameDetailsDto(
                 toSummary(game, players),
                 players.stream().map(player -> toPlayer(player, raceNames, reserved, takeover,
                         withLeaders.contains(player.getId()),
                         player.getAccountId() != null && early.contains(player.getAccountId()),
-                        player.getAccountId() == null ? 0 : companionsBy.getOrDefault(player.getAccountId(), 0))).toList());
+                        player.getAccountId() == null ? 0 : companionsBy.getOrDefault(player.getAccountId(), 0),
+                        tierOf(tiers, player),
+                        salaries.getOrDefault(player.getId(), 0))).toList());
     }
 
     public PlayerDto toPlayer(PlayerEntity player, Map<String, String> raceNames) {
@@ -130,8 +146,25 @@ public class GameMapper {
                 player.getAccountId() != null && earlyBirds != null
                         && !earlyBirds.among(List.of(player.getAccountId())).isEmpty(),
                 player.getAccountId() == null || companions == null ? 0
-                        : companions.count(List.of(player.getAccountId())).getOrDefault(player.getAccountId(), 0));
+                        : companions.count(List.of(player.getAccountId())).getOrDefault(player.getAccountId(), 0),
+                player.getAccountId() == null || accountService == null ? null
+                        : tierOf(accountService.tiersOf(List.of(player.getAccountId())), player),
+                leaders == null || leaderService == null ? 0
+                        : leaderService.salaryOf(leaders.findAllByPlayerId(player.getId())));
     }
+
+    /** Ступень записи за империей; у ИИ и у империи без записи — пусто. */
+    private static String tierOf(Map<UUID, com.sddnw.server.domain.enums.AccessTier> tiers, PlayerEntity player) {
+        if (player.getPlayerType() != PlayerType.HUMAN || player.getAccountId() == null) {
+            return null;
+        }
+        com.sddnw.server.domain.enums.AccessTier tier = tiers.get(player.getAccountId());
+        return tier == null ? null : tier.name();
+    }
+
+    /** Ступени записей (ролевая модель, 25.10.2026); необязательны — тестам без учётных записей не нужны. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AccountService accountService;
 
     /** Знак спутника (пункты 50, 174); необязателен. */
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -141,9 +174,14 @@ public class GameMapper {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private EarlyBirdService earlyBirds;
 
+    /** Счёт жалованья лидеров (п. 6, 21.12.2026); необязателен — тестам без лидеров не нужен. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private LeaderService leaderService;
+
     private PlayerDto toPlayer(PlayerEntity player, Map<String, String> raceNames,
                                Map<UUID, Integer> reservedFreighters, Map<UUID, Integer> takeover,
-                               Boolean leadersSeen, Boolean earlyBird, Integer companionMarks) {
+                               Boolean leadersSeen, Boolean earlyBird, Integer companionMarks, String tier,
+                               Integer leadersSalary) {
         return new PlayerDto(
                 player.getId(),
                 player.getSlot(),
@@ -169,7 +207,20 @@ public class GameMapper {
                 leadersSeen,
                 earlyBird,
                 companionMarks,
-                player.getMutationPicks());
+                player.getMutationPicks(),
+                tier,
+                // Лобби (20.12.2026): готовность, молчун и сроки вопроса — весь вид лобби в игроке.
+                player.getLobbyReady(),
+                player.getLobbyAfk(),
+                player.getLobbyConfirmAt(),
+                player.getLobbyGraceUntil(),
+                player.getTaxRate(),
+                // Жалованье лидеров за ход (п. 6, 21.12.2026): казна на карте и бюджет «Инфо»
+                // показывают доход уже за его вычетом. 0 — лидеров нет.
+                leadersSalary,
+                // Содержание флота за прошлый ход (п. 14, 21.12.2026): пишется концом хода
+                // (ProductionPhase) — казна на карте и бюджет показывают доход за его вычетом.
+                player.getFleetUpkeep());
     }
 
     /**
@@ -352,9 +403,9 @@ public class GameMapper {
                 planet.getClimate().getPopulationMultiplierPercent(),
                 planet.getClimate().getColonizable(),
                 planet.getClimate().getFoodPerFarmer(),
-                PlanetGravity.of(planet.getPlanetSize(), planet.getHomeworld()).name(),
-                messages.label(PlanetGravity.of(planet.getPlanetSize(), planet.getHomeworld())),
-                PlanetGravity.of(planet.getPlanetSize(), planet.getHomeworld())
+                PlanetGravity.of(planet.getPlanetSize(), planet.getMinerals(), planet.getHomeworld()).name(),
+                messages.label(PlanetGravity.of(planet.getPlanetSize(), planet.getMinerals(), planet.getHomeworld())),
+                PlanetGravity.of(planet.getPlanetSize(), planet.getMinerals(), planet.getHomeworld())
                         .productionPercent(Boolean.FALSE, Boolean.FALSE),
                 planet.getMinerals().name(),
                 planet.getMinerals().getLabel(),
@@ -375,7 +426,9 @@ public class GameMapper {
                         : messages.get("planetFind." + planet.getFind().name() + ".description"),
                 defences,
                 known == null ? null : known.seenTurn(),
-                interdictor(known, context));
+                interdictor(known, context),
+                own ? (owner == null ? List.of() : intelService.defences(context.buildings(planet)))
+                        : known == null ? List.of() : known.defences());
     }
 
     /** Радиус чужого перехватчика по видимым постройкам — п. 8; пусто — его нет. */

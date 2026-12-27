@@ -492,7 +492,9 @@ public class IntelService {
             ranges.put(player.getId(), ScannerTech.bestRange(technologies.getOrDefault(player.getId(), Set.of()),
                     context.game().getGalaxyFeature()));
         }
-        Map<UUID, Set<UUID>> eyes = eyesByAll(context.systems(), empires, fleets, ranges);
+        Map<UUID, Set<UUID>> eyes = new HashMap<>();
+        eyesByAll(context.systems(), empires, fleets, ranges).forEach((id, seen) -> eyes.put(id, new HashSet<>(seen)));
+        firstSight(context, empires, eyes);
 
         Map<String, PlanetIntelEntity> rows = new HashMap<>();
         for (PlanetIntelEntity row : intelRepository.findAllByGameIdOrderByPlayerIdAscPlanetIdAsc(gameId)) {
@@ -541,6 +543,41 @@ public class IntelService {
         }
         refreshMonsters(context, empires, eyes);
         scanForeign(context, empires, fleets, technologies);
+    }
+
+    /**
+     * Первый взгляд на новую знакомую — 22.10.2026, решение хозяина проекта: знакомство идёт по дальности
+     * (п. 15, {@code DiplomacyService.contactByRange}), и раса, с которой познакомились, могла не значиться на карте
+     * вовсе — её ближайшая система разведана раньше, чем там поселились, и память о ней пуста. В ход знакомства
+     * ближайшая к игроку система новой знакомой считается увиденной: её колонии ложатся в память и дальше
+     * стоят на карте под обычным туманом.
+     */
+    private void firstSight(TurnContext context, List<PlayerEntity> empires, Map<UUID, Set<UUID>> eyes) {
+        Map<UUID, Set<UUID>> met = diplomacyService.metThisTurn(
+                empires.stream().map(PlayerEntity::getId).toList(), context.turn());
+        if (met.isEmpty()) {
+            return;
+        }
+        Map<UUID, List<StarSystemEntity>> occupied = new HashMap<>();
+        for (StarSystemEntity system : context.systems()) {
+            system.getPlanets().stream()
+                    .map(PlanetEntity::getOwnerPlayerId)
+                    .filter(java.util.Objects::nonNull)
+                    .distinct()
+                    .forEach(owner -> occupied.computeIfAbsent(owner, key -> new ArrayList<>()).add(system));
+        }
+        met.forEach((playerId, others) -> {
+            List<StarSystemEntity> mine = occupied.getOrDefault(playerId, List.of());
+            for (UUID other : others) {
+                occupied.getOrDefault(other, List.of()).stream()
+                        .min(java.util.Comparator.comparingDouble((StarSystemEntity theirs) -> mine.stream()
+                                        .mapToDouble(own -> Math.hypot(own.getXParsec() - theirs.getXParsec(),
+                                                own.getYParsec() - theirs.getYParsec()))
+                                        .min().orElse(Double.MAX_VALUE))
+                                .thenComparing(StarSystemEntity::getName))
+                        .ifPresent(nearest -> eyes.computeIfAbsent(playerId, key -> new HashSet<>()).add(nearest.getId()));
+            }
+        });
     }
 
     /** Сторожа систем под глазами — правдой в память, как и колонии. */

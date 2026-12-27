@@ -17,11 +17,29 @@ public interface PlayerRepository extends JpaRepository<PlayerEntity, UUID> {
      * их и смотрят часы хода (backlog-promo, пункт 11). Одна выборка на обход, а не на
      * партию: партий без ожидающих большинство, и трогать их незачем.
      */
+    /**
+     * Ход партии каждого из игроков — {@code [id игрока, ход]}: по нему прибавки лидеров знают, добрался ли лидер до места
+     * службы (п. 6, журнал, пункт 34).
+     */
+    @Query("select p.id, p.game.turn from PlayerEntity p where p.id in :ids")
+    List<Object[]> findTurnsByIds(@Param("ids") Collection<UUID> ids);
+
     @Query("select distinct p.game.id from PlayerEntity p "
             + "where p.playerType = com.sddnw.server.domain.enums.PlayerType.HUMAN "
             + "and p.game.status = com.sddnw.server.domain.enums.GameStatus.IN_PROGRESS "
             + "and p.endedTurn >= p.game.turn")
     List<UUID> findGameIdsWithSomebodyWaiting();
+
+    /**
+     * Лобби, где кто-то ещё выбирает империю (20.12.2026): их обходят часы лобби — спросить
+     * засидевшегося, нужно ли ещё время, и пометить молчащего AFK. Одна выборка на обход.
+     */
+    @Query("select distinct p.game.id from PlayerEntity p "
+            + "where p.playerType = com.sddnw.server.domain.enums.PlayerType.HUMAN "
+            + "and p.game.status = com.sddnw.server.domain.enums.GameStatus.LOBBY "
+            + "and (p.lobbyReady is null or p.lobbyReady = false) "
+            + "and (p.lobbyAfk is null or p.lobbyAfk = false)")
+    List<UUID> findLobbyGameIdsChoosing();
 
     /**
      * Места этой учётной записи во всех партиях — «вернуться в партию» (п. 3).

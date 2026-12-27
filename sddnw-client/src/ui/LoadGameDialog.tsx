@@ -6,7 +6,9 @@ import { locale, t, tf, useT } from '../i18n';
 import { Figure } from './Figure';
 import { figureLabelClass } from './accent';
 import { galaxySizeName } from './planetLabels';
+import { useWindowDrag } from './useWindowDrag';
 import { ActionError } from './feedback/ActionError';
+import { canDelete } from '../state/access';
 
 interface LoadGameDialogProps {
   onLoad: (saveId: string) => void;
@@ -43,9 +45,12 @@ export function LoadGameDialog({ onLoad, onImport, onClose }: LoadGameDialogProp
   /** Строка, у которой удаление уже взведено: второе нажатие сотрёт сохранение. */
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Окно тащится за заголовок (21.12.2026, просьба хозяина проекта) — поверх карты галактики.
+  const drag = useWindowDrag();
   useT();
 
-  const admin = readAccount()?.account.role === 'ADMIN';
+  // Удалять сохранения — только роли администратора, не отцу-основателю (25.10.2026).
+  const admin = canDelete();
 
   useEffect(() => {
     let cancelled = false;
@@ -125,9 +130,13 @@ export function LoadGameDialog({ onLoad, onImport, onClose }: LoadGameDialogProp
         aria-modal="true"
         aria-label={t('load.title')}
         className="flex max-h-full w-full max-w-2xl flex-col border border-space-600 bg-space-900 shadow-lg shadow-black/60"
+        style={{ transform: `translate(${drag.offset.x}px, ${drag.offset.y}px)` }}
       >
         <div className="flex items-baseline justify-between border-b border-space-700 px-4 py-2">
-          <div className="panel-title">{t('load.title')}</div>
+          <div className={`panel-title cursor-grab touch-none select-none ${drag.dragging ? 'cursor-grabbing' : ''}`}
+               onPointerDown={drag.onHeaderPointerDown}>
+            {t('load.title')}
+          </div>
           <button type="button" className="link text-xs" onClick={onClose}>
             {t('common.close')}
           </button>

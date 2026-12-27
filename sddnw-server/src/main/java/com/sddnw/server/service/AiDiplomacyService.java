@@ -176,12 +176,19 @@ public class AiDiplomacyService {
     private final PlayerTechnologyRepository playerTechnologyRepository;
     private final ResearchCatalog researchCatalog;
 
+    private final IntelService intelService;
+    private final EncounterService encounterService;
+
     public AiDiplomacyService(DiplomacyRelationRepository relationRepository,
                               DiplomacyService diplomacyService,
                               RaceService raceService,
                               EmpireInfoService empireInfoService,
                               PlayerTechnologyRepository playerTechnologyRepository,
-                              ResearchCatalog researchCatalog) {
+                              ResearchCatalog researchCatalog,
+                              IntelService intelService,
+                              EncounterService encounterService) {
+        this.intelService = intelService;
+        this.encounterService = encounterService;
         this.relationRepository = relationRepository;
         this.diplomacyService = diplomacyService;
         this.raceService = raceService;
@@ -198,6 +205,11 @@ public class AiDiplomacyService {
         // Мощь считается той же мерой, что рисует график окна «Инфо» (п. 11.1): игрок
         // видит на экране ровно то, по чему судит сосед.
         Map<UUID, Integer> might = empireInfoService.mightByPlayer(context);
+        Map<UUID, Integer> fleets = empireInfoService.fleetPowerByPlayer(context);
+        // Память разведки всех империй — одной выборкой: по ней ИИ знает оборону чужих колоний (п. 15).
+        Map<UUID, Map<UUID, IntelService.Known>> memory = intelService.memoryOfGame(context.game().getId());
+        Opposition opposition = (ai, other) -> fleets.getOrDefault(other.getId(), 0)
+                + weakestDefence(ai, other, memory.getOrDefault(ai.getId(), Map.of()));
         // Отношения всех участников — одной выборкой: запрос на каждую империю ИИ стоил
         // семи походов в базу за ход, и каждый сбрасывал туда весь посчитанный ход.
         // Переговоры идут только с теми, с кем знакомство действует (п. 15): на паузе
@@ -279,12 +291,17 @@ public class AiDiplomacyService {
                     technologies.getOrDefault(ai.getId(), Set.of()),
                     technologies.getOrDefault(other.getId(), Set.of()));
 
-            DiplomacyAction action = decide(ai, other, mine, noTalks, theirsRepulsive, might,
+            DiplomacyAction action = decide(ai, other, mine, noTalks, theirsRepulsive, might, fleets, opposition,
                     random, context.turn(), trade, bloc);
             // Тихая галактика (пункт 186): первым войну не начинают и договоров не рвут; войну,
             // объявленную ему, ИИ ведёт как обычно — защищается и отвечает.
             if (Boolean.TRUE.equals(context.game().getPeacefulAi())
                     && (action == DiplomacyAction.DECLARE_WAR || action == DiplomacyAction.BREAK_TREATY)) {
+                action = null;
+            }
+            // Мир, заключённый на этом ходу, этим же ходом не рвут (16.10.2026, баг хозяина проекта).
+            if ((action == DiplomacyAction.DECLARE_WAR || action == DiplomacyAction.BREAK_TREATY)
+                    && Boolean.TRUE.equals(context.madePeace(ai.getId(), other.getId()))) {
                 action = null;
             }
             if (action != null) {
@@ -303,8 +320,9 @@ public class AiDiplomacyService {
     private DiplomacyAction decide(PlayerEntity ai, PlayerEntity other,
                                    DiplomacyRelationEntity mine, Boolean noTalks,
                                    Boolean theirsRepulsive,
-                                   Map<UUID, Integer> might, Random random, Integer turn,
-                                   Exchange trade, Bloc bloc) {
+                                   Map<UUID, Integer> might, Map<UUID, Integer> fleets, Opposition opposition,
+                                   Random random,
+                                   Integer turn, Exchange trade, Bloc bloc) {
         AiPersonality character = ai.getAiPersonality();
         Integer trust = mine.getTrust();
         // Лидер блока (пункт 151): с ним не договариваются, не меняются и дани не требуют.
@@ -335,14 +353,22 @@ public class AiDiplomacyService {
         if (mine.getStance() == DiplomacyStance.WAR) {
             // Мира просят миролюбивые и проигрывающие: незачем длить войну, которую не тянешь.
             // А сосед лидера — со всеми, кроме лидера (пункт 151): чтобы стоять против него.
+            //
+            // С лидером сосед мира НЕ просит вовсе, даже миролюбивый и проигрывающий (16.10.2026, баг
+            // хозяина проекта): эту войну ведёт блок, и блок же объявлял её снова тем же ходом, когда
+            // человек соглашался на мир (coreTurn). Игрок видел «просит мира — мир — война» каждый ход.
+            if (core && againstLeader) {
+                return null;
+            }
             return Boolean.TRUE.equals(character.seeksPeace()) || losing(might, ai, other)
-                    || (core && !againstLeader)
+                    || core
                     ? DiplomacyAction.PROPOSE_PEACE
                     : null;
         }
 
         // Сосед лидера войн по своему нраву не начинает: его войну с лидером ведёт блок (пункт 151).
-        if (!core && readyForWar(ai, other, mine, character, theirsRepulsive, might, random, turn)) {
+        if (!core && readyForWar(ai, other, mine, character, theirsRepulsive, might, random, turn)
+                && armedFor(fleets, opposition, ai, other)) {
             // Пакт о ненападении и союз войну запрещают — их сперва РВУТ. До этой ветки ИИ
             // не рвал договоров вовсе: подписав однажды, он держал мир до конца партии, и
             // галактика запиралась наглухо — та же поломка вечного мира, только приходила
@@ -381,7 +407,13 @@ public class AiDiplomacyService {
         // не было. Теперь отметка дружбы стоит там, где ей место, — на договорах, которые
         // запрещают войну.
         // С лидером договоров не заводят: договор запрещает войну, а союз стоит против него.
-        if (!againstLeader && bestTreaty(mine) != null) {
+        // Человеку — не сразу после знакомства и не чаще, чем позволяет память о прошлом ответе (22.10.2026,
+        // ProposalMemoryRules): прежде договоры приходили цепочкой с первого хода знакомства.
+        boolean human = other.getPlayerType() == com.sddnw.server.domain.enums.PlayerType.HUMAN;
+        boolean treatyAllowed = !human || (turn - mine.getMetTurn() >= ProposalMemoryRules.ACQUAINTANCE_BEFORE_TREATY
+                && ProposalMemoryRules.mayAsk(mine.getTreatyAskedTurn(), mine.getTreatyAskedTrust(),
+                        mine.getTreatyAskedAccepted(), turn, mine.getTrust()));
+        if (!againstLeader && treatyAllowed && bestTreaty(mine) != null) {
             return DiplomacyAction.PROPOSE_TREATY;
         }
         // ОБМЕН ТЕХНОЛОГИЯМИ — п. 15. Стоит он здесь, между договором и данью, потому что
@@ -399,7 +431,8 @@ public class AiDiplomacyService {
         if (againstLeader) {
             return null;
         }
-        if (trade != null) {
+        if (trade != null && (!human || ProposalMemoryRules.mayAsk(mine.getExchangeAskedTurn(),
+                mine.getExchangeAskedTrust(), mine.getExchangeAskedAccepted(), turn, mine.getTrust()))) {
             return DiplomacyAction.EXCHANGE_TECH;
         }
         if (trust < HOSTILE_TRUST && stronger(might, ai, other, TRIBUTE_ADVANTAGE_PERCENT)) {
@@ -455,6 +488,38 @@ public class AiDiplomacyService {
             advantage = Math.max(RUTHLESS_WAR_ADVANTAGE, advantage - REPULSIVE_WAR_DISCOUNT);
         }
         return stronger(might, ai, other, advantage);
+    }
+
+    /** Чему придётся противостоять на войне с соседом: его флот и оборона колонии, которую взять легче всего. */
+    @FunctionalInterface
+    interface Opposition {
+        int against(PlayerEntity ai, PlayerEntity other);
+    }
+
+    /**
+     * Есть ли чем воевать — 22.10.2026, решение хозяина проекта: «объявление войны без нападения лишено смысла».
+     * Мощь империи ({@link #stronger}) складывает и население, и науку, и ИИ объявлял войну, не имея флота, —
+     * а напасть потом было нечем. Теперь сверх перевеса мощи нужен боевой флот не слабее флота соседа ВМЕСТЕ с
+     * обороной самой слабой его колонии из тех, что ИИ видел (журнал, пункт 46: прежде оборона в счёт не шла, и
+     * война начиналась против платформ, о которые флот разбивался). Мера флотов — сила летописи, та же, что в
+     * «Инфо»; обороны — проекты самого ИИ ({@link EncounterService#estimatedDefencePower}).
+     * <i>Реконструкция:</i> оригинал правила не публикует.
+     */
+    private boolean armedFor(Map<UUID, Integer> fleets, Opposition opposition, PlayerEntity ai, PlayerEntity other) {
+        int mine = fleets.getOrDefault(ai.getId(), 0);
+        return mine > 0 && mine >= opposition.against(ai, other);
+    }
+
+    /**
+     * Оборона самой слабой колонии соседа, какой её запомнила разведка ИИ: ноль — колоний соседа ИИ не видел или
+     * одна из них голая. Война идёт за одну колонию за раз, поэтому и мерится самая доступная.
+     */
+    private int weakestDefence(PlayerEntity ai, PlayerEntity other, Map<UUID, IntelService.Known> seen) {
+        return seen.values().stream()
+                .filter(known -> other.getId().equals(known.ownerId()))
+                .mapToInt(known -> encounterService.estimatedDefencePower(ai, known.defences()))
+                .min()
+                .orElse(0);
     }
 
     /** Готов ли ИИ добить соседа в агонии: знакомство не вчерашнее, а благородный щадит друга. */
@@ -572,6 +637,8 @@ public class AiDiplomacyService {
         }
         if (towardLeader == null || leader == null || towardLeader.getStance() == DiplomacyStance.WAR
                 || context.turn() - towardLeader.getMetTurn() < ACQUAINTANCE_BEFORE_WAR
+                // Мир с лидером, заключённый этим ходом по ответу человека, тем же ходом не рвётся.
+                || Boolean.TRUE.equals(context.madePeace(ai.getId(), leader.getId()))
                 // Тихая галактика (пункт 186): блок против лидера сближается, но войну не начинает.
                 || Boolean.TRUE.equals(context.game().getPeacefulAi())) {
             return;

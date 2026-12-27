@@ -15,5 +15,8 @@ public interface AccountEntitlementRepository extends JpaRepository<AccountEntit
     List<AccountEntitlementEntity> findAllByAccountIdInAndKindIn(java.util.Collection<UUID> accountIds,
                                                                  java.util.Collection<String> kinds);
 
+    /** Все права одного вида — счёт мест ступени (ролевая модель, 25.10.2026). */
+    List<AccountEntitlementEntity> findAllByKind(String kind);
+
     void deleteByAccountId(UUID accountId);
 }

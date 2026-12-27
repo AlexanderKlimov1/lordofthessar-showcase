@@ -34,12 +34,16 @@ public class ShipService {
     private final PlanetRepository planetRepository;
     private final com.sddnw.server.repository.PlanetBuildingRepository planetBuildingRepository;
 
+    private final LeaderBonusService leaderBonuses;
+
     public ShipService(RaceService raceService,
                        CommandRules commandRules,
                        PlanetRepository planetRepository,
                        com.sddnw.server.repository.PlanetBuildingRepository planetBuildingRepository,
                        ShipDesignService shipDesignService,
-                       FleetService fleetService) {
+                       FleetService fleetService,
+                       LeaderBonusService leaderBonuses) {
+        this.leaderBonuses = leaderBonuses;
         this.planetBuildingRepository = planetBuildingRepository;
         this.raceService = raceService;
         this.commandRules = commandRules;
@@ -102,6 +106,7 @@ public class ShipService {
                 .distinct()
                 .count();
         return commandRules.capacity(planetRepository.countByOwnerPlayerId(player.getId()), race, (int) bases,
-                shipDesignService.technologies(player));
+                shipDesignService.technologies(player),
+                leaderBonuses.of(player.getId()).empireValue(CommandRules.OPERATIONS));
     }
 }

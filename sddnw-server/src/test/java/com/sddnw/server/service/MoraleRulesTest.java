@@ -81,7 +81,8 @@ class MoraleRulesTest {
         BuildingEffects morale = morale(DEMOCRACY, HOLO, Set.of()).effects();
         PopulationCalculator calculator = new PopulationCalculator();
         assertEquals(14, calculator.food(com.sddnw.server.domain.enums.PlanetClimate.TERRAN, 6, morale));
-        assertEquals(10, calculator.research(3, morale));
+        // 9 очков × 1,2 = 10,8 — ROUND, как в MOO II (24.10.2026), а не отброшенная дробь.
+        assertEquals(11, calculator.research(3, morale));
         assertEquals(20, morale.incomePercent());
     }
 

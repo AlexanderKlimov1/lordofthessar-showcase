@@ -91,16 +91,7 @@ export function ColonySellDialog({
           <dd className={figureLabelClass('lead')}>
             {tf('colony.sell.toTreasury', { n: <Figure accent="lead">{building.sellValue ?? 0}</Figure> })}
           </dd>
-          {/*
-            Возврат труда в стройку — отступление от MOO II (решение хозяина проекта):
-            разобранное здание отдаёт столько же единиц производства, сколько кредитов.
-            Сказано здесь потому, что решают о продаже ИМЕННО тут: половина труда всё
-            равно теряется, и знать об этом надо ДО нажатия, а не по числу в панели стройки.
-          */}
-          <dt className={figureLabelClass('value')}>{t('colony.sell.toBuild')}</dt>
-          <dd className={figureLabelClass('value')}>
-            {tf('colony.sell.toBuild.value', { n: <Figure accent="value">{building.sellValue ?? 0}</Figure> })}
-          </dd>
+          {/* Продажа даёт только деньги, как в MOO II (22.10.2026): строки «в стройку» больше нет. */}
           <dt className={figureLabelClass('value')}>{t('colony.sell.upkeep')}</dt>
           <dd className={figureLabelClass('value')}>
             {building.upkeep > 0

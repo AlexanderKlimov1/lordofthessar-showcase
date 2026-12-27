@@ -113,10 +113,18 @@ public class BattleRules {
      * Какую долю брони и корпуса кибернетическая раса чинит между кругами боя — п. 7.
      * <p>
      * Число MOO II: «корабли такой расы чинят 10% брони и структуры за ход сражения».
-     * <b>Выбитые системы она не чинит</b> — это точка расширения: поломка систем в игре
-     * теперь есть ({@link #SYSTEM_HIT_PERCENT}), а починки их посреди боя пока нет.
      */
     public static final int CYBERNETIC_REPAIR_PERCENT = 10;
+
+    /**
+     * Шанс за круг вернуть выбитую систему — п. 7, 27.12.2026, решение хозяина проекта.
+     * <p>
+     * Число MOO II: «ships' systems are repaired by 5% per turn during combat». Система
+     * здесь цела или выбита — объёма у поломки нет, — и доля починки стала ШАНСОМ возврата
+     * за круг: честнее целомудренного «не чинится вовсе» и ближе к оригиналу, где система
+     * с объёмом возвращается лишь в затяжном бою.
+     */
+    public static final int CYBERNETIC_SYSTEM_REPAIR_PERCENT = 5;
 
     /**
      * Какая доля попаданий ПО КОРПУСУ выбивает бортовую систему — п. 8.
@@ -354,7 +362,39 @@ public class BattleRules {
                         * Сколько очков урона сквозь щит убивают одного пехотинца на борту цели —
                         * нейтронный бластер (п. 8, абордаж); ноль — пехоту ствол не трогает.
                         */
-                       Integer marineKill) {
+                       Integer marineKill,
+                       /**
+                        * Шанс в процентах выбить двигатель цели, пробившись сквозь щит, — торпеды
+                        * (15.10.2026). У залпов, записанных раньше, пусто: читается нулём.
+                        */
+                       Integer engineHitPercent,
+                       /**
+                        * Не промахивается — дыхание гидры и дракона (п. 11.1, {@code ShipEffectType.ALWAYS_HITS}).
+                        * У залпов, записанных раньше, пусто: читается «нет».
+                        */
+                       Boolean alwaysHits) {
+
+        /** Выстрел, бьющий по кривой попадания, — так его собирают все стволы, кроме дыхания чудищ. */
+        public Shot(WeaponKind kind, Integer damage, Integer attackPercent,
+                    Boolean piercesArmour, Boolean piercesShield, Boolean halvesEvasion,
+                    Integer missileArmourPercent, Integer missileSpeed, Boolean hitsEngine,
+                    Integer range, Boolean envelops, Boolean noRangePenalty, Integer flightSpeed,
+                    Integer marineKill, Integer engineHitPercent) {
+            this(kind, damage, attackPercent, piercesArmour, piercesShield, halvesEvasion,
+                    missileArmourPercent, missileSpeed, hitsEngine, range, envelops, noRangePenalty,
+                    flightSpeed, marineKill, engineHitPercent, Boolean.FALSE);
+        }
+
+        /** Выстрел без шанса выбить двигатель — так его собирают прочие стволы и старые проверки. */
+        public Shot(WeaponKind kind, Integer damage, Integer attackPercent,
+                    Boolean piercesArmour, Boolean piercesShield, Boolean halvesEvasion,
+                    Integer missileArmourPercent, Integer missileSpeed, Boolean hitsEngine,
+                    Integer range, Boolean envelops, Boolean noRangePenalty, Integer flightSpeed,
+                    Integer marineKill) {
+            this(kind, damage, attackPercent, piercesArmour, piercesShield, halvesEvasion,
+                    missileArmourPercent, missileSpeed, hitsEngine, range, envelops, noRangePenalty,
+                    flightSpeed, marineKill, 0);
+        }
 
         /** Выстрел без убийства пехоты — прежняя запись, так её читают и старые залпы. */
         public Shot(WeaponKind kind, Integer damage, Integer attackPercent,
@@ -432,7 +472,9 @@ public class BattleRules {
                         kind == WeaponKind.MISSILE
                                 ? missileFlightSpeed(combatSpeed, item.missileSpeed())
                                 : 0,
-                        component.amount(ShipEffectType.KILLS_MARINES)));
+                        component.amount(ShipEffectType.KILLS_MARINES),
+                        item.engineHitPercent(),
+                        component.amount(ShipEffectType.ALWAYS_HITS) > 0));
             }
         }
         return shots;
@@ -469,6 +511,10 @@ public class BattleRules {
     public Integer shotHitChancePercent(ShipHull targetHull, Integer attackRating,
                                         Integer targetDefense, Shot shot,
                                         Integer missileEvasion) {
+        if (Boolean.TRUE.equals(shot.alwaysHits())) {
+            // Дыхание гидры и дракона кривой попадания не знает — п. 11.1, флаг оригинала «Always hits».
+            return 100;
+        }
         int defence = targetDefense;
         if (shot.kind() == WeaponKind.MISSILE) {
             // Помехозащита (ECCM) режет чужое уклонение вдвое — п. 8.
@@ -488,8 +534,7 @@ public class BattleRules {
         int guns = 0;
         for (ShipDesignRules.Item item : items) {
             if (item.component().slot() == ShipComponentSlot.WEAPON
-                    && item.modifications().stream()
-                            .anyMatch(modification -> POINT_DEFENCE.equals(modification.code()))) {
+                    && Boolean.TRUE.equals(item.pointDefence())) {
                 guns += item.count();
             }
         }
@@ -504,8 +549,7 @@ public class BattleRules {
         int range = 0;
         for (ShipDesignRules.Item item : items) {
             if (item.component().slot() == ShipComponentSlot.WEAPON
-                    && item.modifications().stream()
-                            .anyMatch(modification -> POINT_DEFENCE.equals(modification.code()))) {
+                    && Boolean.TRUE.equals(item.pointDefence())) {
                 range = Math.max(range, item.rangeFrom(WEAPON_RANGE));
             }
         }
@@ -574,9 +618,7 @@ public class BattleRules {
             if (item.component().slot() != ShipComponentSlot.WEAPON) {
                 continue;
             }
-            if (item.component().weaponKind() != WeaponKind.MISSILE
-                    && item.modifications().stream()
-                            .anyMatch(modification -> POINT_DEFENCE.equals(modification.code()))) {
+            if (Boolean.TRUE.equals(item.pointDefence())) {
                 rows.add(row);
             }
             row++;
@@ -704,6 +746,26 @@ public class BattleRules {
     /** Урон «по размеру»: от 1 до {@code perClass} на каждый класс корпуса цели. */
     public int sizedDamage(java.util.random.RandomGenerator random, int perClass, int sizeClass) {
         return (1 + random.nextInt(perClass)) * Math.max(1, sizeClass);
+    }
+
+    /**
+     * Урон устройства со своим разбросом — п. 11.1: паутина амёбы (Caustic Slime, 25–50) бьёт как
+     * плазменная сеть, вспышка угря (Plasma Flux, 10–40) — как пульсар, но урон у них свой, из
+     * компонента ({@code WEAPON_DAMAGE_MIN}…{@code WEAPON_DAMAGE}), а не правило сети и пульсара.
+     *
+     * @return урон; ноль — своего урона у устройства нет, и бьёт оно по своему правилу
+     */
+    public int deviceDamage(java.util.random.RandomGenerator random, List<ShipDesignRules.Item> items,
+                            ShipEffectType device) {
+        for (ShipDesignRules.Item item : items) {
+            int max = item.component().amount(ShipEffectType.WEAPON_DAMAGE);
+            if (item.component().amount(device) <= 0 || max <= 0) {
+                continue;
+            }
+            int min = Math.max(1, Math.min(max, item.component().amount(ShipEffectType.WEAPON_DAMAGE_MIN)));
+            return (min + random.nextInt(max - min + 1)) * item.count();
+        }
+        return 0;
     }
 
     /** Машин в звене — число MOO II: «launches four Interceptors». */
@@ -900,9 +962,17 @@ public class BattleRules {
         if (shot.kind() != WeaponKind.BEAM || Boolean.TRUE.equals(shot.noRangePenalty())) {
             return shot.damage();
         }
+        return Math.max(1, shot.damage() * beamPercentAt(distance) / 100);
+    }
+
+    /**
+     * Сколько процентов удара луча доходит на это расстояние — правило оригинала: по десятой доле за три
+     * клетки, не ниже {@link #MIN_DAMAGE_PERCENT}. Одно на бой и на выбор ствола ИИ
+     * ({@code ShipDesignService.engagedDamage}).
+     */
+    public static int beamPercentAt(Integer distance) {
         int steps = Math.max(0, distance) / DISSIPATION_STEP_CELLS;
-        int percent = Math.max(MIN_DAMAGE_PERCENT, 100 - steps * DISSIPATION_PERCENT_PER_STEP);
-        return Math.max(1, shot.damage() * percent / 100);
+        return Math.max(MIN_DAMAGE_PERCENT, 100 - steps * DISSIPATION_PERCENT_PER_STEP);
     }
 
     /**
@@ -992,6 +1062,16 @@ public class BattleRules {
      * проектов. Это реконструкция и упрощение, и правится оно здесь. У платформы двигателя
      * нет — её ракеты идут базовой скоростью.
      */
+    /**
+     * Дальность пуска ракеты с корабля такой боевой скорости — та же, что у {@link #rangeOf}, без
+     * поправки FST (она дальность не меняет). Дизайн ИИ мерит ею, достанут ли его ракеты врага
+     * раньше, чем лучи врага достанут его (п. 8, 22.10.2026).
+     */
+    public static int missileRange(Integer combatSpeed) {
+        int drives = Math.max(0, (combatSpeed == null ? 0 : combatSpeed) - NUCLEAR_COMBAT_SPEED) / DRIVE_COMBAT_STEP;
+        return (MISSILE_BASE_SPEED + drives * MISSILE_SPEED_PER_DRIVE) * MISSILE_FUEL_TURNS;
+    }
+
     public Integer missileFlightSpeed(Integer combatSpeed, Integer fastBonus) {
         int drives = Math.max(0, (combatSpeed == null ? 0 : combatSpeed) - NUCLEAR_COMBAT_SPEED)
                 / DRIVE_COMBAT_STEP;
@@ -1002,10 +1082,17 @@ public class BattleRules {
     /**
      * Дальность одного ствола в клетках: у ракеты — сколько она пролетит на своём топливе
      * (скорость на {@link #MISSILE_FUEL_TURNS} круга), у прочих — своя.
+     * <p>
+     * <b>Быстрая ракета (FST) дальше не бьёт</b> (решение хозяина проекта 22.10.2026): модификация
+     * оригинала ускоряет ракету — её труднее перехватить, и до цели она доходит раньше, — но
+     * дальность пуска у неё та же, что у обычной. Прежде дальность считалась от полной скорости, и
+     * FST давал ракете ещё 20–40 % досягаемости, чего в MOO II нет. Дальность растёт только с
+     * двигателем корабля ({@link #missileFlightSpeed}).
      */
     public Integer rangeOf(Shot shot) {
         if (shot.kind() == WeaponKind.MISSILE) {
-            return Math.max(1, shot.flightSpeed()) * MISSILE_FUEL_TURNS;
+            int fast = shot.missileSpeed() == null ? 0 : Math.max(0, shot.missileSpeed());
+            return Math.max(1, shot.flightSpeed() - fast) * MISSILE_FUEL_TURNS;
         }
         return shot.range() == null ? WEAPON_RANGE : shot.range();
     }
@@ -1085,14 +1172,17 @@ public class BattleRules {
     }
 
     /**
-     * Во сколько раз обволакивающий удар (ENV) сильнее обычного — п. 8.
-     * <p>
-     * Само число живёт в {@link ShipDesignRules#ENVELOPING_SIDES} — там же, где считается
-     * сила проекта: множитель нужен обоим, и одно число в двух местах однажды разойдётся.
-     * Прошедший щит урон учитывается вчетверо.
+     * Обволакивающий удар по щиту — п. 8 (15.10.2026, решение хозяина проекта): урон не множится, а щит гасит его
+     * вдвое слабее ({@link ShipDesignRules#ENVELOPING_SHIELD_FACTOR}). Щит видит удар вдвое сильнее — класс срезает с
+     * удвоенного, запас поглощает из удвоенного, — а к броне проходит половина прошедшего, не больше самого удара.
+     * Без щита удар бьёт ровно своим уроном; со щитом проходит больше обычного: плазма 30 сквозь щит класса 5 с запасом
+     * 10 даёт 23 вместо 15.
      */
-    public Integer envelopingFactor(Shot shot) {
-        return Boolean.TRUE.equals(shot.envelops()) ? ShipDesignRules.ENVELOPING_SIDES : 1;
+    public ShieldHit envelopingShieldHit(Integer damage, Integer shieldClass, Integer pool) {
+        int factor = ShipDesignRules.ENVELOPING_SHIELD_FACTOR;
+        ShieldHit doubled = shieldHit(damage * factor, shieldClass, pool);
+        int through = Math.min(damage, (doubled.through() + factor - 1) / factor);
+        return new ShieldHit(through, doubled.pool());
     }
 
     /** Расстояние между клетками поля: диагональ считается за один шаг. */

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Память ИИ о прошлом предложении человеку (22.10.2026, решение хозяина проекта; ProposalMemoryRules): ход,
+        доверие в тот миг и ответ — отдельно для договора и для обмена технологиями. Без неё посол с тем же
+        обменом приходил каждый ход. Пусто — не спрашивали; у идущих партий память начинается с чистого листа.
+    -->
+    <changeSet id="158-01-diplomacy-proposal-memory" author="sddnw">
+        <addColumn tableName="diplomacy_relation">
+            <column name="treaty_asked_turn" type="INTEGER"/>
+            <column name="treaty_asked_trust" type="INTEGER"/>
+            <column name="treaty_asked_accepted" type="BOOLEAN"/>
+            <column name="exchange_asked_turn" type="INTEGER"/>
+            <column name="exchange_asked_trust" type="INTEGER"/>
+            <column name="exchange_asked_accepted" type="BOOLEAN"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

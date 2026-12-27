@@ -4,6 +4,7 @@ import type { RegistrationChallenge } from '../../api/types';
 import { useT } from '../../i18n';
 import { funnelStep } from '../../state/funnel';
 import { useModalEscape } from '../useModalEscape';
+import { PrivacyConsent } from './PrivacyConsent';
 
 /**
  * Гость регистрируется, НЕ ТЕРЯЯ партий, — field-backlog, пункт 1 (P0).
@@ -24,6 +25,8 @@ export function GuestRegisterDialog({ onClose }: { onClose: () => void }) {
   const [password, setPassword] = useState('');
   const [challenge, setChallenge] = useState<RegistrationChallenge | null>(null);
   const [answer, setAnswer] = useState('');
+  // Гость отдаёт почту только здесь — здесь же и согласие с политикой (policy.html).
+  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -47,7 +50,7 @@ export function GuestRegisterDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError(null);
     gameApi
-      .upgradeGuest(email.trim(), name.trim(), password, challenge?.id, answer.trim())
+      .upgradeGuest(email.trim(), name.trim(), password, acceptPrivacy, challenge?.id, answer.trim())
       .then((result) => {
         setNotice(result.notice);
         funnelStep('guest.register');
@@ -102,8 +105,9 @@ export function GuestRegisterDialog({ onClose }: { onClose: () => void }) {
                        value={answer} onChange={(event) => setAnswer(event.target.value)} />
               </label>
             ) : null}
+            <PrivacyConsent checked={acceptPrivacy} onChange={setAcceptPrivacy} />
             <div className="flex items-baseline justify-between">
-              <button type="submit" className="link text-accent" disabled={busy}>
+              <button type="submit" className="link text-accent" disabled={busy || !acceptPrivacy}>
                 {busy ? '…' : t('auth.submit.register')}
               </button>
               <button type="button" className="link text-xs" disabled={busy} onClick={onClose}>

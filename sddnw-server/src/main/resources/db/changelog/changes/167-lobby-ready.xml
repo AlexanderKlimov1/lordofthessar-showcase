@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Лобби перед стартом (20.12.2026, жалоба игрока): партию можно было начать, пока второй
+        выбирает расу, — и тот в игру уже не попадал. Теперь игрок входит СРАЗУ, выбирает расу в лобби
+        и, закончив, помечается готовым (`lobby_ready`); старт требует готовности всех. Не готовому
+        даётся 3 минуты (`LobbyReadyRules`), потом сервер спрашивает «нужно ли ещё 2 минуты»
+        (`lobby_confirm_at`, ответ 15 секунд), молчание помечает AFK (`lobby_afk`) — создатель вправе
+        удалить молчащего из лобби; ответ «нужно» продлевает время до `lobby_grace_until`.
+
+        Строки, уже сидящие в лобби на миг выкладки, отмечены готовыми обратной правкой: свой выбор
+        они сделали по старым правилам — при входе полным запросом, — и старт их партий не запирается.
+    -->
+    <changeSet id="167-01-lobby-ready" author="sddnw">
+        <addColumn tableName="player">
+            <column name="lobby_ready" type="BOOLEAN"/>
+            <column name="lobby_afk" type="BOOLEAN"/>
+            <column name="lobby_confirm_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="lobby_grace_until" type="TIMESTAMP WITH TIME ZONE"/>
+        </addColumn>
+        <sql>UPDATE player SET lobby_ready = TRUE
+             WHERE game_id IN (SELECT id FROM game WHERE status = 'LOBBY')</sql>
+    </changeSet>
+
+</databaseChangeLog>

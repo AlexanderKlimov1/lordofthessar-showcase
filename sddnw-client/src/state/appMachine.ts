@@ -56,6 +56,11 @@ export interface AppContext {
    * гостей не пускают, и соперники у него только ИИ.
    */
   guest: boolean;
+  /**
+   * Тестовая партия администратора (25.10.2026): заводится своей ручкой и, как обучение, проскакивает лобби —
+   * соперников у неё нет, ждать некого.
+   */
+  test: boolean;
   /** Имя игрока-человека, сохраняется между экранами. */
   playerName: string;
   /** Название родной звезды, выбранное игроком на входе в партию; пусто — имя от генератора. */
@@ -115,6 +120,8 @@ export type AppEvent =
       tutorial?: boolean;
       /** Партию заводит гость: стартует сама, минуя лобби. */
       guest?: boolean;
+      /** Тестовая партия администратора: своя ручка, стартует сама. */
+      test?: boolean;
       playerName: string;
       homeStarName: string;
       raceName: string;
@@ -140,10 +147,11 @@ export type AppEvent =
   | {
       type: 'JOIN_GAME';
       gameId: string;
-      playerName: string;
-      homeStarName: string;
-      raceName: string;
-      raceTraits: string[];
+      /** Вход в лобби — СРАЗУ, до выбора расы (20.12.2026): поля выбора пусты, их доиграют в лобби. */
+      playerName?: string;
+      homeStarName?: string;
+      raceName?: string;
+      raceTraits?: string[];
       raceCode?: string;
       banner?: string;
     }
@@ -157,7 +165,12 @@ export type AppEvent =
   | { type: 'TURN_ADVANCED' }
   /** Состав партии изменился: кто-то вошёл, стартовал или закончил ход. */
   | { type: 'PLAYERS_CHANGED' }
-  | { type: 'LOAD_SAVE'; saveId: string; file?: string }
+  /*
+    Подъём партии (п. 10): из сохранения (saveId), из файла сейва (file) или из
+    импортированного реплея с выбранного хода (replay) — вход один: сервер отвечает
+    состоянием партии и пропуском игрока.
+  */
+  | { type: 'LOAD_SAVE'; saveId?: string; file?: string; replay?: { replayId: string; turn: number } }
   | { type: 'REJOIN_GAME'; gameId: string }
   /** Игрок вошёл в игру — п. 3.1: экран входа отдал пропуск учётной записи. */
   | { type: 'AUTHORIZED' }
@@ -297,6 +310,7 @@ export const appMachine = setup({
           totalPlayers: number;
           tutorial: boolean;
           guest: boolean;
+          test: boolean;
           council: boolean;
           wardenholdVictory: boolean;
           mightVictory: boolean;
@@ -310,7 +324,7 @@ export const appMachine = setup({
           weekly: boolean;
         };
       }) => {
-        const joined = await gameApi.createGame({
+        const joined = await (input.test ? gameApi.createTestGame : gameApi.createGame)({
           name: input.gameName,
           galaxySize: input.galaxySize,
           playerName: input.playerName,
@@ -394,14 +408,16 @@ export const appMachine = setup({
       async ({
         input,
       }: {
+        // Выбор может быть пуст — вход в лобби идёт сразу (20.12.2026): имя даст учётная
+        // запись, расу и знамя подберёт сервер, игрок доиграет выбор уже в лобби.
         input: {
           gameId: string;
-          playerName: string;
-          homeStarName: string;
-          raceName: string;
-          raceTraits: string[];
-          raceCode: string;
-          banner: string;
+          playerName?: string;
+          homeStarName?: string;
+          raceName?: string;
+          raceTraits?: string[];
+          raceCode?: string;
+          banner?: string;
         };
       }) => {
         const joined = await gameApi.joinGame(
@@ -439,14 +455,19 @@ export const appMachine = setup({
     ),
 
     /**
-     * Загрузка сохранения: сервер поднимает из слепка новую партию, клиент получает
-     * её состояние и пропуск игрока — дальше всё как в только что начатой игре.
+     * Загрузка сохранённой партии: сервер поднимает из слепка новую партию, клиент получает
+     * её состояние и пропуск игрока — дальше всё как в только что начатой игре. Партия из
+     * реплея (п. 10) входит той же дорогой — с выбранного хода.
      */
-    loadSave: fromPromise(async ({ input }: { input: { saveId: string; file?: string } }) => {
-      // Партия из файла (пункт 160) входит той же дорогой, что и из сохранения.
-      const joined = input.file !== undefined
-        ? await gameApi.importSave(input.file)
-        : await gameApi.loadSave(input.saveId);
+    loadSave: fromPromise(async ({ input }: { input: {
+      saveId?: string; file?: string; replay?: { replayId: string; turn: number };
+    } }) => {
+      // Партия из файла (пункт 160) и из реплея (п. 10) входит той же дорогой, что и из сохранения.
+      const joined = input.replay !== undefined
+        ? await gameApi.replayLoad(input.replay.replayId, input.replay.turn)
+        : input.file !== undefined
+          ? await gameApi.importSave(input.file)
+          : await gameApi.loadSave(input.saveId!);
       useGameStore.getState().setLobby(joined.game, joined.players, joined.credentials);
       writeActiveSession(sessionOf(joined, joined.credentials));
       return joined;
@@ -639,7 +660,7 @@ export const appMachine = setup({
       useGameStore.getState().reset();
       // Признак обучения гаснет вместе с партией: иначе следующая обычная партия
       // проскочила бы лобби и стартовала сама.
-      return { tutorial: false, guest: false };
+      return { tutorial: false, guest: false, test: false };
     }),
     readSession: assign({ session: () => readActiveSession() }),
     /*
@@ -674,7 +695,7 @@ export const appMachine = setup({
      * Партия стартует сама, минуя лобби: обучение (соперник один и он ИИ) и гостевая
      * партия (соперники только ИИ, людей к гостю не пускают).
      */
-    skipsLobby: ({ context }) => context.tutorial || context.guest,
+    skipsLobby: ({ context }) => context.tutorial || context.guest || context.test,
     /**
      * Не авторизован — п. 3.1: дальше экрана входа игрока не пускают.
      *
@@ -705,6 +726,7 @@ export const appMachine = setup({
   context: {
     tutorial: false,
     guest: false,
+    test: false,
     playerName: t('player.default'),
     homeStarName: '',
     /*
@@ -829,6 +851,7 @@ export const appMachine = setup({
           actions: assign({
             tutorial: ({ event }) => event.tutorial ?? false,
             guest: ({ event }) => event.guest ?? false,
+            test: ({ event }) => event.test ?? false,
             playerName: ({ event }) => event.playerName,
             homeStarName: ({ event }) => event.homeStarName,
             raceName: ({ event }) => event.raceName,
@@ -855,10 +878,10 @@ export const appMachine = setup({
         JOIN_GAME: {
           target: 'joiningGame',
           actions: assign({
-            playerName: ({ event }) => event.playerName,
-            homeStarName: ({ event }) => event.homeStarName,
-            raceName: ({ event }) => event.raceName,
-            raceTraits: ({ event }) => event.raceTraits,
+            playerName: ({ event }) => event.playerName ?? '',
+            homeStarName: ({ event }) => event.homeStarName ?? '',
+            raceName: ({ event }) => event.raceName ?? '',
+            raceTraits: ({ event }) => event.raceTraits ?? [],
             raceCode: ({ event }) => event.raceCode ?? '',
             banner: ({ event }) => event.banner ?? '',
           }),
@@ -912,7 +935,7 @@ export const appMachine = setup({
       },
     },
 
-    /** Загрузка сохранённой партии — «Игра» → «Загрузить». */
+    /** Загрузка сохранённой партии — «Игра» → «Загрузить»; реплей — той же дорогой (п. 10). */
     loadingSave: {
       entry: ['clearError', 'hideError'],
       invoke: {
@@ -920,6 +943,7 @@ export const appMachine = setup({
         input: ({ event }) => ({
           saveId: (event as Extract<AppEvent, { type: 'LOAD_SAVE' }>).saveId,
           file: (event as Extract<AppEvent, { type: 'LOAD_SAVE' }>).file,
+          replay: (event as Extract<AppEvent, { type: 'LOAD_SAVE' }>).replay,
         }),
         onDone: [
           { target: 'loadingMap', guard: 'isStartedGame' },
@@ -945,6 +969,7 @@ export const appMachine = setup({
           totalPlayers: context.totalPlayers,
           tutorial: context.tutorial,
           guest: context.guest,
+          test: context.test,
           council: context.council,
           wardenholdVictory: context.wardenholdVictory,
           mightVictory: context.mightVictory,

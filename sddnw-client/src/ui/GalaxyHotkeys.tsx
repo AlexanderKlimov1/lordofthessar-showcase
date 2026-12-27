@@ -8,6 +8,7 @@ import { toggleFullscreen } from './fullscreen';
 import { idleFleets } from './turnAhead';
 import { gameEvents } from '../events/gameEvents';
 import { playTurnSound } from '../audio/uiSfx';
+import { idleColony } from './system/colonyRules';
 
 /**
  * Горячие клавиши карты галактики — п. 11.1.
@@ -215,8 +216,7 @@ function nextIdle(): void {
   const fleets = idleFleets(map, fleet, playerId);
   const colonies = (map?.systems ?? [])
     .flatMap((system) => system.planets)
-    .filter((planet) => planet.ownerPlayerId === playerId && planet.colony
-      && planet.colony.projectCode === 'TRADE_GOODS' && planet.colony.queue.length === 0);
+    .filter((planet) => planet.ownerPlayerId === playerId && planet.colony && idleColony(planet.colony));
   const total = fleets.length + colonies.length;
   if (total === 0) {
     return;

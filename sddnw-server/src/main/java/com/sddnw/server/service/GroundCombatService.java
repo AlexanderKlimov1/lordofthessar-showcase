@@ -352,15 +352,15 @@ public class GroundCombatService {
         Map<UUID, Set<String>> known = technologies(player.getId(), defender.getId());
         Integer attackerExtra = GroundCombatTech.attackPercent(
                 known.getOrDefault(player.getId(), Set.of()));
+        RaceEffects defenderRace = raceService.effects(defender);
         Integer defenderExtra = GroundCombatTech.defencePercent(
                 known.getOrDefault(defender.getId(), Set.of()))
-                + barracksPercent(colony, target);
+                + barracksPercent(colony, target, defenderRace);
 
         Integer colonistsBefore = target.getPopulation();
         Outcome outcome = resolve(troops, raceService.effects(player), attackerLeader, attackerExtra,
-                colonistsBefore, raceService.effects(defender), defenderLeader, defenderExtra);
+                colonistsBefore, defenderRace, defenderLeader, defenderExtra);
 
-        RaceEffects defenderRace = raceService.effects(defender);
         if (Boolean.TRUE.equals(outcome.captured())) {
             // Захваченная колония достаётся победителю вместе с уцелевшим десантом;
             // здания остаются на планете, как в MOO II, а стройка начинается заново.
@@ -406,12 +406,14 @@ public class GroundCombatService {
             Integer own = Math.max(1, Math.min(outcome.survivors() + liberated, Math.max(1, room - subjects)));
 
             target.setOwnerPlayerId(player.getId());
+            target.setCapturedTurn(turn);
             target.setPopulation(own + subjects);
             target.setAlienPopulation(subjects);
             target.setAlienOwnerPlayerId(subjects > 0 ? defender.getId() : null);
             target.setAssimilationPoints(0);
             target.setJobs(com.sddnw.server.domain.PopulationJobs.NONE);
-            target.setProjectCode(ColonyProject.TRADE_GOODS);
+            // Взятой колонии ничего не выбрано — она копит (21.10.2026); запас прежнего хозяина пропал.
+            target.setProjectCode(ColonyProject.STORAGE);
             target.setProjectPoints(0);
             target.setHomeworld(Boolean.FALSE);
             // Престол побеждённого захватчику не достаётся — п. 10.1.
@@ -456,7 +458,7 @@ public class GroundCombatService {
             Integer garrison = strength(target.getPopulation() - target.getAlienPopulation(),
                     raceService.effects(player), 0, Boolean.TRUE,
                     GroundCombatTech.defencePercent(known.getOrDefault(player.getId(), Set.of()))
-                            + barracksPercent(colony, target));
+                            + barracksPercent(colony, target, raceService.effects(player)));
             Integer perTrooper = strength(1, defenderRace, 0, Boolean.FALSE,
                     GroundCombatTech.attackPercent(known.getOrDefault(defender.getId(), Set.of())));
             if (perTrooper > 0) {
@@ -477,7 +479,8 @@ public class GroundCombatService {
                 if (barracks == null || built.contains(code)) {
                     continue;
                 }
-                Integer percent = barracks.amount(BuildingEffectType.GROUND_DEFENCE_PERCENT);
+                Integer percent = barracksBonus(defenderRace,
+                        barracks.amount(BuildingEffectType.GROUND_DEFENCE_PERCENT));
                 Outcome held = resolve(troops, raceService.effects(player), attackerLeader, attackerExtra,
                         colonistsBefore, defenderRace, defenderLeader, defenderExtra + percent);
                 if (!Boolean.TRUE.equals(held.captured())) {
@@ -532,10 +535,21 @@ public class GroundCombatService {
      * она из тех же построек, что и всё остальное действие колонии, — казармы описаны
      * данными в {@code resources/Buildings/buildings.json} эффектом
      * {@link BuildingEffectType#GROUND_DEFENCE_PERCENT}, и своего свода правил у них нет.
+     * <p>
+     * У военачальника казармы держат вдвое больше бойцов (27.12.2026, MOO II: «Marine and
+     * Armor Barracks can support twice the normal number of ground troops»): десант здесь —
+     * сами жители, и удвоение ложится на прибавку казарм к обороне — на неё одну, прочая
+     * оборона расы и техники при своём.
      */
-    private Integer barracksPercent(ColonyService.ColonyContext context, PlanetEntity planet) {
-        return context.effects(planet).amounts()
-                .getOrDefault(BuildingEffectType.GROUND_DEFENCE_PERCENT, 0);
+    private Integer barracksPercent(ColonyService.ColonyContext context, PlanetEntity planet,
+                                    RaceEffects defender) {
+        return barracksBonus(defender, context.effects(planet).amounts()
+                .getOrDefault(BuildingEffectType.GROUND_DEFENCE_PERCENT, 0));
+    }
+
+    /** Прибавка казарм с учётом военачальника — п. 7. */
+    private Integer barracksBonus(RaceEffects defender, Integer percent) {
+        return Boolean.TRUE.equals(defender.warlord()) ? percent * 2 : percent;
     }
 
     /**

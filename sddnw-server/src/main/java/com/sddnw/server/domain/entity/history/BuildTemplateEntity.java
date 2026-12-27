@@ -61,6 +61,13 @@ public class BuildTemplateEntity {
     @Column(name = "updated_at", nullable = false)
     private OffsetDateTime updatedAt = OffsetDateTime.now();
 
+    /**
+     * Для каких новых колоний шаблон — порядок по умолчанию (миграция 153): коды
+     * {@link com.sddnw.server.domain.enums.ColonyAcquisition} через запятую, пусто — ни для каких.
+     */
+    @Column(name = "default_for", length = 64)
+    private String defaultFor;
+
     public UUID getId() {
         return id;
     }
@@ -104,6 +111,19 @@ public class BuildTemplateEntity {
 
     public void setProjectCodes(List<String> codes) {
         this.projects = codes == null ? "" : String.join(",", codes);
+    }
+
+    /** Случаи, для которых шаблон — порядок по умолчанию; пусто — ни для каких. */
+    public List<String> getDefaultFor() {
+        if (defaultFor == null || defaultFor.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(defaultFor.split(",")).map(String::trim).filter(code -> !code.isBlank())
+                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+    }
+
+    public void setDefaultFor(List<String> kinds) {
+        this.defaultFor = kinds == null || kinds.isEmpty() ? null : String.join(",", kinds);
     }
 
     public OffsetDateTime getUpdatedAt() {

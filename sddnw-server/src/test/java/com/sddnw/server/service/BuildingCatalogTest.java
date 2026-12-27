@@ -117,7 +117,7 @@ class BuildingCatalogTest {
     @DisplayName("Звёздная база — верфь колонии: цена и содержание из MOO II")
     void starBase() {
         Building starBase = catalog.require("star-base");
-        assertEquals(90, starBase.cost());
+        assertEquals(400, starBase.cost(), "в MOO II база стоит 400 и продаётся за 200 — 21.10.2026, сверено с MANUAL_150.xls");
         assertEquals(2, starBase.upkeep(), "в MOO II база стоит два кредита содержания");
         assertTrue(starBase.effects().isEmpty(), "её действие — правило стройки, а не число");
     }

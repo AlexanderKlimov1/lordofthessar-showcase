@@ -8,6 +8,9 @@ package com.sddnw.server.dto;
  *                     частей окна Tech Review MOO II. Пусто у дерева, взятого из
  *                     справочника напрямую: раздел проставляет {@code TechnologySections}
  * @param sectionLabel тот же раздел по-русски, для кнопок окна
+ * @param replaces     строй, который технология заменяет — у апгрейдов «Развитого
+ *                     правления» (27.12.2026, как в MOO II): чужие апгрейды не показываются
+ *                     и не изучаются, у прочих технологий пусто
  */
 public record ResearchOptionDto(
         String code,
@@ -15,6 +18,7 @@ public record ResearchOptionDto(
         String description,
         Boolean recommended,
         String section,
-        String sectionLabel
+        String sectionLabel,
+        String replaces
 ) {
 }

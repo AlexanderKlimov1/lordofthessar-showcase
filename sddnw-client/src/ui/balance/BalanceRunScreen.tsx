@@ -14,6 +14,7 @@ import { t, tf, useT } from '../../i18n';
 import { Figure } from '../Figure';
 import { ACCENTS, figureLabelClass } from '../accent';
 import { galaxySizeName } from '../planetLabels';
+import { canDelete } from '../../state/access';
 
 /**
  * Пульт балансировки — этап 2 плана (`balance-metrics-works.txt`).
@@ -51,7 +52,7 @@ export function BalanceRunScreen({ onClose }: { onClose: () => void }) {
   const [empires, setEmpires] = useState(6);
   const [games, setGames] = useState(12);
   const [turns, setTurns] = useState(150);
-  const [galaxySize, setGalaxySize] = useState('SMALL');
+  const [galaxySize, setGalaxySize] = useState('MEDIUM');
   const [slots, setSlots] = useState<string[]>([]);
   // Мест под связку три: две стороны — пара, три — тройка. Пустое место не считается.
   const [combination, setCombination] = useState<[string, string, string]>(['', '', '']);
@@ -384,13 +385,16 @@ export function BalanceRunScreen({ onClose }: { onClose: () => void }) {
                             })}
                       </>
                     ) : t('balance.known.unchecked')}
-                    <button
-                      type="button"
-                      className="link ml-2 text-10"
-                      onClick={() => void forget(one.id)}
-                    >
-                      {t('balance.forget')}
-                    </button>
+                    {/* «Забыть» — удаление: только роли администратора, не отцу-основателю (25.10.2026). */}
+                    {canDelete() ? (
+                      <button
+                        type="button"
+                        className="link ml-2 text-10"
+                        onClick={() => void forget(one.id)}
+                      >
+                        {t('balance.forget')}
+                      </button>
+                    ) : null}
                   </p>
                 </div>
               ))

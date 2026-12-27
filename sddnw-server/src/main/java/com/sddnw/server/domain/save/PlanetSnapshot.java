@@ -67,6 +67,10 @@ public record PlanetSnapshot(
         /** Андроиды по делам (п. 4.1); {@code null} в старых слепках — ни одного. */
         Integer androidFarmers,
         Integer androidWorkers,
-        Integer androidScientists
+        Integer androidScientists,
+        /** Ход последнего захвата (журнал задач, пункт 40); {@code null} в старых слепках — не захватывали. */
+        Integer capturedTurn,
+        /** Активный порядок стройки (миграция 156); {@code null} в старых слепках — его нет. */
+        List<String> buildOrder
 ) {
 }

@@ -85,6 +85,18 @@ public class OrbitalDefenceRules {
     private static final List<String> SHIELDS = List.of(FLUX_SHIELD, BARRIER_SHIELD);
 
     /**
+     * Здание действует ПРАВИЛОМ, а не эффектами справочника (п. 19, 21.12.2026): платформы
+     * бьются в бою, щиты держат огонь и барьер не пускает десант, сеть Артемиды встречает
+     * на подлёте. У таких зданий эффекты в справочнике бывают пусты — а бывают и заняты
+     * побочной пользой (радиационная закалка щитов), и по одним эффектам «бесполезности»
+     * не видно: снимать их со списка стройки нельзя, они работают каждой колонии.
+     */
+    public static Boolean ruleActing(String buildingCode) {
+        return orbital(buildingCode) || SURFACE.contains(buildingCode)
+                || SHIELDS.contains(buildingCode) || ARTEMIS_NET.equals(buildingCode);
+    }
+
+    /**
      * Сеть Артемиды — п. 11: минное поле вокруг всей системы.
      * <p>
      * Не платформа: в бою её нет вовсе, она бьёт раньше — на подлёте

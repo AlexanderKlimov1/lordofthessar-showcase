@@ -17,6 +17,7 @@ import com.sddnw.server.domain.entity.StarSystemEntity;
 import com.sddnw.server.domain.enums.BannerColor;
 import com.sddnw.server.domain.enums.GameStatus;
 import com.sddnw.server.domain.enums.PlayerType;
+import com.sddnw.server.domain.enums.SpaceMonster;
 import com.sddnw.server.domain.save.GameSnapshot;
 import com.sddnw.server.domain.entity.PlanetBuildingEntity;
 import com.sddnw.server.domain.save.PlanetBuildingSnapshot;
@@ -63,11 +64,18 @@ import com.sddnw.server.web.error.ForbiddenException;
 import com.sddnw.server.web.error.NotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -77,6 +85,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.GZIPOutputStream;
 
 /**
  * Сохранение и загрузка партий — состояние игры целиком лежит в таблице {@code game_save}.
@@ -91,6 +103,12 @@ import java.util.stream.Collectors;
  * Загрузка не трогает исходную партию: из слепка создаётся новая игра со своими
  * идентификаторами и пропусками игроков, поэтому одно сохранение можно загружать
  * сколько угодно раз, и удаление исходной игры сохранению не мешает.
+ * <p>
+ * <b>Реплей партии — снапшоки ходов на диске</b> (п. 10, 21.12.2026, требование хозяина
+ * проекта): автосейв снимает слепок каждый ход — этот же JSON дублируется в файл своего хода
+ * ({@code {sddnw.replay.dir}/{партия}/turn-N.json.gz}), и из файлов собирается реплей:
+ * скачивание на локальную машину и подъём партии с любого хода. В базе снапшоки не копятся
+ * — их там держит только текущий автосейв, — и база не растёт от сотни партий в день.
  */
 @Service
 public class GameSaveService {
@@ -100,6 +118,14 @@ public class GameSaveService {
      * их в базе со временем накапливаются сотни.
      */
     private static final int SAVES_PAGE = 50;
+
+    /**
+     * Папка снапшотов ходов — реплей. Относительная ({@code data/replays}) живёт в рабочем
+     * каталоге сервера, на хостинге задаётся абсолютной в окружении ({@code SDDNW_REPLAY_DIR},
+     * {@code /var/lib/thessar/replays}) — только её и переживает перезапуск и выпуск.
+     */
+    @Value("${sddnw.replay.dir:data/replays}")
+    private String replayDir;
 
     private static final Logger log = LoggerFactory.getLogger(GameSaveService.class);
 
@@ -127,12 +153,20 @@ public class GameSaveService {
     private final ShipDesignComponentRepository shipDesignComponentRepository;
     private final ShipDesignService shipDesignService;
     private final PopulationTransferRepository transferRepository;
+    private final com.sddnw.server.repository.GalacticEffectRepository galacticEffectRepository;
     private final PlayerRoster playerRoster;
     private final ObjectMapper objectMapper;
 
     /** Копии наборов справочников партий — пункт 42; полем, чтобы не растить конструктор дальше. */
     @org.springframework.beans.factory.annotation.Autowired
     private com.sddnw.server.repository.GameModRepository gameModRepository;
+
+    /**
+     * Место технологии в дереве — по коду (22.10.2026): номер уровня из слепка устаревает, когда в раздел
+     * вставляют уровень (новый первый уровень Социологии), а код технологии — нет.
+     */
+    @org.springframework.beans.factory.annotation.Autowired
+    private ResearchCatalog researchCatalog;
 
     public GameSaveService(GameSaveRepository gameSaveRepository,
                            GameRepository gameRepository,
@@ -155,6 +189,7 @@ public class GameSaveService {
                            ShipDesignComponentRepository shipDesignComponentRepository,
                            ShipDesignService shipDesignService,
                            PopulationTransferRepository transferRepository,
+                           com.sddnw.server.repository.GalacticEffectRepository galacticEffectRepository,
                            PlayerRoster playerRoster,
                            ObjectMapper objectMapper,
                            com.sddnw.server.repository.PlayerLeaderRepository leaderRepository) {
@@ -180,6 +215,7 @@ public class GameSaveService {
         this.shipDesignComponentRepository = shipDesignComponentRepository;
         this.shipDesignService = shipDesignService;
         this.transferRepository = transferRepository;
+        this.galacticEffectRepository = galacticEffectRepository;
         this.playerRoster = playerRoster;
         this.objectMapper = objectMapper;
     }
@@ -282,6 +318,7 @@ public class GameSaveService {
         }
 
         GameSnapshot snapshot = toSnapshot(game, players, systems, completedTurn);
+        String state = serialize(snapshot);
 
         GameSaveEntity save = new GameSaveEntity();
         save.setGameId(game.getId());
@@ -298,13 +335,159 @@ public class GameSaveService {
         save.setSavedAt(OffsetDateTime.now());
         save.setAuto(auto);
         save.setHumanAccounts(humanAccounts(players));
-        save.setState(serialize(snapshot));
+        save.setState(state);
 
         GameSaveEntity saved = gameSaveRepository.saveAndFlush(save);
+        // Реплей: автосейв снимает слепок каждый ход — тот же JSON ложится файлом своего
+        // хода на диск (п. 10). Отказ файла — не беда автосейва: база уже сохранена, а
+        // реплей недоделанным ходом только честнее.
+        if (Boolean.TRUE.equals(auto)) {
+            writeReplayTurn(game.getId(), completedTurn, state);
+        }
         log.info("{} партия {} на конец хода {}: {} систем, {} игроков",
                 Boolean.TRUE.equals(auto) ? "Автосохранена" : "Сохранена",
                 game.getName(), completedTurn, systems.size(), players.size());
         return toDto(saved, null);
+    }
+
+    /** Папка снапшотов ходов партии. */
+    private Path replayDir(UUID gameId) {
+        return Paths.get(replayDir, gameId.toString());
+    }
+
+    /** Снапшок хода — в архив реплея, сжатым файлом: сжатие снимает три четверти веса JSON. */
+    private void writeReplayTurn(UUID gameId, Integer turn, String snapshotJson) {
+        try {
+            Files.createDirectories(replayDir(gameId));
+            Path file = replayDir(gameId).resolve("turn-%06d.json.gz".formatted(turn));
+            try (OutputStream out = new GZIPOutputStream(Files.newOutputStream(file),
+                    64 * 1024)) {
+                out.write(snapshotJson.getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (IOException failure) {
+            log.warn("Снапшок хода {} партии {} не записан в реплей: {}",
+                    turn, gameId, failure.toString());
+        }
+    }
+
+    /** Ходы, чьи снапшоки лежат в реплее партии, — по возрастанию. Пусто — реплея нет. */
+    public List<Integer> replayTurns(UUID gameId) {
+        Path dir = replayDir(gameId);
+        if (!Files.isDirectory(dir)) {
+            return List.of();
+        }
+        try (Stream<Path> files = Files.list(dir)) {
+            List<Integer> turns = new ArrayList<>();
+            for (Path file : files.toList()) {
+                Matcher turn = TURN_FILE.matcher(file.getFileName().toString());
+                if (turn.matches()) {
+                    turns.add(Integer.parseInt(turn.group(1)));
+                }
+            }
+            turns.sort(Integer::compareTo);
+            return turns;
+        } catch (IOException failure) {
+            log.warn("Реплей партии {} не прочитан: {}", gameId, failure.toString());
+            return List.of();
+        }
+    }
+
+    /** Как звутся файлы снапшоков в реплее — номер хода шестью знаками. */
+    private static final Pattern TURN_FILE =
+            Pattern.compile("turn-(\\d{6})\\.json\\.gz");
+
+    /** Снапшок хода из реплея — несжатый JSON; пусто — такого хода в файле нет. */
+    public String replaySnapshot(UUID gameId, Integer turn) {
+        byte[] gzipped = replaySnapshotBytes(gameId, turn);
+        if (gzipped == null) {
+            return null;
+        }
+        try (var in = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(gzipped), 64 * 1024)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException failure) {
+            log.warn("Снапшок хода {} партии {} не прочитан: {}", turn, gameId, failure.toString());
+            return null;
+        }
+    }
+
+    /**
+     * Байты файла снапшока — сжатые, как они лежат на диске (п. 10): файл реплея несёт их
+     * в записи без перекодировки, и подъём читает запись тем же ганзипом.
+     */
+    public byte[] replaySnapshotBytes(UUID gameId, Integer turn) {
+        Path file = replayDir(gameId).resolve("turn-%06d.json.gz".formatted(turn));
+        if (!Files.isRegularFile(file)) {
+            return null;
+        }
+        try {
+            return Files.readAllBytes(file);
+        } catch (IOException failure) {
+            log.warn("Снапшок хода {} партии {} не прочитан: {}", turn, gameId, failure.toString());
+            return null;
+        }
+    }
+
+    /** Папка реплея уходит вместе с журналом партии — тот же срок, 3 дня после конца (п. 10). */
+    public void purgeReplay(UUID gameId) {
+        try (Stream<Path> files = Files.walk(replayDir(gameId))) {
+            files.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // Файл занят — уберётся следующим проходом уборки.
+                }
+            });
+        } catch (IOException failure) {
+            log.debug("Папки реплея партии {} нет: {}", gameId, failure.toString());
+        }
+    }
+
+    /**
+     * Папки реплеев завершённых партий, чей срок хранения вышел (п. 10) — тем же окном, что
+     * и журнал: 3 дня после завершения. Перебираются ПАПКИ на диске, а не партии в базе:
+     * их сотни, а завершённых партий в базе тысячи, и уборка не должна гонять пустые
+     * проверки по всей истории. Папка исчезнувшей партии убирается тоже: без партии реплей
+     * не поднять, а слепки ходов она больше не пополняет.
+     */
+    public int purgeFinishedReplays(OffsetDateTime cutoff) {
+        Path root = Paths.get(replayDir);
+        if (!Files.isDirectory(root)) {
+            return 0;
+        }
+        int removed = 0;
+        try (Stream<Path> dirs = Files.list(root)) {
+            for (Path dir : dirs.filter(Files::isDirectory).toList()) {
+                UUID gameId;
+                try {
+                    gameId = UUID.fromString(dir.getFileName().toString());
+                } catch (IllegalArgumentException notAGame) {
+                    continue;
+                }
+                GameEntity game = gameRepository.findById(gameId).orElse(null);
+                if (game != null && (game.getStatus() != GameStatus.FINISHED
+                        || game.getFinishedAt() == null || game.getFinishedAt().isAfter(cutoff))) {
+                    continue;
+                }
+                purgeReplay(gameId);
+                removed += 1;
+            }
+        } catch (IOException failure) {
+            log.warn("Папки реплеев не осмотреть: {}", failure.toString());
+        }
+        if (removed > 0) {
+            log.info("Убрано папок реплеев: {} — по завершённым {} дн. назад и раньше", removed, 3);
+        }
+        return removed;
+    }
+
+    /**
+     * Партия из слепка РЕПЛЕЯ (п. 10): слепок уже снят с файла, поднимается как импортированный
+     * файл сейва — новой партией, не трогая исходную, — и с любого хода: слепки ходов лежат
+     * в файле отдельно.
+     */
+    @Transactional
+    public GameEntity restoreSnapshot(GameSnapshot snapshot, UUID accountId) {
+        return restore(snapshot, Boolean.TRUE, accountId);
     }
 
     /** Удаление сохранения: слепок самодостаточен, на партию его удаление не влияет. */
@@ -315,6 +498,10 @@ public class GameSaveService {
         gameSaveRepository.delete(save);
         log.info("Удалено сохранение {}: партия {}, ход {}", saveId, save.getName(), save.getTurn());
     }
+
+    /** Граница ступеней доступа (ролевая модель, 25.10.2026); необязательна — тестам без учётных записей не нужна. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AccessGuard accessGuard;
 
     /**
      * Восстанавливает партию из сохранения новой игрой.
@@ -335,7 +522,23 @@ public class GameSaveService {
         if (Boolean.TRUE.equals(save.getAuto()) && !loadableBy(save.getHumanAccounts(), accountId)) {
             throw new ForbiddenException("save.notYours");
         }
-        GameEntity game = restore(deserialize(save.getState()), Boolean.FALSE, accountId);
+        GameSnapshot snapshot = deserialize(save.getState());
+        // МУЛЬТИПЛЕЕРНОЕ СОХРАНЕНИЕ — ТЕ ЖЕ ЛЮДИ (21.12.2026, п. 20): партия на двоих и
+        // больше поднимается ЛОББИ, и постороннему за столом делать нечего — место в ней
+        // занято чужой империей со всеми её колониями. Ручные одиночные сохранения остались
+        // общим добром (их поднимает кто угодно и садится за единственного человека), а
+        // у парии на двоих «первый человек по порядку мест» — это ЧУЖАЯ империя, и вручить
+        // её первому встречному значило бы отдать чужие колонии.
+        long humans = snapshot.players() == null ? 0 : snapshot.players().stream()
+                .filter(player -> player.playerType() == PlayerType.HUMAN).count();
+        if (humans >= 2 && !loadableBy(save.getHumanAccounts(), accountId)) {
+            throw new ForbiddenException("save.multiplayerNotYours");
+        }
+        // Ступень доступа (ролевая модель, 25.10.2026): сохранение большой галактики новичку не поднять.
+        if (accessGuard != null && save.getGalaxySize() != null) {
+            accessGuard.requireGalaxy(accountId, com.sddnw.server.domain.enums.GalaxySize.valueOf(save.getGalaxySize()));
+        }
+        GameEntity game = restore(snapshot, Boolean.FALSE, accountId);
         log.info("Загружено сохранение {}: партия {} продолжается с хода {}",
                 saveId, game.getName(), game.getTurn());
         return game;
@@ -419,13 +622,25 @@ public class GameSaveService {
      */
     private GameEntity restore(GameSnapshot snapshot, Boolean imported, UUID accountId) {
 
+        // Мультиплеерное сохранение собирается ЛОББИ (21.12.2026, п. 20, требование хозяина
+        // проекта: «при присоединении все игроки должны попадать в лобби как при создании
+        // новой и видеть статусы присоединения и готовности»): прежние игроки входят в неё из
+        // списка открытых и готовыются заново. Импортированное (файл, слепок реплея) лобби не
+        // собирает: файл одиночный по правилам, а в реплее все люди — один поднявший, и
+        // готовность «остальных» никто не отметил бы.
+        long humans = snapshot.players() == null ? 0 : snapshot.players().stream()
+                .filter(player -> player.playerType() == PlayerType.HUMAN).count();
+        boolean gathering = !Boolean.TRUE.equals(imported) && humans >= 2;
+
         GameEntity game = new GameEntity();
         game.setName(snapshot.name());
         game.setGalaxySize(snapshot.galaxySize());
         game.setWidthParsecs(snapshot.widthParsecs());
         game.setHeightParsecs(snapshot.heightParsecs());
         game.setStarCount(snapshot.starCount());
-        game.setStatus(GameStatus.IN_PROGRESS);
+        game.setStatus(gathering ? GameStatus.LOBBY : GameStatus.IN_PROGRESS);
+        // ПОДНЯТАЯ: галактика уже в базе, и старту нельзя генерировать её заново (п. 20).
+        game.setRestored(Boolean.TRUE);
         // Партия продолжается с хода, следующего за завершённым.
         game.setTurn(snapshot.completedTurn() + 1);
         game.setTotalPlayers(snapshot.totalPlayers());
@@ -488,6 +703,12 @@ public class GameSaveService {
             if (Boolean.TRUE.equals(imported) && player.getPlayerType() == PlayerType.HUMAN) {
                 player.setAccountId(accountId);
             }
+            // Готовность поднятого стола (п. 20): собравшаяся партия ждёт ПОДТВЕРЖДЕНИЯ
+            // каждого — прежняя готовность слепка к подъёму отношения не имеет. FALSE, а не
+            // пусто: статус «выбирает» виден в лобби, и старт воротами готовности заперт.
+            if (gathering && player.getPlayerType() == PlayerType.HUMAN) {
+                player.setLobbyReady(Boolean.FALSE);
+            }
             players.add(player);
         }
         playerRepository.saveAllAndFlush(players);
@@ -523,10 +744,21 @@ public class GameSaveService {
         Map<Integer, UUID> fleetIdByIndex = restoreFleets(snapshot, playerIdBySlot, systems, designs);
         restoreLeaders(snapshot, playerIdBySlot, systems, fleetIdByIndex);
         restoreTransfers(snapshot, playerIdBySlot, systems);
+        restoreGalacticEffects(snapshot, playerIdBySlot, systems);
         linkHomeSystems(players, snapshot, systems);
         playerRepository.saveAllAndFlush(players);
 
         game.setHostPlayerId(playerIdBySlot.get(snapshot.hostSlot()));
+        // ХОЗЯИН ПОДНЯТОЙ — ПОДНИМАВШИЙ (п. 20): «создать загрузку из сейва может любой
+        // игрок» — и кто поднял, тот собирает стол и стартует, когда все готовы, — прежний
+        // создатель мог в партию вовсе не вернуться. Не игравшему в ней сохранить хозяина
+        // нельзя: вернётся прежний и получит право старта — такое место переспорить некому.
+        if (gathering) {
+            players.stream()
+                    .filter(seat -> accountId != null && accountId.equals(seat.getAccountId()))
+                    .findFirst()
+                    .ifPresent(lifter -> game.setHostPlayerId(lifter.getId()));
+        }
         // Счёт удержания Wardenhold (п. 3) переживает загрузку: держатель назван местом, и
         // без него поднятая партия начинала бы двадцать ходов заново.
         game.setWardenholdVictory(Boolean.TRUE.equals(snapshot.wardenholdVictory()));
@@ -617,7 +849,8 @@ public class GameSaveService {
                 row.setPlayerId(playerId);
                 row.setStarSystemId(systems.get(source.systemIndex()).getId());
                 row.setMonster(source.monster());
-                row.setStrength(source.strength() == null ? 0 : source.strength());
+                row.setStrength(source.strength() == null ? 0
+                        : monsterStrength(source.monster(), source.strength(), source.fullStrength()));
                 row.setSeenTurn(source.seenTurn() == null ? 0 : source.seenTurn());
                 monsters.add(row);
             }
@@ -708,7 +941,8 @@ public class GameSaveService {
      * стартовый проект, и загруженные корабли достаются ему. Иначе флот остался бы без
      * состава, а безымянных кораблей игра больше не знает.
      *
-     * @return проекты в том же порядке, в каком они лежат в слепке
+     * @return проекты в том же порядке, в каком они лежат в слепке, — номер в списке равен номеру в слепке; на месте
+     *         пропущенного проекта {@code null}
      */
     private List<ShipDesignEntity> restoreShipDesigns(GameSnapshot snapshot,
                                                       GameEntity game,
@@ -724,9 +958,18 @@ public class GameSaveService {
         // Источник каждого восстановленного проекта — парой, а не номером: проект без
         // владельца пропускается, и сверка по номеру отдавала его состав СЛЕДУЮЩЕМУ проекту.
         List<ShipDesignSnapshot> sources = new ArrayList<>(snapshot.shipDesigns().size());
+        /*
+          Номер в слепке → проект, с пустым местом на месте пропущенного (05.11.2026, ошибка с хостинга). Состав
+          флота ссылается на проект НОМЕРОМ в слепке, а пропускаются проекты, чьего хозяина среди империй нет, —
+          проект чудища (хозяин «Space Monsters», ячейка −20, по порядку проектов он первый). Список без пропусков
+          сдвигал все номера на один: каждый корабль загруженной партии получал соседний проект, то своей империи,
+          то чужой — фрегат игрока летал по проекту ИИ, подписывался UUID и не мог разведывать.
+        */
+        List<ShipDesignEntity> byIndex = new ArrayList<>(snapshot.shipDesigns().size());
         for (ShipDesignSnapshot source : snapshot.shipDesigns()) {
             UUID ownerId = playerIdBySlot.get(source.ownerSlot());
             if (ownerId == null) {
+                byIndex.add(null);
                 continue;
             }
             sources.add(source);
@@ -748,6 +991,7 @@ public class GameSaveService {
             design.setTrophy(Boolean.TRUE.equals(source.trophy()));
             design.setBuilt(source.built() == null ? 0 : source.built());
             restored.add(design);
+            byIndex.add(design);
         }
         shipDesignRepository.saveAllAndFlush(restored);
 
@@ -769,7 +1013,7 @@ public class GameSaveService {
             }
         }
         shipDesignComponentRepository.saveAll(components);
-        return restored;
+        return byIndex;
     }
 
     /**
@@ -835,7 +1079,7 @@ public class GameSaveService {
                                     List<ShipDesignEntity> designs) {
         Map<UUID, ShipDesignEntity> firstDesignByOwner = new HashMap<>();
         for (ShipDesignEntity design : designs) {
-            if (!Boolean.TRUE.equals(design.getObsolete())) {
+            if (design != null && !Boolean.TRUE.equals(design.getObsolete())) {
                 firstDesignByOwner.putIfAbsent(design.getOwnerPlayerId(), design);
             }
         }
@@ -853,7 +1097,8 @@ public class GameSaveService {
                 continue;
             }
             for (FleetShipSnapshot part : composition) {
-                if (part.designIndex() == null || part.designIndex() >= designs.size()) {
+                if (part.designIndex() == null || part.designIndex() >= designs.size()
+                        || designs.get(part.designIndex()) == null) {
                     continue;
                 }
                 FleetShipEntity restored = fleetShip(fleet.getId(), designs.get(part.designIndex()).getId(),
@@ -901,6 +1146,8 @@ public class GameSaveService {
             transfer.setPopulation(source.population());
             transfer.setDepartedTurn(source.departedTurn() == null ? 0 : source.departedTurn());
             transfer.setJob(source.job());
+            // Ход прихода (п. 17): старый слепок его не знает — рейс придёт концом текущего.
+            transfer.setArrivalTurn(source.arrivalTurn());
             transfers.add(transfer);
         }
         transferRepository.saveAll(transfers);
@@ -932,6 +1179,12 @@ public class GameSaveService {
             relation.setTreaties(source.treaties() == null ? Set.of() : new LinkedHashSet<>(source.treaties()));
             relation.setMetTurn(source.metTurn());
             relation.setInContact(source.inContact() == null || Boolean.TRUE.equals(source.inContact()));
+            relation.setTreatyAskedTurn(source.treatyAskedTurn());
+            relation.setTreatyAskedTrust(source.treatyAskedTrust());
+            relation.setTreatyAskedAccepted(source.treatyAskedAccepted());
+            relation.setExchangeAskedTurn(source.exchangeAskedTurn());
+            relation.setExchangeAskedTrust(source.exchangeAskedTrust());
+            relation.setExchangeAskedAccepted(source.exchangeAskedAccepted());
             relations.add(relation);
         }
         relationRepository.saveAll(relations);
@@ -1010,7 +1263,8 @@ public class GameSaveService {
             if (index != null) {
                 monstersByPlayerId.computeIfAbsent(row.getPlayerId(), key -> new ArrayList<>())
                         .add(new com.sddnw.server.domain.save.MonsterIntelSnapshot(index, row.getMonster(),
-                                row.getStrength(), row.getSeenTurn()));
+                                row.getStrength(), row.getSeenTurn(),
+                                row.getMonster() == null ? null : row.getMonster().getStrength()));
             }
         }
         monstersByPlayerId.values().forEach(list -> list.sort(java.util.Comparator
@@ -1072,7 +1326,8 @@ public class GameSaveService {
                         player.getDryExplorations(),
                         player.getChapter(),
                         player.getMentorPlayerId() == null ? null : slotByPlayerId.get(player.getMentorPlayerId()),
-                        player.getAiSkill()))
+                        player.getAiSkill(),
+                        player.getFleetUpkeep()))
                 .toList();
 
         List<StarSystemSnapshot> systemSnapshots = systems.stream()
@@ -1085,7 +1340,8 @@ public class GameSaveService {
                         system.getMonster(),
                         system.getMonsterStrength(),
                         system.getSpecialClaimed(),
-                        planetSnapshots(system, slotByPlayerId, buildingsByPlanetId)))
+                        planetSnapshots(system, slotByPlayerId, buildingsByPlanetId),
+                        system.getMonster() == null ? null : system.getMonster().getStrength()))
                 .toList();
 
         // Номер флота в списке флотов слепка — по нему лидер находит свой флот (пункт 28).
@@ -1135,7 +1391,57 @@ public class GameSaveService {
                                 .map(mod -> new com.sddnw.server.domain.save.GameModSnapshot(mod.getName(),
                                         mod.getBuildings(), mod.getShips(), mod.getTechnologies(), mod.getLeaders()))
                                 .orElse(null)
-                        : null);
+                        : null,
+                galacticEffectSnapshots(game.getId(), slotByPlayerId, systems, indexBySystemId));
+    }
+
+    /** Действующие галактические события — журнал, пункт 45: цели названы местом империи и номерами. */
+    private List<com.sddnw.server.domain.save.GalacticEffectSnapshot> galacticEffectSnapshots(
+            UUID gameId, Map<UUID, Integer> slotByPlayerId, List<StarSystemEntity> systems,
+            Map<UUID, Integer> indexBySystemId) {
+        Map<UUID, Integer> planetIndexById = new HashMap<>();
+        for (StarSystemEntity system : systems) {
+            List<PlanetEntity> planets = system.getPlanets();
+            for (int index = 0; index < planets.size(); index++) {
+                planetIndexById.put(planets.get(index).getId(), index);
+            }
+        }
+        List<com.sddnw.server.domain.save.GalacticEffectSnapshot> snapshots = new ArrayList<>();
+        for (com.sddnw.server.domain.entity.GalacticEffectEntity effect
+                : galacticEffectRepository.findAllByGameIdAndActiveTrueOrderByStartTurnAscKindAsc(gameId)) {
+            snapshots.add(new com.sddnw.server.domain.save.GalacticEffectSnapshot(effect.getKind(),
+                    effect.getPlayerId() == null ? null : slotByPlayerId.get(effect.getPlayerId()),
+                    effect.getStarSystemId() == null ? null : indexBySystemId.get(effect.getStarSystemId()),
+                    effect.getPlanetId() == null ? null : planetIndexById.get(effect.getPlanetId()),
+                    effect.getStartTurn(), effect.getEndTurn(), effect.getMonster()));
+        }
+        return snapshots;
+    }
+
+    /** Действующие галактические события — журнал, пункт 45; старые слепки их не несут. */
+    private void restoreGalacticEffects(GameSnapshot snapshot, Map<Integer, UUID> playerIdBySlot,
+                                        List<StarSystemEntity> systems) {
+        if (snapshot.galacticEffects() == null || systems.isEmpty()) {
+            return;
+        }
+        UUID gameId = systems.getFirst().getGame().getId();
+        List<com.sddnw.server.domain.entity.GalacticEffectEntity> rows = new ArrayList<>();
+        for (com.sddnw.server.domain.save.GalacticEffectSnapshot source : snapshot.galacticEffects()) {
+            com.sddnw.server.domain.entity.GalacticEffectEntity row = new com.sddnw.server.domain.entity.GalacticEffectEntity();
+            row.setGameId(gameId);
+            row.setKind(source.kind());
+            row.setPlayerId(source.ownerSlot() == null ? null : playerIdBySlot.get(source.ownerSlot()));
+            if (source.systemIndex() != null && source.systemIndex() >= 0 && source.systemIndex() < systems.size()) {
+                row.setStarSystemId(systems.get(source.systemIndex()).getId());
+                row.setPlanetId(planetAt(systems, source.systemIndex(), source.planetIndex()));
+            }
+            row.setStartTurn(source.startTurn());
+            row.setEndTurn(source.endTurn());
+            row.setMonster(source.monster());
+            row.setActive(Boolean.TRUE);
+            rows.add(row);
+        }
+        galacticEffectRepository.saveAll(rows);
     }
 
     /** Лидеры партии — трек техдолга, пункт 28: ушедшие (DISMISSED) не нужны никому. */
@@ -1224,7 +1530,8 @@ public class GameSaveService {
                 continue;
             }
             snapshots.add(new PopulationTransferSnapshot(slot, from[0], from[1], to[0], to[1],
-                    transfer.getPopulation(), transfer.getDepartedTurn(), transfer.getJob()));
+                    transfer.getPopulation(), transfer.getDepartedTurn(), transfer.getJob(),
+                    transfer.getArrivalTurn()));
         }
         return snapshots;
     }
@@ -1330,7 +1637,13 @@ public class GameSaveService {
                         relation.getTrust(),
                         List.copyOf(relation.getTreaties()),
                         relation.getMetTurn(),
-                        relation.getInContact()));
+                        relation.getInContact(),
+                        relation.getTreatyAskedTurn(),
+                        relation.getTreatyAskedTrust(),
+                        relation.getTreatyAskedAccepted(),
+                        relation.getExchangeAskedTurn(),
+                        relation.getExchangeAskedTrust(),
+                        relation.getExchangeAskedAccepted()));
             }
         }
         return snapshots;
@@ -1431,7 +1744,9 @@ public class GameSaveService {
                         planet.getTerraformCount(),
                         planet.getAndroidFarmers(),
                         planet.getAndroidWorkers(),
-                        planet.getAndroidScientists()))
+                        planet.getAndroidScientists(),
+                        planet.getCapturedTurn(),
+                        planet.getBuildOrder()))
                 .toList();
     }
 
@@ -1454,6 +1769,9 @@ public class GameSaveService {
         player.setAiPersonality(snapshot.aiPersonality());
         player.setAiObjective(snapshot.aiObjective());
         player.setAiSkill(snapshot.aiSkill());
+        // Содержание флота за прошлый ход (п. 14): его покажет казна на карте; старый слепок
+        // не знает его — поднятая партия пересчитает первым же ходом.
+        player.setFleetUpkeep(snapshot.fleetUpkeep());
         // Слепок, снятый до новой палитры знамён (пункт 168), несёт прежний оттенок.
         player.setColor(BannerColor.current(snapshot.color()));
         // Пропуск выдаётся новый: старый остался у игроков исходной партии. А вот ХОЗЯИН
@@ -1469,7 +1787,11 @@ public class GameSaveService {
         player.setNote(snapshot.note());
         player.setJoinedAt(OffsetDateTime.now());
         player.setResearchCategoryCode(snapshot.researchCategoryCode());
-        player.setResearchLevelOrder(snapshot.researchLevelOrder());
+        // Цель науки — тоже по коду выбранной технологии, если она есть (см. researchCatalog).
+        ResearchCatalog.TechnologyPlace target = snapshot.researchOptionCode() == null ? null
+                : researchCatalog.places().get(snapshot.researchOptionCode());
+        player.setResearchLevelOrder(target != null && target.categoryCode().equals(snapshot.researchCategoryCode())
+                ? target.levelOrder() : snapshot.researchLevelOrder());
         player.setResearchOptionCode(snapshot.researchOptionCode());
         player.setResearchLastCategoryCode(snapshot.researchLastCategoryCode());
         // Сохранения, снятые до появления исследований, поля исследований не содержат.
@@ -1477,6 +1799,29 @@ public class GameSaveService {
         // Сохранения, снятые до появления казны, кредитов не содержат.
         player.setCredits(snapshot.credits() == null ? 0 : snapshot.credits());
         return player;
+    }
+
+    /**
+     * Полная сила чудищ до 22.10.2026 — мера слепков, снятых раньше, чем сила стала мериться составом
+     * оригинала (п. 11.1, {@code SpaceMonster}). Те же числа переводит миграция 157 в живых партиях.
+     */
+    private static final Map<SpaceMonster, Integer> LEGACY_MONSTER_STRENGTH = Map.of(
+            SpaceMonster.AMOEBA, 120, SpaceMonster.CRYSTAL, 200, SpaceMonster.EEL, 320,
+            SpaceMonster.HYDRA, 500, SpaceMonster.DRAGON, 800, SpaceMonster.GUARDIAN, 2000);
+
+    /**
+     * Сила сторожа из слепка в нынешней мере — п. 11.1: раненый остаётся раненым в той же доле.
+     * Полная сила на момент слепка берётся из него самого, а у прежних слепков — прежняя.
+     */
+    static Integer monsterStrength(SpaceMonster monster, Integer strength, Integer savedFull) {
+        if (monster == null || strength == null || strength <= 0) {
+            return strength;
+        }
+        int full = savedFull != null && savedFull > 0 ? savedFull : LEGACY_MONSTER_STRENGTH.get(monster);
+        if (full == monster.getStrength()) {
+            return strength;
+        }
+        return (int) Math.max(1, Math.min(monster.getStrength(), (long) strength * monster.getStrength() / full));
     }
 
     private StarSystemEntity restoreSystem(StarSystemSnapshot snapshot, Map<Integer, UUID> playerIdBySlot) {
@@ -1490,7 +1835,8 @@ public class GameSaveService {
         // открывалась без боя. Слепок прошлой версии этих полей не несёт — приходит null,
         // и система просто оказывается чистой, как и была до починки.
         system.setMonster(snapshot.monster());
-        system.setMonsterStrength(snapshot.monsterStrength());
+        system.setMonsterStrength(monsterStrength(snapshot.monster(), snapshot.monsterStrength(),
+                snapshot.monsterFullStrength()));
         system.setSpecialClaimed(Boolean.TRUE.equals(snapshot.specialClaimed()));
 
         for (PlanetSnapshot snapshotPlanet : snapshot.planets()) {
@@ -1524,7 +1870,9 @@ public class GameSaveService {
             planet.setAndroidFarmers(snapshotPlanet.androidFarmers());
             planet.setAndroidWorkers(snapshotPlanet.androidWorkers());
             planet.setAndroidScientists(snapshotPlanet.androidScientists());
+            planet.setCapturedTurn(snapshotPlanet.capturedTurn());
             planet.setProjectPoints(snapshotPlanet.projectPoints() == null ? 0 : snapshotPlanet.projectPoints());
+            planet.setBuildOrder(snapshotPlanet.buildOrder());
             // Слепки, снятые до появления колониальных баз, о них не знают.
             planet.setColonyBaseReady(Boolean.TRUE.equals(snapshotPlanet.colonyBaseReady()));
             planet.setHomeworld(snapshotPlanet.homeworld());
@@ -1580,12 +1928,16 @@ public class GameSaveService {
         }
 
         List<PlayerTechnologyEntity> technologies = new ArrayList<>();
+        Map<String, ResearchCatalog.TechnologyPlace> places = researchCatalog.places();
         for (PlayerEntity player : players) {
             for (PlayerTechnologySnapshot snapshotTechnology : bySlot.getOrDefault(player.getSlot(), List.of())) {
                 PlayerTechnologyEntity technology = new PlayerTechnologyEntity();
                 technology.setPlayerId(player.getId());
                 technology.setCategoryCode(snapshotTechnology.categoryCode());
-                technology.setLevelOrder(snapshotTechnology.levelOrder());
+                // Номер уровня — по коду из нынешнего дерева: в разделе могли вставить уровень.
+                ResearchCatalog.TechnologyPlace place = places.get(snapshotTechnology.optionCode());
+                technology.setLevelOrder(place != null && place.categoryCode().equals(snapshotTechnology.categoryCode())
+                        ? place.levelOrder() : snapshotTechnology.levelOrder());
                 technology.setOptionCode(snapshotTechnology.optionCode());
                 technology.setAcquiredTurn(snapshotTechnology.acquiredTurn());
                 technologies.add(technology);

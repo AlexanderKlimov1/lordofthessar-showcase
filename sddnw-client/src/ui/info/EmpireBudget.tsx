@@ -15,9 +15,9 @@ import { figureLabelClass, signed, type Tone } from '../accent';
  * каждой колонии, и спрашивать их отдельным запросом незачем. Валовой доход — это чистый
  * плюс содержание: сервер отдаёт колонию уже за вычетом её построек.
  *
- * <i>Чего ещё нет:</i> в MOO II содержание платят и корабли, и грузовики, и шпионы, —
- * здесь его берут только здания. Как появится содержание флота, оно встанет отдельной
- * строкой сюда же.
+ * Содержание ФЛОТА (п. 14, 21.12.2026): перебор командных очков (10 gc за очко, как в
+ * MOO II) и занятые грузовики — сервер пишет его на игроке концом хода, и бюджет берёт
+ * той же суммой, что списывается из казны. Шпионы пока содержания не платят.
  */
 export function EmpireBudget() {
   const map = useGameStore((state) => state.map);
@@ -28,10 +28,16 @@ export function EmpireBudget() {
     .flatMap((system) => system.planets)
     .filter((planet) => planet.ownerPlayerId === credentials?.playerId && planet.colony);
 
-  const net = colonies.reduce((total, planet) => total + (planet.colony?.income ?? 0), 0);
+  const colonyIncome = colonies.reduce((total, planet) => total + (planet.colony?.income ?? 0), 0);
   const upkeep = colonies.reduce((total, planet) => total + (planet.colony?.upkeep ?? 0), 0);
+  // Жалованье лидеров (п. 7, 21.12.2026): сервер считает его одной формулой с казной на карте —
+  // и бюджет показывает той же суммой, что списывается концом хода.
+  const salary = self?.leadersSalary ?? 0;
+  // Содержание флота за прошлый ход (п. 14): перебор командных очков и занятые грузовики.
+  const fleet = self?.fleetUpkeep ?? 0;
+  const net = colonyIncome - salary - fleet;
   /** Во что упирается столбец диаграммы: единица бережёт от деления на ноль на первом ходу. */
-  const peak = Math.max(1, net + upkeep, upkeep);
+  const peak = Math.max(1, net + upkeep + fleet, upkeep + fleet);
 
   return (
     <section className="border-t border-space-700 px-3 py-2">
@@ -47,13 +53,16 @@ export function EmpireBudget() {
         содержание выше дохода, и столбец дохода иначе упёрся бы в потолок вместе с ним.
       */}
       <div className="mb-2 flex h-16 items-end gap-3 border-b border-space-800 px-2 pb-1">
-        <Bar label={t('budget.income')} value={net + upkeep} peak={peak} tone="bg-accent" />
-        <Bar label={t('budget.upkeep')} value={upkeep} peak={peak} tone="bg-warn" />
+        <Bar label={t('budget.income')} value={net + upkeep + fleet} peak={peak} tone="bg-accent" />
+        <Bar label={t('budget.upkeep')} value={upkeep + fleet} peak={peak} tone="bg-warn" />
       </div>
 
       <dl className="space-y-0.5">
-        <Line label={t('budget.income')} value={net + upkeep} />
+        <Line label={t('budget.income')} value={net + upkeep + fleet} />
         <Line label={t('budget.upkeep')} value={-upkeep} />
+        {salary > 0 ? <Line label={t('budget.salary')} value={-salary} /> : null}
+        {/* Содержание флота (п. 14): своей строкой, как в Maintenance Chart оригинала. */}
+        {fleet > 0 ? <Line label={t('budget.fleet')} value={-fleet} /> : null}
         <div className="my-1 border-t border-space-800" />
         <Line label={t('budget.net')} value={net} strong />
         <Line label={t('budget.treasury')} value={self?.credits ?? 0} plain />

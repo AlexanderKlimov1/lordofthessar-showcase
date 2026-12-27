@@ -2,6 +2,7 @@ package com.sddnw.server.service;
 
 import com.sddnw.server.domain.entity.GameEntity;
 import com.sddnw.server.domain.entity.PlanetEntity;
+import com.sddnw.server.domain.enums.ColonyAcquisition;
 import com.sddnw.server.domain.entity.PlayerEntity;
 import com.sddnw.server.domain.entity.StarSystemEntity;
 import com.sddnw.server.dto.ColonizeRequest;
@@ -10,8 +11,11 @@ import com.sddnw.server.dto.InvadeRequest;
 import com.sddnw.server.dto.InvasionResultDto;
 import com.sddnw.server.dto.MoveQueueRequest;
 import com.sddnw.server.dto.BuildModeRequest;
+import com.sddnw.server.web.error.BadRequestException;
 import com.sddnw.server.dto.EnqueueTemplateRequest;
 import com.sddnw.server.dto.PlanetDto;
+import com.sddnw.server.dto.BuildNowRequest;
+import com.sddnw.server.dto.BuyProjectsRequest;
 import com.sddnw.server.dto.QueueProjectsRequest;
 import com.sddnw.server.dto.StarSystemDto;
 import com.sddnw.server.dto.TemplateLaidDto;
@@ -162,10 +166,41 @@ public class PlanetService {
                                            UUID accountId) {
         PlayerEntity player = gameAccess.requirePlayerOfRunningGame(gameId, request.accessToken());
         ColonyService.TemplateOutcome outcome =
-                colonyService.enqueueTemplate(player, planetId, templateCodes(accountId, request));
+                colonyService.enqueueTemplate(player, planetId, templateCodes(accountId, request), Boolean.TRUE);
         return new TemplateLaidDto(gameMapper.toPlanet(outcome.planet()), outcome.skipped().stream()
                 .map(skip -> new TemplateLaidDto.Skipped(messages.display(skip.name()), messages.display(skip.reason())))
                 .toList());
+    }
+
+    /**
+     * Порядок стройки по умолчанию новой колонии — 21.10.2026, решение хозяина проекта: шаблон учётной
+     * записи, отмеченный для этого случая (корабль, база, захват), закладывается тем же путём, что и
+     * шаблон руками ({@code ColonyService.enqueueTemplate}): что колонии сейчас не по силам, молча
+     * пропускается. Заводится только по действию ЧЕЛОВЕКА — сюда и приходят все его заселения и
+     * захваты; колонии ИИ стройку выбирают сами.
+     * <p>
+     * Ничего не легло — тихо: отказ из {@code enqueueTemplate}, позванного через прокси, пометил бы
+     * игровую транзакцию на откат, и шаблон из одних неизученных зданий отменил бы саму колонию.
+     */
+    private void defaultOrder(PlayerEntity player, UUID planetId, ColonyAcquisition kind) {
+        defaultOrder(player, planetId, kind, null, null);
+    }
+
+    /**
+     * Порядок стройки новой колонии с выбором игрока — 21.10.2026, решение хозяина проекта: при
+     * заселении игрок называет сохранённый порядок ({@code templateId}) или отказывается от него
+     * ({@code none}); не сказал ничего — порядок по умолчанию для этого случая, как прежде.
+     */
+    private void defaultOrder(PlayerEntity player, UUID planetId, ColonyAcquisition kind,
+                              UUID templateId, Boolean none) {
+        if (player.getAccountId() == null || Boolean.TRUE.equals(none)) {
+            return;
+        }
+        java.util.Optional<List<String>> codes = templateId != null
+                ? java.util.Optional.of(buildTemplates.require(player.getAccountId(), templateId).projects())
+                : buildTemplates.defaultFor(player.getAccountId(), kind);
+        codes.filter(list -> !list.isEmpty())
+                .ifPresent(list -> colonyService.enqueueTemplate(player, planetId, list, Boolean.FALSE));
     }
 
     /** Коды шаблона: своя транзакция истории, отдельно от игровой. */
@@ -181,6 +216,20 @@ public class PlanetService {
      * Забыв аннотацию, получаешь `LazyInitializationException` и ответ 500 на действии,
      * которое отработало правильно.
      */
+    /** Жители колонии — минимум еды и грязи, остальные в науку ({@link ColonyService#minimalJobs}). */
+    @Transactional
+    public PlanetDto minimalJobs(UUID gameId, UUID planetId, String accessToken) {
+        PlayerEntity player = gameAccess.requirePlayerOfRunningGame(gameId, accessToken);
+        return gameMapper.toPlanet(colonyService.minimalJobs(player, planetId));
+    }
+
+    /** «Расстановка по умолчанию» всем колониям игрока разом — сцена «Колонии» (25.10.2026). */
+    @Transactional
+    public List<PlanetDto> minimalJobsAll(UUID gameId, String accessToken) {
+        PlayerEntity player = gameAccess.requirePlayerOfRunningGame(gameId, accessToken);
+        return colonyService.minimalJobsAll(player).stream().map(gameMapper::toPlanet).toList();
+    }
+
     @Transactional
     public PlanetDto setBuildMode(UUID gameId, UUID planetId, BuildModeRequest request) {
         PlayerEntity player = gameAccess.requirePlayerOfRunningGame(gameId, request.accessToken());
@@ -197,11 +246,47 @@ public class PlanetService {
     @Transactional
     public List<PlanetDto> enqueueAll(UUID gameId, QueueProjectsRequest request) {
         PlayerEntity player = gameAccess.requirePlayerOfRunningGame(gameId, request.accessToken());
-        SetProjectRequest one = new SetProjectRequest(
-                request.accessToken(), request.projectCode(), request.top(), null);
-        return colonyService.enqueueAll(player, request.planetIds(), one).stream()
+        // Список проектов (20.10.2026) — очередь окна стройки набора колоний: каждый проект встаёт следом
+        // за прежним у каждой колонии, и всё в одной транзакции — отказ любого откатывает весь приказ.
+        List<String> codes = request.projectCodes() != null && !request.projectCodes().isEmpty()
+                ? request.projectCodes()
+                : request.projectCode() == null ? List.of() : List.of(request.projectCode());
+        if (codes.isEmpty()) {
+            throw new BadRequestException("colony.queueNothing");
+        }
+        java.util.Map<UUID, PlanetEntity> changed = new java.util.LinkedHashMap<>();
+        for (String code : codes) {
+            SetProjectRequest one = new SetProjectRequest(request.accessToken(), code, request.top(), null);
+            colonyService.enqueueAll(player, request.planetIds(), one)
+                    .forEach(planet -> changed.put(planet.getId(), planet));
+        }
+        return changed.values().stream().map(gameMapper::toPlanet).toList();
+    }
+
+    /**
+     * Изученное здание — текущей стройкой всем колониям, где оно по силам (20.10.2026, галочка «К постройке» в сцене
+     * прорыва): прежняя стройка уходит первой в очередь.
+     */
+    @Transactional
+    public List<PlanetDto> buildNowEverywhere(UUID gameId, BuildNowRequest request) {
+        PlayerEntity player = gameAccess.requirePlayerOfRunningGame(gameId, request.accessToken());
+        return colonyService.buildNowEverywhere(player, request.projectCode()).stream()
                 .map(gameMapper::toPlanet)
                 .toList();
+    }
+
+    /**
+     * Выкуп стройки набору колоний — п. 10 (20.10.2026): все или ни одной. Каждая колония выкупается тем же путём,
+     * что и по одной (и пишет свою строку отмены), а отказ любой — не хватило казны, нечего выкупать — откатывает
+     * весь приказ: наполовину купленный набор игрок не просил.
+     */
+    @Transactional
+    public List<PlanetDto> buyAll(UUID gameId, BuyProjectsRequest request) {
+        List<PlanetDto> bought = new java.util.ArrayList<>(request.planetIds().size());
+        for (UUID planetId : request.planetIds()) {
+            bought.add(buyProject(gameId, planetId, request.accessToken()));
+        }
+        return bought;
     }
 
     /** Убрать проект из очереди стройки — п. 10. */
@@ -230,6 +315,9 @@ public class PlanetService {
         PlayerEntity player = gameAccess.requirePlayer(game, request.accessToken());
         GroundCombatService.Outcome outcome =
                 groundCombatService.invade(player, game.getTurn(), planetId, request);
+        if (Boolean.TRUE.equals(outcome.captured())) {
+            defaultOrder(player, request.targetPlanetId(), ColonyAcquisition.CAPTURED);
+        }
 
         StarSystemEntity system = colonyService.planet(planetId).getStarSystem();
         return new InvasionResultDto(
@@ -251,9 +339,10 @@ public class PlanetService {
     @Transactional
     public StarSystemDto colonizeFromFleet(UUID gameId, UUID fleetId, FleetLandingRequest request) {
         PlayerEntity player = gameAccess.requirePlayerOfRunningGame(gameId, request.accessToken());
-        StarSystemEntity system = expeditionService
-                .colonize(player, fleetId, request.targetPlanetId())
-                .getStarSystem();
+        PlanetEntity founded = expeditionService.colonize(player, fleetId, request.targetPlanetId());
+        defaultOrder(player, founded.getId(), ColonyAcquisition.SHIP, request.buildTemplateId(),
+                request.noBuildTemplate());
+        StarSystemEntity system = founded.getStarSystem();
         return gameMapper.toSystem(system, colonyService.context(system.getPlanets()),
                         intelService.presentLens(player, system.getId()));
     }
@@ -282,6 +371,9 @@ public class PlanetService {
         PlayerEntity player = gameAccess.requirePlayer(game, request.accessToken());
         GroundCombatService.Outcome outcome = expeditionService.invade(
                 player, fleetId, request.targetPlanetId(), game.getTurn(), game.getId());
+        if (Boolean.TRUE.equals(outcome.captured())) {
+            defaultOrder(player, request.targetPlanetId(), ColonyAcquisition.CAPTURED);
+        }
 
         StarSystemEntity system = colonyService.planet(request.targetPlanetId()).getStarSystem();
         return new InvasionResultDto(
@@ -306,6 +398,7 @@ public class PlanetService {
         PlayerEntity player = gameAccess.requirePlayer(game, request.accessToken());
         PlanetEntity planet = expeditionService.mindControl(
                 player, fleetId, request.targetPlanetId(), game.getTurn(), game.getId());
+        defaultOrder(player, planet.getId(), ColonyAcquisition.CAPTURED);
 
         StarSystemEntity system = planet.getStarSystem();
         return gameMapper.toSystem(system, colonyService.context(system.getPlanets()),
@@ -321,7 +414,10 @@ public class PlanetService {
     @Transactional
     public StarSystemDto colonize(UUID gameId, UUID planetId, ColonizeRequest request) {
         PlayerEntity player = gameAccess.requirePlayerOfRunningGame(gameId, request.accessToken());
-        StarSystemEntity system = colonyService.colonize(player, planetId, request).getStarSystem();
+        PlanetEntity founded = colonyService.colonize(player, planetId, request);
+        defaultOrder(player, founded.getId(), ColonyAcquisition.BASE, request.buildTemplateId(),
+                request.noBuildTemplate());
+        StarSystemEntity system = founded.getStarSystem();
         return gameMapper.toSystem(system, colonyService.context(system.getPlanets()),
                         intelService.presentLens(player, system.getId()));
     }

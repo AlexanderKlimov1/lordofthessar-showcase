@@ -74,6 +74,31 @@ public record BuildingEffects(
         return amount(BuildingEffectType.FOOD_PER_FARMER);
     }
 
+    /** Туземцев на планете колонии ({@link BuildingEffectType#NATIVE_FARMERS}). */
+    public Integer nativeFarmers() {
+        return amount(BuildingEffectType.NATIVE_FARMERS);
+    }
+
+    /** Андроидов-фермеров колонии ({@link BuildingEffectType#ANDROID_FARMERS}). */
+    public Integer androidFarmers() {
+        return amount(BuildingEffectType.ANDROID_FARMERS);
+    }
+
+    /** Андроидов-рабочих колонии. */
+    public Integer androidWorkers() {
+        return amount(BuildingEffectType.ANDROID_WORKERS);
+    }
+
+    /** Андроидов-учёных колонии. */
+    public Integer androidScientists() {
+        return amount(BuildingEffectType.ANDROID_SCIENTISTS);
+    }
+
+    /** Прибавка к еде с фермера в половинах единицы ({@link BuildingEffectType#FOOD_HALF_PER_FARMER}). */
+    public Integer foodHalfPerFarmer() {
+        return amount(BuildingEffectType.FOOD_HALF_PER_FARMER);
+    }
+
     public Integer productionFlat() {
         return amount(BuildingEffectType.PRODUCTION_FLAT);
     }
@@ -183,5 +208,20 @@ public record BuildingEffects(
     /** Грязи у колонии нет вовсе — п. 10: свалка в ядре или неприхотливая раса (п. 7). */
     public Boolean pollutionFree() {
         return amount(BuildingEffectType.POLLUTION_NONE) > 0;
+    }
+
+    /** Поправка к цене постройки кораблей — Ship Construction Cost (27.12.2026). */
+    public Integer shipCostPercent() {
+        return amount(BuildingEffectType.SHIP_COST_PERCENT);
+    }
+
+    /** Процент к выходу товаров колонии — Supreme Cost Efficiency (27.12.2026). */
+    public Integer tradeGoodsPercent() {
+        return amount(BuildingEffectType.TRADE_GOODS_PERCENT);
+    }
+
+    /** Процент к эффективности домов — Supreme Cost Efficiency (27.12.2026). */
+    public Integer housingPercent() {
+        return amount(BuildingEffectType.HOUSING_PERCENT);
     }
 }

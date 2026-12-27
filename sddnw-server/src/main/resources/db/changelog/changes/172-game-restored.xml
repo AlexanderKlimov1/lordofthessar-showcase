@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Признак ПОДНЯТОЙ партии (21.12.2026, п. 20, требование хозяина проекта): партия на
+        двоих и больше, снятая с сохранения, собирается в ЛОББИ — прежние игроки видят её в
+        списке открытых, входят и готовыятся, как за новым столом. Галактика у неё уже поднята
+        из слепка, и старту запрещено генерировать её заново — признак и есть эта пометка.
+        Пусто у старых строк — те поднимались сразу идущими, как прежде.
+    -->
+    <changeSet id="172-01-game-restored" author="sddnw">
+        <addColumn tableName="game">
+            <column name="restored" type="BOOLEAN">
+                <constraints nullable="true"/>
+            </column>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

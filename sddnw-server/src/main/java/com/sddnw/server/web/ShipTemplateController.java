@@ -28,6 +28,10 @@ public class ShipTemplateController {
     private final ShipTemplateService templates;
     private final AccountService accountService;
 
+    /** Сохранять в библиотеку — не новичку (ролевая модель, 25.10.2026); список и удаление открыты всем. */
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.sddnw.server.service.AccessGuard accessGuard;
+
     public ShipTemplateController(ShipTemplateService templates, AccountService accountService) {
         this.templates = templates;
         this.accountService = accountService;
@@ -41,7 +45,7 @@ public class ShipTemplateController {
     /** Новый проект библиотеки или правка своего: пустой `id` — новый. */
     @PostMapping
     public ShipTemplateDto save(@Valid @RequestBody ShipTemplateDto request, @AccountToken String accountToken) {
-        return templates.save(accountService.require(accountToken).getId(), request);
+        return templates.save(accessGuard.requireLibrary(accountService.require(accountToken)).getId(), request);
     }
 
     @DeleteMapping("/{templateId}")

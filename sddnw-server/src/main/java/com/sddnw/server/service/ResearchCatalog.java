@@ -455,7 +455,8 @@ public class ResearchCatalog {
                             // выводится из справочников зданий и кораблей, а дерево о них
                             // ничего не знает и знать не должно.
                             null,
-                            null))
+                            null,
+                            tech.replaces()))
                     .toList();
             levels.add(new ResearchLevelDto(
                     i + 1,
@@ -506,7 +507,9 @@ public class ResearchCatalog {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     private record Technology(String code, LocalizedText name, LocalizedText description,
-                              List<Effect> effects) {
+                              List<Effect> effects,
+                              /** Строй, который технология заменяет — у апгрейдов «Развитого правления». */
+                              String replaces) {
     }
 
     /** Действие технологии — пара «тип — количество», как у зданий (п. 9). */

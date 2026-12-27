@@ -13,10 +13,15 @@ interface Credit {
 }
 
 /*
- * СТОРОННЕЕ В СБОРКЕ — backlog-promo, пункт 48. Список собран проходом по сборке (`dist/`),
- * `package.json` клиента и `pom.xml` сервера 07.10.2026. Новый сторонний материал — строка здесь:
- * то, что годится бесплатной игре, не всегда годится платной, и атрибуция обязана быть видна
- * ИГРОКУ, а не только лежать в `CREDITS.md` рядом с файлами.
+ * СТОРОННЕЕ В СБОРКЕ — backlog-promo, пункт 48. Список собран проходом по сборке (`dist/`)
+ * 07.10.2026. Новый сторонний материал — строка здесь: то, что годится бесплатной игре, не всегда
+ * годится платной, и атрибуция обязана быть видна ИГРОКУ, а не только лежать в `CREDITS.md`.
+ *
+ * Библиотек здесь нет (20.10.2026, решение хозяина проекта: технологии, на которых сделана игра,
+ * игроку не нужны). Их лицензиям это не мешает: уведомления MIT клиентских библиотек (React,
+ * Phaser) сборка сохраняет сама комментариями `@license` в бандле, а библиотеки сервера в браузер
+ * не уходят вовсе. Подключая клиентскую библиотеку, чья лицензия требует ВИДИМОЙ подписи, —
+ * верни её строкой сюда.
  */
 const MATERIALS: Credit[] = [
   { what: 'about.credit.planets', who: 'NASA / JPL-Caltech, ESA, USGS', license: 'Public domain',
@@ -28,27 +33,11 @@ const MATERIALS: Credit[] = [
     link: 'https://openfontlicense.org' },
 ];
 
-const CLIENT: Credit[] = [
-  { what: 'about.lib.react', who: 'Meta Platforms — React, React DOM', license: 'MIT' },
-  { what: 'about.lib.phaser', who: 'Phaser Studio — Phaser 3', license: 'MIT' },
-  { what: 'about.lib.xstate', who: 'Stately — XState, @xstate/react', license: 'MIT' },
-  { what: 'about.lib.zustand', who: 'Poimandres — Zustand', license: 'MIT' },
-];
-
-const SERVER: Credit[] = [
-  { what: 'about.lib.spring', who: 'Broadcom — Spring Boot, Spring Framework, Spring Security Crypto', license: 'Apache-2.0' },
-  { what: 'about.lib.hibernate', who: 'Red Hat — Hibernate ORM, Hibernate Validator', license: 'LGPL-2.1 / Apache-2.0' },
-  { what: 'about.lib.liquibase', who: 'Liquibase', license: 'Apache-2.0' },
-  { what: 'about.lib.jackson', who: 'FasterXML — Jackson', license: 'Apache-2.0' },
-  { what: 'about.lib.postgres', who: 'PostgreSQL JDBC Driver', license: 'BSD-2-Clause' },
-  { what: 'about.lib.h2', who: 'H2 Database', license: 'MPL-2.0 / EPL-1.0' },
-  { what: 'about.lib.mail', who: 'Eclipse Foundation — Jakarta Mail, Angus Mail', license: 'EPL-2.0 / BSD-3-Clause' },
-];
 
 /**
  * «Об игре» — титры с атрибуциями (backlog-promo, пункт 48). Открывается из главного меню. Без
- * этого экрана игру нельзя продавать: лицензия рояля (CC BY 3.0) требует подписи, видимой
- * игроку, а библиотеки — сохранения уведомлений об авторстве.
+ * этого экрана игру нельзя продавать: лицензии рояля (CC BY 3.0) и шрифтов требуют подписи,
+ * видимой игроку.
  */
 export function AboutScreen({ onClose }: { onClose: () => void }) {
   useT();
@@ -60,8 +49,6 @@ export function AboutScreen({ onClose }: { onClose: () => void }) {
         <p className="text-14 text-ink">{t('about.game')}</p>
         <p className="text-14 text-ink-soft">{t('about.original')}</p>
         <Section title={t('about.materials')} rows={MATERIALS} />
-        <Section title={t('about.client')} rows={CLIENT} />
-        <Section title={t('about.server')} rows={SERVER} />
         <p className="text-12 text-ink-faint">{t('about.licenses')}</p>
         <div className="flex justify-end">
           <button type="button" className="link" onClick={onClose}>{t('common.ok')}</button>

@@ -381,6 +381,8 @@ public class DiplomacyService {
         MessageKey answer = perform(player, other, mine, theirs, request, turn, consent);
         if (answer == null) {
             propose(player, other, request, turn);
+            remember(mine, request.action(), turn, null);
+            relationRepository.save(mine);
             answer = new MessageKey("diplomacy.proposal.sent", other.getName());
             return toDto(mine, other, playerRoster.raceNames(), theirs.getTrust(),
                     messages.get(answer.key(), answer.args()), player);
@@ -446,6 +448,26 @@ public class DiplomacyService {
     }
 
     /** Записывает предложение человеку и кладёт ему весть в итоги хода — пункт 182. */
+    /** Договор и обмен без ответа человека снимаются, а не решаются доверием (22.10.2026). */
+    private static final java.util.Set<DiplomacyAction> SILENCE_IS_NO = java.util.EnumSet.of(
+            DiplomacyAction.PROPOSE_TREATY, DiplomacyAction.EXCHANGE_TECH);
+
+    /**
+     * Память о вопросе — п. 15 ({@link ProposalMemoryRules}): на строке спросившего записываются ход, его доверие в
+     * тот миг и ответ. Пусто в ответе — ответа ещё нет.
+     */
+    private static void remember(DiplomacyRelationEntity mine, DiplomacyAction action, Integer turn, Boolean accepted) {
+        if (action == DiplomacyAction.PROPOSE_TREATY) {
+            mine.setTreatyAskedTurn(turn);
+            mine.setTreatyAskedTrust(mine.getTrust());
+            mine.setTreatyAskedAccepted(accepted);
+        } else if (action == DiplomacyAction.EXCHANGE_TECH) {
+            mine.setExchangeAskedTurn(turn);
+            mine.setExchangeAskedTrust(mine.getTrust());
+            mine.setExchangeAskedAccepted(accepted);
+        }
+    }
+
     private void propose(PlayerEntity player, PlayerEntity other, DiplomacyActionRequest request,
                          Integer turn) {
         DiplomacyProposalEntity row = new DiplomacyProposalEntity();
@@ -533,6 +555,19 @@ public class DiplomacyService {
             if (consent == null) {
                 continue;
             }
+            if (consent == Consent.TRUST && SILENCE_IS_NO.contains(row.getAction())) {
+                // Договор и обмен без ответа человека не подписываются (22.10.2026, решение хозяина проекта):
+                // договор связывает того, кто молчал, — и прежде ИИ так подписывал их цепочкой сразу после
+                // знакомства. Предложение снимается без штрафа к доверию, а ИИ помнит его как отказ.
+                relationRepository.findByPlayerIdAndOtherPlayerId(from.getId(), to.getId()).ifPresent(mine -> {
+                    remember(mine, row.getAction(), row.getTurn(), Boolean.FALSE);
+                    relationRepository.save(mine);
+                });
+                playerEvents.record(context.game().getId(), to.getId(), context.turn(), "DIPLOMACY",
+                        new MessageKey("turn.diplomacy.proposalExpired", from.getName(), row.getAction()));
+                proposalRepository.delete(row);
+                continue;
+            }
             DiplomacyActionRequest request = new DiplomacyActionRequest(from.getAccessToken(), to.getId(),
                     row.getAction(), row.getTreaty(), row.getOfferedTech(), row.getRequestedTech(), null);
             UUID gameId = context.game().getId();
@@ -543,6 +578,10 @@ public class DiplomacyService {
                 conclude(from, to, request, context.turn(), answer);
                 relationRepository.saveAll(List.of(mine, theirs));
                 Boolean agreed = !answer.key().startsWith("diplomacy.refusal.");
+                remember(mine, row.getAction(), row.getTurn(), agreed);
+                if (agreed && row.getAction() == DiplomacyAction.PROPOSE_PEACE) {
+                    context.peaceMade(from.getId(), to.getId());
+                }
                 String key = consent == Consent.TRUST
                         ? (agreed ? "turn.diplomacy.proposalTrustAccepted" : "turn.diplomacy.proposalTrustRefused")
                         : (agreed ? "turn.diplomacy.proposalAccepted" : "turn.diplomacy.proposalDeclined");
@@ -722,8 +761,9 @@ public class DiplomacyService {
             return Map.of();
         }
         Map<UUID, LeaderBonusService.Bonuses> bonuses = leaderBonuses.of(byPlayer.keySet());
-        // Прирождённые торговцы берут с договора на четверть больше — п. 7, MOO II:
-        // «прибыль от торговых соглашений получает прибавку в 25%».
+        // Прирождённые торговцы берут с договора вполцены больше — п. 7, MOO II:
+        // «Trade agreements produce 50% more BCs» (27.12.2026: прежде стояла четверть
+        // с неверной ссылкой на оригинал, а текст расы обещал вполцены).
         Map<UUID, Integer> raceByPlayer = new HashMap<>();
         playerRepository.findAllById(byPlayer.keySet()).forEach(player ->
                 raceByPlayer.put(player.getId(), raceService.effects(player).tradeTreatyPercent()));
@@ -749,6 +789,22 @@ public class DiplomacyService {
             effects.put(playerId, new BuildingEffects(Map.copyOf(amounts), 0));
         });
         return effects;
+    }
+
+    /**
+     * С кем познакомились в этот ход — одной выборкой на всех (22.10.2026): разведка ({@code IntelService.refresh})
+     * в этот же ход запоминает ближайшую систему новой знакомой, чтобы знакомая раса была видна на карте.
+     */
+    public Map<UUID, Set<UUID>> metThisTurn(Collection<UUID> playerIds, Integer turn) {
+        if (playerIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Set<UUID>> met = new HashMap<>();
+        relationRepository.findAllByPlayerIdIn(playerIds).stream()
+                .filter(relation -> turn.equals(relation.getMetTurn()))
+                .forEach(relation -> met.computeIfAbsent(relation.getPlayerId(), one -> new HashSet<>())
+                        .add(relation.getOtherPlayerId()));
+        return met;
     }
 
     /** Империи, с которыми у игрока союз — п. 15: их разведка общая. */
@@ -803,6 +859,13 @@ public class DiplomacyService {
                 throw new ConflictException("diplomacy.nonAggression");
             }
         });
+    }
+
+    /** Идёт ли война: строка отношений первого ко второму стоит на {@code WAR}. Незнакомые не воюют. */
+    public Boolean atWar(UUID playerId, UUID otherPlayerId) {
+        return relationRepository.findByPlayerIdAndOtherPlayerId(playerId, otherPlayerId)
+                .map(relation -> relation.getStance() == DiplomacyStance.WAR)
+                .orElse(Boolean.FALSE);
     }
 
     /** Знакомы ли империи — п. 15; иначе действия с ней невозможны. */

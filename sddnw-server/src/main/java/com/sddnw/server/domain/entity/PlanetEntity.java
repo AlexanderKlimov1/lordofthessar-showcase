@@ -163,9 +163,25 @@ public class PlanetEntity {
     @Column(name = "project_code")
     private String projectCode;
 
-    /** Единиц производства, вложенных в текущий проект. */
+    /**
+     * Запас производства колонии — единицы, вложенные в стройку и ещё не потраченные. В MOO II
+     * накопленное лежит на колонии («stored production») и при смене стройки целиком переходит в
+     * новую; «Накопление» ({@code ColonyProject.STORAGE}) только пополняет его.
+     */
     @Column(name = "project_points", nullable = false)
     private Integer projectPoints = 0;
+
+    /**
+     * Стройка начала хода, если в этот ход стройку уже меняли (19.12.2026, миграция 166): штраф запасом
+     * ({@code ProductionSwitchRules}) берётся не в момент смены, а фазой производства в КОНЦЕ хода, и только
+     * если к его концу стройка действительно другая — вернувшему прежнюю до конца хода потерь нет (жалоба
+     * игрока: смена на «Накопление» и обратно тем же ходом съедала 80% запаса, хотя ход не кончился).
+     * Первая смена хода записывает код ({@code ColonyService.setProject}), фаза производства снимает его
+     * и взимает штраф ({@code ColonyService.resolveSwitch}). Пусто — в этот ход смены не было. В слепок
+     * сохранения не входит нарочно: это отметка одного хода.
+     */
+    @Column(name = "project_switch_from")
+    private String projectSwitchFrom;
 
     /**
      * Очередь стройки — п. 10: что колония заложит, когда достроит нынешнее.
@@ -177,6 +193,15 @@ public class PlanetEntity {
     @Convert(converter = BuildQueueConverter.class)
     @Column(name = "build_queue", length = 1000)
     private List<String> buildQueue = new ArrayList<>();
+
+    /**
+     * Активный порядок стройки (22.10.2026, миграция 156): коды заложенного колонии шаблона по
+     * порядку. По нему здание, открытое прорывом технологии, встаёт в очередь на своё место
+     * ({@code ColonyService.orderResearched}). Пусто — активного порядка нет.
+     */
+    @Convert(converter = BuildQueueConverter.class)
+    @Column(name = "build_order", length = 1000)
+    private List<String> buildOrder = new ArrayList<>();
 
     /**
      * Очередь идёт по кругу — кнопка {@code REPEAT BUILD} оригинала (п. 10, миграция 078).
@@ -224,6 +249,13 @@ public class PlanetEntity {
      */
     @Column(name = "sold_turn")
     private Integer soldTurn;
+
+    /**
+     * Ход последнего захвата десантом — журнал задач, пункт 40: свежевзятую колонию ИИ держит флотом, пока рядом враг.
+     * Пусто — не захватывали.
+     */
+    @Column(name = "captured_turn")
+    private Integer capturedTurn;
 
     /**
      * Сколько раз планету уже терраформировали — п. 4.1.2.1: каждое следующее дороже (250, 500,
@@ -505,6 +537,14 @@ public class PlanetEntity {
         this.projectPoints = projectPoints;
     }
 
+    public String getProjectSwitchFrom() {
+        return projectSwitchFrom;
+    }
+
+    public void setProjectSwitchFrom(String projectSwitchFrom) {
+        this.projectSwitchFrom = projectSwitchFrom;
+    }
+
     public UUID getProjectDesignId() {
         return projectDesignId;
     }
@@ -515,6 +555,14 @@ public class PlanetEntity {
 
     public Integer getSoldTurn() {
         return soldTurn;
+    }
+
+    public Integer getCapturedTurn() {
+        return capturedTurn;
+    }
+
+    public void setCapturedTurn(Integer capturedTurn) {
+        this.capturedTurn = capturedTurn;
     }
 
     public void setSoldTurn(Integer soldTurn) {
@@ -531,6 +579,14 @@ public class PlanetEntity {
 
     public List<String> getBuildQueue() {
         return buildQueue;
+    }
+
+    public List<String> getBuildOrder() {
+        return buildOrder;
+    }
+
+    public void setBuildOrder(List<String> buildOrder) {
+        this.buildOrder = buildOrder == null ? new ArrayList<>() : new ArrayList<>(buildOrder);
     }
 
     public void setBuildQueue(List<String> buildQueue) {

@@ -13,4 +13,7 @@ public interface ObservedTechRepository extends JpaRepository<ObservedTechEntity
     List<ObservedTechEntity> findAllByGameId(UUID gameId);
 
     List<ObservedTechEntity> findAllByPlayerIdAndOtherPlayerId(UUID playerId, UUID otherPlayerId);
+
+    /** Всё, что империя видела у соперников, — дизайну ИИ: чем его корабли встретят (п. 15). */
+    List<ObservedTechEntity> findAllByPlayerId(UUID playerId);
 }

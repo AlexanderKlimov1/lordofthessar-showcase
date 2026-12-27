@@ -18,6 +18,7 @@ import { armMusic } from './audio/music';
 import './index.css';
 import { restoreGlyphs } from './ui/glyphs';
 import { armInstall } from './ui/install';
+import { IssuesApp, isIssuesPath } from './ui/issues/IssuesApp';
 
 const container = document.getElementById('root');
 if (!container) {
@@ -72,10 +73,12 @@ createRoot(container).render(
   <StrictMode>
     {/* Сбой отрисовки — не белый экран, а слова и выход (field-backlog, пункт 156). */}
     <FaultBoundary>
-      <App />
+      {/* Трекер задач `/issues` (25.10.2026) — та же сборка, другая страница. */}
+      {isIssuesPath() ? <IssuesApp /> : <App />}
     </FaultBoundary>
-    {/* Значок звука на каждой сцене — рядом с приложением, а не в каждом экране (SoundToggle). */}
-    <SoundToggle />
+    {/* Значок звука на каждой сцене — рядом с приложением, а не в каждом экране (SoundToggle). На странице трекера
+        игры нет, и звука тоже. */}
+    {isIssuesPath() ? null : <SoundToggle />}
     {/* Рядом — красное око, если партия под наблюдением администратора (field-backlog, пункт 197). */}
     <AdminWatchEye />
     {/* Знак «идёт», пока действие ждёт ответа сервера (field-backlog, пункт 73). */}

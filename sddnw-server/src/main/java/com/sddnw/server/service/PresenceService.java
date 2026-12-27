@@ -51,6 +51,19 @@ public class PresenceService {
         return lastAction.computeIfAbsent(playerId, id -> OffsetDateTime.now());
     }
 
+    /**
+     * Действовал ли игрок в последние минуты — только ЧТЕНИЕ, отметки не создаёт
+     * (25.12.2026, жалоба хозяина проекта: «в сетевых партиях сейчас 12», когда никто
+     * не играет). Счётчик живой сцены прежде спрашивал {@link #lastAction}, а тот для
+     * часов нарочно ставит «сейчас» всякому незнакомому — и сам опрос метрики дарил
+     * брошенным партиям свежее присутствие: счёт рос, а часы из-за фантомного
+     * присутствия не могли передать империи ИИ. Отсутствие отметки — «не действовал».
+     */
+    public Boolean actedWithin(UUID playerId, Duration window) {
+        OffsetDateTime last = lastAction.get(playerId);
+        return last != null && Duration.between(last, OffsetDateTime.now()).compareTo(window) < 0;
+    }
+
     /** Игрок ушёл: сам, по безделью или по пропущенным срокам. */
     public void leave(UUID playerId) {
         away.add(playerId);

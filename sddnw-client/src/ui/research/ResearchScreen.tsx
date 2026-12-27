@@ -9,7 +9,7 @@ import { SIDE_PANEL_EDGE_HEIGHT } from '../layout';
 import { useModalEscape } from '../useModalEscape';
 import { ResearchField } from './ResearchField';
 import { ResearchFieldList } from './ResearchFieldList';
-import { givesWholeLevel, nextLevel, showsRecommendation } from './researchRules';
+import { givesWholeLevel, nextLevel, showsRecommendation, visibleOptions } from './researchRules';
 import { t, useT } from '../../i18n';
 import { RuleNote } from '../RuleNote';
 import { ActionError } from '../feedback/ActionError';
@@ -129,8 +129,9 @@ export function ResearchScreen({ onClose }: { onClose: () => void }) {
     // Уровень, который выдаётся целиком (общий у всех, любой у изобретательной расы —
     // п. 7), выбирается целиком, и какая из его технологий записана целью — безразлично:
     // прорыв выдаёт все. Чтобы цель не зависела от того, по какой строке щёлкнули,
-    // отправляем всегда первую.
-    const target = givesWholeLevel(research, level) ? level.options[0] : option;
+    // отправляем всегда первую — из тех, что видит эта империя (27.12.2026): у
+    // «Развитого правления» чужие апгрейды в списке нет, и целью они быть не могут.
+    const target = givesWholeLevel(research, level) ? visibleOptions(research, level)[0] : option;
 
     setChoosing(true);
     setError(null);
@@ -177,7 +178,10 @@ export function ResearchScreen({ onClose }: { onClose: () => void }) {
           <div className="flex-none px-4 pt-4">
             <ResearchAdviceLine advice={advice} busy={choosing} onTake={(categoryCode, optionCode) => {
               const category = categories.find((one) => one.code === categoryCode);
-              const option = category ? nextLevel(category, research)?.options.find((one) => one.code === optionCode) : undefined;
+              const level = category ? nextLevel(category, research) : null;
+              const option = category && level
+                ? visibleOptions(research, level).find((one) => one.code === optionCode)
+                : undefined;
               if (category && option) {
                 highlight(category, option);
                 choose(category, option);
@@ -248,6 +252,7 @@ export function ResearchScreen({ onClose }: { onClose: () => void }) {
         {error ? <ActionError as="span" className="absolute left-3" message={error} /> : null}
         <button
           type="button"
+          data-tutorial="close-research"
           className="w-1/3 border border-space-600 bg-space-900 py-0.5 uppercase tracking-[0.3em] text-ink hover:text-accent"
           onClick={onClose}
         >
@@ -273,12 +278,14 @@ export function ResearchScreen({ onClose }: { onClose: () => void }) {
  * читаются один раз за открытие экрана.
  */
 /** Что открывает технология: название вещи и что она делает — из её же справочника. */
-interface Unlock {
+export interface Unlock {
   name: string;
   description?: string;
+  /** Код здания, если открытое — здание колонии: его можно сразу поставить в стройку («К постройке»). */
+  buildingCode?: string;
 }
 
-function useUnlocks(): (code: string) => Unlock[] {
+export function useUnlocks(): (code: string) => Unlock[] {
   const game = useGameStore((state) => state.game);
   const credentials = useGameStore((state) => state.credentials);
   const [buildings, setBuildings] = useState<BuildingRef[]>([]);
@@ -293,7 +300,8 @@ function useUnlocks(): (code: string) => Unlock[] {
     ({ name: one.name, description: one.description });
   return (code) => {
     const all = [
-      ...buildings.filter((one) => one.requiredTechCode === code).map(unlock),
+      ...buildings.filter((one) => one.requiredTechCode === code)
+        .map((one) => ({ ...unlock(one), buildingCode: one.code })),
       ...(ships?.hulls ?? []).filter((one) => one.requiredTechCode === code).map(unlock),
       ...(ships?.components ?? []).filter((one) => one.requiredTechCode === code).map(unlock),
       ...(ships?.modifications ?? []).filter((one) => one.requiredTechCode === code).map(unlock),

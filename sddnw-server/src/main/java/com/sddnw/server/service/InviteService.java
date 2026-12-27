@@ -149,7 +149,8 @@ public class InviteService {
             return gameService.rejoin(found.getId(), account.getId());
         }
         if (found.getStatus() == GameStatus.LOBBY) {
-            CreateGameResponse joined = gameService.joinGame(found.getId(), request, account.getId(), Boolean.TRUE);
+            CreateGameResponse joined = gameService.joinGame(found.getId(), request, account.getId(),
+                    account.getName(), Boolean.TRUE);
             playerRepository.findById(joined.credentials().playerId()).ifPresent(player -> {
                 player.setInvited(Boolean.TRUE);
                 playerRepository.save(player);

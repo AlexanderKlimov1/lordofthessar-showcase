@@ -112,6 +112,34 @@ public class BattleService {
         return battles.toDto(view, player, players, systemName(gameId, battle));
     }
 
+    /** Кнопка {@code AUTO} — компьютер доигрывает бой за нажавшего ({@link TacticalBattleService#autoPlay}), п. 8. */
+    @Transactional
+    public BattleDto autoPlay(UUID gameId, UUID battleId, String accessToken) {
+        GameEntity game = gameAccess.requireRunningGame(gameId);
+        PlayerEntity player = gameAccess.requirePlayer(game, accessToken);
+        SpaceBattleEntity battle = battles.require(battleId);
+        requireParticipant(battle, player);
+
+        Map<UUID, PlayerEntity> players = players(gameId);
+        TacticalBattleService.BattleView view = battles.autoPlay(player, battleId, players);
+        closeIfFinished(view, game, players);
+        return battles.toDto(view, player, players, systemName(gameId, battle));
+    }
+
+    /** Один шаг режима {@code AUTO} — ход своего корабля компьютером и ходы ИИ ({@link TacticalBattleService#autoTurn}). */
+    @Transactional
+    public BattleDto autoTurn(UUID gameId, UUID battleId, String accessToken) {
+        GameEntity game = gameAccess.requireRunningGame(gameId);
+        PlayerEntity player = gameAccess.requirePlayer(game, accessToken);
+        SpaceBattleEntity battle = battles.require(battleId);
+        requireParticipant(battle, player);
+
+        Map<UUID, PlayerEntity> players = players(gameId);
+        TacticalBattleService.BattleView view = battles.autoTurn(player, battleId, players);
+        closeIfFinished(view, game, players);
+        return battles.toDto(view, player, players, systemName(gameId, battle));
+    }
+
     private void closeIfFinished(TacticalBattleService.BattleView view, GameEntity game,
                                  Map<UUID, PlayerEntity> players) {
         if (view.battle().getState() == BattleState.FINISHED) {

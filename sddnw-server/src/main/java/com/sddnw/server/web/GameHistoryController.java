@@ -22,4 +22,15 @@ public class GameHistoryController {
     public GameHistoryDto history(@AccountToken String accountToken) {
         return records.historyOf(accountService.require(accountToken).getId());
     }
+
+    /**
+     * История партий чужой записи — профиль игрока из «Учётных записей» (25.10.2026, решение хозяина проекта):
+     * администратору и отцу-основателю.
+     */
+    @GetMapping("/api/auth/accounts/{accountId}/game-history")
+    public GameHistoryDto historyOfAccount(@AccountToken String accountToken,
+                                           @org.springframework.web.bind.annotation.PathVariable java.util.UUID accountId) {
+        accountService.requireAdmin(accountToken);
+        return records.historyOf(accountId);
+    }
 }

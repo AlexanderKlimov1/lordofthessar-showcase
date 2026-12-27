@@ -32,6 +32,19 @@ public record ColonyProjectDto(
          * Ради чего строят здание без окупаемости: DEFENCE, FOOD, INCOME, GROWTH, POLLUTION,
          * MORALE, GOVERNANCE или OTHER. Число не выдумывается — называется назначение.
          */
-        String purpose
+        String purpose,
+        /**
+         * Здание БЕЗ ЭФФЕКТА на этой колонии (п. 19, 21.12.2026): в список доступного такое
+         * не попадает вовсе, но в ОЧЕРЕДИ оно может стоять из прежних времён — очередь строку
+         * держит и подсвечивает фиолетовым, чтобы игрок видел, за что платит. В списке
+         * доступного поле всегда пусто.
+         */
+        Boolean useless
 ) {
+
+    /** Та же строка с пометкой «без эффекта на этой колонии» — для строк очереди (п. 19). */
+    public ColonyProjectDto withUseless() {
+        return new ColonyProjectDto(code, name, description, cost, upkeep, special, sellValue,
+                repeatable, paybackTurns, purpose, Boolean.TRUE);
+    }
 }

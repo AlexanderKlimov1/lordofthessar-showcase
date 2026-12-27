@@ -140,7 +140,7 @@ public class AdvisorService {
             }
             ColonyProjectDto project = buildings.stream().filter(one -> one.code().equals(code))
                     .findFirst().orElseThrow();
-            Boolean idle = colony.getProjectCode() == null
+            Boolean idle = Boolean.TRUE.equals(ColonyProject.idle(colony.getProjectCode()))
                     || ColonyProject.TRADE_GOODS.equals(colony.getProjectCode());
             result.add(new AdviceDto.Colony(colony.getId(), colony.getName(), code, project.name(),
                     project.paybackTurns(), idle, messages.get("advisor.why.payback", project.paybackTurns())));

@@ -6,6 +6,7 @@ import { gameEvents, type ScreenCourse } from '../../events/gameEvents';
 import { MAP_INSET_ATTRIBUTE, sidePanelWidthPx } from '../../ui/layout';
 import { STAR_TEXTURE_SIZE, ensureDustTexture, ensureStarTexture } from './starArt';
 import { ensureMonsterTexture } from './monsterArt';
+import { setMapLocator, type MapPointKind, type PagePoint } from '../mapPoints';
 
 /**
  * Высота поля галактики в мировых пикселях — опорное поле Huge: 27 парсеков.
@@ -507,9 +508,9 @@ export class GalaxyScene extends Phaser.Scene {
         label?.setDepth(LABEL_DEPTH).setVisible(this.labelsVisible && !view.hiddenByLayout);
         gameEvents.emit('system:hovered', { system: null });
       })
-      .on('pointerup', () => {
-        // Протяжку карты, закончившуюся на звезде, кликом не считаем.
-        if (this.dragDistance > CLICK_DRAG_TOLERANCE) {
+      .on('pointerup', (pointer: Phaser.Input.Pointer) => {
+        // Протяжку карты, закончившуюся на звезде, кликом не считаем. Отпускание над окном поверх карты — тоже.
+        if (this.dragDistance > CLICK_DRAG_TOLERANCE || !this.onCanvas(pointer)) {
           return;
         }
         this.handleStarClick(system);
@@ -556,9 +557,9 @@ export class GalaxyScene extends Phaser.Scene {
       icon
         .on('pointerover', () => icon.setFillStyle(0xffffff, armed ? 1 : 0).setStrokeStyle(1.5, 0xffffff))
         .on('pointerout', () => icon.setFillStyle(this.fleetColor, armed ? 1 : 0).setStrokeStyle(1.5, this.fleetColor))
-        .on('pointerup', () => {
-          // Протяжку карты, закончившуюся на значке, кликом не считаем — как и у звезды.
-          if (this.dragDistance > CLICK_DRAG_TOLERANCE) {
+        .on('pointerup', (pointer: Phaser.Input.Pointer) => {
+          // Протяжку карты, закончившуюся на значке, кликом не считаем — как и у звезды; отпускание над окном — тоже.
+          if (this.dragDistance > CLICK_DRAG_TOLERANCE || !this.onCanvas(pointer)) {
             return;
           }
           gameEvents.emit('fleet:selected', { fleetId: fleet.id, course: this.screenCourse(fleet) });
@@ -1304,6 +1305,16 @@ export class GalaxyScene extends Phaser.Scene {
     return null;
   }
 
+  /**
+   * Отпущена ли кнопка над самой картой, а не над окном поверх неё (26.10.2026). Phaser слушает отпускание мыши на
+   * всей странице и ищет под ним звёзды по координатам — сквозь окно системы. Двойной щелчок по планете в окне
+   * системы, под которой на карте лежала звезда, переключал окно на эту звезду.
+   */
+  private onCanvas(pointer: Phaser.Input.Pointer): boolean {
+    const target = pointer.event?.target;
+    return !target || target === this.game.canvas;
+  }
+
   private installCameraControls(): void {
     const camera = this.cameras.main;
 
@@ -1365,10 +1376,35 @@ export class GalaxyScene extends Phaser.Scene {
   detachUiListeners(): void {
     this.unsubscribe.forEach((off) => off());
     this.unsubscribe = [];
+    setMapLocator(null);
+  }
+
+  /**
+   * Звезда или флот в пикселях страницы — указке обучения (26.10.2026, `game/mapPoints.ts`). Камера считает от
+   * угла холста, поэтому к ней прибавляется место холста на странице. Объект за краем видимой карты — {@code null}:
+   * показывать туда нечем.
+   */
+  private pagePoint(kind: MapPointKind, id: string): PagePoint | null {
+    const world = kind === 'star'
+      ? this.starsById.get(id)?.star
+      : this.fleetViews.find((view) => view.fleet.id === id)?.icon;
+    if (!world) {
+      return null;
+    }
+    const camera = this.cameras.main;
+    if (!camera.worldView.contains(world.x, world.y)) {
+      return null;
+    }
+    const canvas = this.game.canvas.getBoundingClientRect();
+    return {
+      x: canvas.left + camera.x + (world.x - camera.worldView.x) * camera.zoom,
+      y: canvas.top + camera.y + (world.y - camera.worldView.y) * camera.zoom,
+    };
   }
 
   /** Подписка на команды React → Phaser. */
   private installUiListeners(): void {
+    setMapLocator((kind, id) => this.pagePoint(kind, id));
     this.unsubscribe = [
       gameEvents.on('map:load', ({ map, players }) => this.renderMap(map, players)),
       gameEvents.on('map:fit', () => this.fitToScreen()),

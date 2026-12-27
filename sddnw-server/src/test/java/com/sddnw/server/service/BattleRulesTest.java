@@ -345,7 +345,7 @@ class BattleRulesTest {
     }
 
     @Test
-    @DisplayName("Обволакивающий удар приходится на все стороны, дальность его не ослабляет")
+    @DisplayName("Обволакивающий удар щит гасит вдвое слабее, урон не множится; дальность его не ослабляет")
     void envelopingAndNoRangePenalty() {
         BattleRules.Shot enveloping = rules.shots(List.of(new ShipDesignRules.Item(
                 blaster, 1, List.of(catalog.modification("enveloping"))))).get(0);
@@ -354,9 +354,13 @@ class BattleRulesTest {
         BattleRules.Shot plain = rules.shots(List.of(new ShipDesignRules.Item(
                 blaster, 1, List.of()))).get(0);
 
-        // Четыре стороны корабля получают удар разом — у нас это множитель к прошедшему.
-        assertThat(rules.envelopingFactor(enveloping)).isEqualTo(4);
-        assertThat(rules.envelopingFactor(plain)).isEqualTo(1);
+        assertThat(enveloping.envelops()).isTrue();
+        assertThat(plain.envelops()).isFalse();
+        // Решение хозяина проекта (15.10.2026): без щита — свой урон, со щитом — щит вдвое слабее.
+        assertThat(rules.envelopingShieldHit(30, 0, 0).through()).isEqualTo(30);
+        assertThat(rules.shieldHit(30, 5, 10).through()).isEqualTo(15);
+        assertThat(rules.envelopingShieldHit(30, 5, 10).through()).isEqualTo(23);
+        assertThat(rules.envelopingShieldHit(30, 5, 10).pool()).isZero();
         // Обычный луч на другом конце поля слабеет, а этот бьёт в полную силу.
         assertThat(rules.damageAtRange(plain, 20)).isLessThan(plain.damage());
         assertThat(rules.damageAtRange(steady, 20)).isEqualTo(steady.damage());
@@ -518,6 +522,39 @@ class BattleRulesTest {
 
         assertThat(rules.pointDefenceRows(items)).containsExactly(1);
         assertThat(rules.pointDefenceRows(List.of(item(drive, 1), item(gun, 2)))).isEmpty();
+    }
+
+    @Test
+    void olderWeaponsCarryTheirOwnProperties() {
+        // 15.10.2026, решение хозяина проекта: свойства ствола лежат в справочнике, а не в модификациях.
+        ShipDesignRules.Item disruptor = new ShipDesignRules.Item(catalog.component("disruptor-cannon"), 1);
+        ShipDesignRules.Item gauss = new ShipDesignRules.Item(catalog.component("gauss-cannon"), 2);
+        ShipDesignRules.Item torpedo = new ShipDesignRules.Item(catalog.component("proton-torpedo"), 1);
+
+        // Дисраптор не слабеет с расстоянием — как луч с модификацией NR.
+        BattleRules.Shot blow = rules.shots(List.of(drive1(), disruptor)).get(0);
+        assertThat(blow.noRangePenalty()).isTrue();
+        assertThat(rules.damageAtRange(blow, 20)).isEqualTo(blow.damage());
+        // Гаусс — ближняя оборона без модификации и без её платы дальностью.
+        List<ShipDesignRules.Item> guns = List.of(drive1(), gauss);
+        assertThat(rules.pointDefenceGuns(guns)).isEqualTo(2);
+        assertThat(rules.pointDefenceRows(guns)).containsExactly(0);
+        assertThat(rules.pointDefenceRange(guns)).isEqualTo(BattleRules.WEAPON_RANGE);
+        // Торпеда несёт шанс выбить двигатель; прочие стволы — ноль.
+        assertThat(rules.shots(List.of(drive1(), torpedo)).get(0).engineHitPercent()).isEqualTo(25);
+        assertThat(rules.shots(List.of(drive1(), gauss)).get(0).engineHitPercent()).isZero();
+    }
+
+    @Test
+    void beamFadesByTheSameRuleForBattleAndChoice() {
+        // Одно правило на бой и на выбор ствола ИИ: десятая доля за три клетки, не ниже 35 %.
+        assertThat(BattleRules.beamPercentAt(2)).isEqualTo(100);
+        assertThat(BattleRules.beamPercentAt(6)).isEqualTo(80);
+        assertThat(BattleRules.beamPercentAt(30)).isEqualTo(BattleRules.MIN_DAMAGE_PERCENT);
+    }
+
+    private ShipDesignRules.Item drive1() {
+        return new ShipDesignRules.Item(catalog.component("nuclear-drive"), 1);
     }
 
     private ShipStats stats(ShipHull hull, List<ShipDesignRules.Item> items) {

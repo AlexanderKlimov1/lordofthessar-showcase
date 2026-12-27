@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -131,9 +132,21 @@ public class HomeworldAllocator {
             log.warn("Систем под старт {} меньше, чем игроков {}", candidates.size(), players.size());
         }
 
-        List<StarSystemEntity> chosen = closeStart
+        // Родные звёзды заготовил генератор вместе с узором окрестности (HomeNeighbourhood) — раздаются
+        // они, по местам. Своя расстановка — для галактики без заготовки (слепки и проверки).
+        List<StarSystemEntity> planned = candidates.stream()
+                .filter(system -> system.getHomeSlot() != null)
+                .sorted(Comparator.comparing(StarSystemEntity::getHomeSlot))
+                .toList();
+        List<StarSystemEntity> chosen = planned.size() >= players.size()
+                ? planned.subList(0, players.size())
+                : closeStart
                 ? pickClose(candidates, players.size(), random)
                 : pickSpreadOut(candidates, players.size(), random);
+        if (!planned.isEmpty() && planned.size() < players.size()) {
+            log.warn("Узор окрестности заготовлен у {} родных звёзд из {}: раздаю без него",
+                    planned.size(), players.size());
+        }
 
         // Чертёж стартовой системы — ОДИН на партию: см. javadoc класса.
         List<PlanetGenerator.PlanetSpec> layout = startingLayout(random);
@@ -371,9 +384,10 @@ public class HomeworldAllocator {
         // Родной мир встаёт с распределением по умолчанию: сначала кормит себя, остаток
         // делит между производством и наукой. Дальше распределение — дело игрока (п. 4.1).
         planet.setJobs(populationCalculator.defaultJobs(climate, planet.getPopulation()));
-        // Колония без стройки производит впустую, поэтому родной мир начинает с товаров —
-        // как в MOO II, где это стройка «на безрыбье»: деньги нужны всегда (п. 10).
-        planet.setProjectCode(ColonyProject.TRADE_GOODS);
+        // Колония без стройки производит впустую, поэтому родной мир начинает с накопления
+        // (21.10.2026, решение хозяина проекта; прежде с товаров): производство первых ходов, пока
+        // игрок не выбрал стройку, уйдёт в первое здание или корабль, а не в казну (п. 10).
+        planet.setProjectCode(ColonyProject.STORAGE);
         planet.setOwnerPlayerId(player.getId());
         planet.setHomeworld(Boolean.TRUE);
     }

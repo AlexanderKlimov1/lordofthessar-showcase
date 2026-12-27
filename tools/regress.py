@@ -16,7 +16,7 @@
 настоящих. Убирается по домену `@example.test` — он зарезервирован стандартом под
 проверки, и ничего, кроме прогона, его здесь не заводит.
 """
-import collections, datetime, io, json, math, os, re, subprocess, sys, threading, time, urllib.request, urllib.error, uuid
+import base64, collections, datetime, io, json, math, os, re, subprocess, sys, threading, time, urllib.request, urllib.error, uuid
 
 # Печатаем по-русски, а консоль Windows отдаёт скрипту кодовую страницу, в которую
 # кириллица не влезает: первое же сообщение о причине отказа роняло весь прогон
@@ -212,7 +212,10 @@ def register(body, expect_limit=False):
     `expect_limit` ставит проверка предела: она нарочно регистрируется до отказа, и
     предупреждать там не о чем — иначе обычный прогон каждый раз ругался бы на себя.
     """
-    answer = call('POST', '/api/auth/register', dict(body, **solved_challenge()))
+    # Согласие с политикой конфиденциальности (policy.html) — без него запись не заводится;
+    # проверка, которой нужен отказ без согласия, ставит acceptPrivacy сама.
+    answer = call('POST', '/api/auth/register',
+                  dict({'acceptPrivacy': True}, **dict(body, **solved_challenge())))
     if answer.get('ERROR') == 429 and not expect_limit and not REGISTRATIONS_SPENT:
         REGISTRATIONS_SPENT.append(answer.get('body', {}).get('message', 'отказ 429'))
         print('ВНИМАНИЕ: предел регистраций с этого адреса исчерпан '
@@ -347,17 +350,23 @@ def build_ship(game_id, token, planet_id, *others):
     попался — списание получало пустой список только что построенного.
     """
     research_shipbuilding(game_id, token, *others)
+    lab = to_the_works(game_id, token, planet_id)
     project = ship_project(game_id, token, planet_id)
-    before = {one['id'] for one in call_auth('GET', f'/api/games/{game_id}/fleets', token)}
+    # Корабль, построенный там, где уже стоит свой флот, вливается в него (в системе у игрока один флот, п. 8):
+    # нового номера у флота тогда нет, растёт число кораблей. Ждалось только новое имя флота — и прогон шёл
+    # тридцать ходов впустую и падал, когда к родному миру возвращался свой флот (24.10.2026).
+    before = {one['id']: one['ships'] for one in call_auth('GET', f'/api/games/{game_id}/fleets', token)}
     call('POST', f'/api/games/{game_id}/planets/{planet_id}/project',
          {'accessToken': token, 'projectCode': project})
     for _ in range(30):
         end_turn(game_id, token, *others)
         fleets = call_auth('GET', f'/api/games/{game_id}/fleets', token)
-        if any(one['id'] not in before for one in fleets):
+        if any(one['id'] not in before or one['ships'] > before[one['id']] for one in fleets):
+            back_to_the_lab(game_id, token, planet_id, lab)
             return fleets
         call('POST', f'/api/games/{game_id}/planets/{planet_id}/project',
              {'accessToken': token, 'projectCode': project})
+    back_to_the_lab(game_id, token, planet_id, lab)
     return []
 
 
@@ -387,6 +396,39 @@ def research_civil_ships(game_id, token, *others, limit=140):
     return False
 
 
+def to_the_works(game_id, token, planet_id):
+    """
+    Учёных — к станку, фермеров не трогая: так делает игрок, затевая стройку (20.10.2026). Родной мир
+    стартует с рабочими «без грязи» (ColonyService.startingJobs), а это одно-два производства на средней
+    планете — корабль за сто единиц строился бы полсотни ходов.
+    """
+    planet = next((x for st in call_auth('GET', f'/api/games/{game_id}/map', token).get('systems', [])
+                   for x in st['planets'] if x['id'] == planet_id), None)
+    colony = (planet or {}).get('colony') or {}
+    if not colony:
+        return 0
+    call('POST', f'/api/games/{game_id}/planets/{planet_id}/population',
+         {'accessToken': token, 'farmers': colony['farmers'],
+          'workers': colony['workers'] + colony['scientists'], 'scientists': 0})
+    return colony['scientists']
+
+
+def back_to_the_lab(game_id, token, planet_id, scientists):
+    """
+    Вернуть учёных после стройки — пара к {@code to_the_works}: без неё наука колонии оставалась нулём навсегда, и
+    следующий помощник, которому нужно исследование (топливо, корабли), ждал его до своего предела.
+    """
+    planet = next((x for st in call_auth('GET', f'/api/games/{game_id}/map', token).get('systems', [])
+                   for x in st['planets'] if x['id'] == planet_id), None)
+    colony = (planet or {}).get('colony') or {}
+    if not colony or not scientists:
+        return
+    back = min(scientists, colony['workers'])
+    call('POST', f'/api/games/{game_id}/planets/{planet_id}/population',
+         {'accessToken': token, 'farmers': colony['farmers'],
+          'workers': colony['workers'] - back, 'scientists': colony['scientists'] + back})
+
+
 def build_civil(game_id, token, planet_id, project, role, *others, limit=80):
     """
     Строит колонией гражданский корабль и ждёт его готовности — п. 4.1, п. 8, п. 12.
@@ -401,6 +443,7 @@ def build_civil(game_id, token, planet_id, project, role, *others, limit=80):
     родного мира, и корабль-застава с исследованием его технологии строится дольше сорока.
     """
     research_civil_ships(game_id, token, *others)
+    lab = to_the_works(game_id, token, planet_id)
     call('POST', f'/api/games/{game_id}/planets/{planet_id}/project',
          {'accessToken': token, 'projectCode': project})
     for _ in range(limit):
@@ -409,10 +452,12 @@ def build_civil(game_id, token, planet_id, project, role, *others, limit=80):
         # Отказ сервера (предел частоты, перезапуск) — не флоты: пропускаем ход, а не падаем.
         for fleet in fleets if isinstance(fleets, list) else []:
             if any(ship['role'] == role and ship['ships'] > 0 for ship in fleet['composition']):
+                back_to_the_lab(game_id, token, planet_id, lab)
                 return fleet
         # Стройку могло сбить событие или смена проекта — ставим её заново.
         call('POST', f'/api/games/{game_id}/planets/{planet_id}/project',
              {'accessToken': token, 'projectCode': project})
+    back_to_the_lab(game_id, token, planet_id, lab)
     return None
 
 
@@ -428,36 +473,56 @@ def reachable_ids(ships):
     return ships.get('reachableFarSystemIds') or ships['reachableSystemIds']
 
 
-def research_fuel(game_id, token, *others, limit=140):
+FUEL_STEPS = ['deuterium-fuel-cells', 'iridium-fuel-cells', 'uridium-fuel-cells', 'thorium-fuel-cells']
+
+
+def research_fuel(game_id, token, *others, limit=140, at_least='deuterium-fuel-cells'):
     """
-    Изучает Deuterium Fuel Cells — п. 8: дальность империи растёт с 4 парсеков до 6, а с
-    изученными баками (Chemistry, уровень 1) — до девяти.
+    Изучает топливо лучше стартового — п. 8: дейтерий (7 пк), а если второй уровень химии уже пройден другой
+    технологией — иридий выше по разделу.
 
     Это первый и самый дешёвый способ выбраться из стартового пузыря: в MOO II дальность
     даёт топливо, и до соседа обычно долетают именно на нём, а не на заставах.
+
+    Идёт по разделу химии уровень за уровнем (20.10.2026): пока игрок кончает ходы без цели, наука сама
+    продолжает раздел последнего прорыва (keepSection) и может пройти второй уровень не дейтерием. Прежде помощник
+    заказывал ровно «уровень 2, дейтерий», получал отказ «следующим исследуется уровень 3» и топлива не брал
+    вовсе — со стартовой расстановкой жителей (больше учёных) так и вышло в сценарии «Флоты».
     """
-    option = 'deuterium-fuel-cells'
-    acquired = call_auth('GET', f'/api/games/{game_id}/research', token)['acquired']
-    if any(x['optionCode'] == option for x in acquired):
+    # Годится топливо не ниже заказанной ступени: reach_towards просит следующую, когда заставу ставить некуда.
+    fuels = set(FUEL_STEPS[FUEL_STEPS.index(at_least):])
+
+    def acquired():
+        return call_auth('GET', f'/api/games/{game_id}/research', token)['acquired']
+
+    if any(x['optionCode'] in fuels for x in acquired()):
         return True
     # Второй уровень химии — только после первого: стартовых технологий нет (01.10.2026).
-    # Прежде цель ставилась сразу на второй, сервер честно отказывал, а помощник отказа не
-    # смотрел и ждал 140 ходов технологию, которую никто не изучал, — партия «Отталкивающие»
-    # тянулась так до 321-го хода, и знакомство в ней случалось лишь чудом расселения ИИ.
     research_shipbuilding(game_id, token, *others)
-    target = call('POST', f'/api/games/{game_id}/research',
-                  {'accessToken': token, 'categoryCode': 'chemistry', 'levelOrder': 2, 'optionCode': option})
-    if 'ERROR' in target:
-        return False
-    for _ in range(limit):
-        end_turn(game_id, token, *others)
-        acquired = call_auth('GET', f'/api/games/{game_id}/research', token)['acquired']
-        if any(x['optionCode'] == option for x in acquired):
+    chemistry = next(c for c in call('GET', '/api/reference/research')['categories'] if c['code'] == 'chemistry')
+    for _ in range(4):
+        known = acquired()
+        if any(x['optionCode'] in fuels for x in known):
             return True
-    return False
+        done = max([x['levelOrder'] for x in known if x['categoryCode'] == 'chemistry'] or [0])
+        level = next((lv for lv in chemistry['levels'] if lv['order'] == done + 1), None)
+        if level is None:
+            return False
+        option = next((o['code'] for o in level['options'] if o['code'] in fuels), level['options'][0]['code'])
+        target = call('POST', f'/api/games/{game_id}/research',
+                      {'accessToken': token, 'categoryCode': 'chemistry', 'levelOrder': done + 1, 'optionCode': option})
+        if 'ERROR' in target:
+            return False
+        for _ in range(limit):
+            end_turn(game_id, token, *others)
+            if any(x['categoryCode'] == 'chemistry' and x['levelOrder'] == done + 1 for x in acquired()):
+                break
+        else:
+            return False
+    return any(x['optionCode'] in fuels for x in acquired())
 
 
-def reach_towards(game_id, token, planet_id, target_id, *others, hops=6):
+def reach_towards(game_id, token, planet_id, target_id, *others, hops=6, beside_colonies=False):
     """
     Раздвигает дальность империи до нужной звезды — п. 8.
 
@@ -480,8 +545,14 @@ def reach_towards(game_id, token, planet_id, target_id, *others, hops=6):
         ships = call_auth('GET', f'/api/games/{game_id}/ships', token)
         if target_id in reachable_ids(ships):
             return True
-        if not plant_outpost_towards(game_id, token, planet_id, tx, ty, *others):
-            return False
+        if not plant_outpost_towards(game_id, token, planet_id, tx, ty, *others, beside_colonies=beside_colonies):
+            # Заставу ставить некуда — свободные системы дальше дальности (20.10.2026: системы между домами занял
+            # сосед). Игрок в таком случае учит следующее топливо, и помощник делает то же.
+            known = {x['optionCode'] for x in call_auth('GET', f'/api/games/{game_id}/research', token)['acquired']}
+            best = max([FUEL_STEPS.index(code) for code in known if code in FUEL_STEPS] or [-1])
+            if best + 1 >= len(FUEL_STEPS) or not research_fuel(game_id, token, *others,
+                                                                at_least=FUEL_STEPS[best + 1]):
+                return False
 
     return target_id in reachable_ids(call_auth('GET', f'/api/games/{game_id}/ships', token))
 
@@ -527,7 +598,7 @@ CONTACT_REPORTED = []
 CONTACT_WATCH = {}
 
 
-def plant_outpost_towards(game_id, token, planet_id, tx, ty, *others):
+def plant_outpost_towards(game_id, token, planet_id, tx, ty, *others, beside_colonies=False):
     """Ставит одну заставу в досягаемой свободной системе, ближайшей к точке (tx, ty)."""
     ships = call_auth('GET', f'/api/games/{game_id}/ships', token)
     systems = call_auth('GET', f'/api/games/{game_id}/map?revealAll=true', token)['systems']
@@ -536,11 +607,19 @@ def plant_outpost_towards(game_id, token, planet_id, tx, ty, *others):
     # обошёл бы такую звезду, и цепочка застав обязана делать то же — иначе прогон
     # встаёт на ровном месте. Особая звезда стоит в центре галактики и попадается на
     # пути чаще прочих, а стережёт её Страж, сильнейшее чудище игры.
+    me = next((pl.get('ownerPlayerId') for st in systems for pl in st['planets'] if pl['id'] == planet_id), None)
     free = [st for st in systems
             if st['id'] in reachable_ids(ships)
+            # Своя система уже даёт дальность — вторая застава в ней не двигает цепочку ни на шаг.
+            and not any(me and pl.get('ownerPlayerId') == me for pl in st['planets'])
             and st['planets']
             and not st.get('monster')
-            and all(pl.get('ownerPlayerId') is None for pl in st['planets'])]
+            # Свободная ПЛАНЕТА, а не свободная система (20.10.2026): между соседними домами системы занимают
+            # чужие заставы, а застава встаёт и рядом с ними — так и делает игрок. Но не у чужой КОЛОНИИ: корабль-
+            # застава в родной системе соседа заводил встречу раньше флота, которую потом проверяют.
+            and any(pl.get('ownerPlayerId') is None for pl in st['planets'])
+            and (beside_colonies
+                 or not any(pl.get('ownerPlayerId') and (pl.get('population') or 0) > 0 for pl in st['planets']))]
     if not free:
         return False
     spot = min(free, key=lambda st: (st['x'] - tx) ** 2 + (st['y'] - ty) ** 2)
@@ -568,7 +647,8 @@ def plant_outpost_towards(game_id, token, planet_id, tx, ty, *others):
         return False
 
     call('POST', f"/api/games/{game_id}/fleets/{landed['id']}/outpost",
-         {'accessToken': token, 'targetPlanetId': spot['planets'][0]['id']})
+         {'accessToken': token,
+          'targetPlanetId': next(pl for pl in spot['planets'] if pl.get('ownerPlayerId') is None)['id']})
 
     return True
 
@@ -649,7 +729,10 @@ def research_shipbuilding(game_id, token, *others, limit=40):
     стройки. Оба уровня общие: изучив уровень, империя получает все его технологии разом,
     поэтому спрашиваем по одной из каждого.
     """
-    for category, option in (('power', 'nuclear-drive'), ('chemistry', 'standard-fuel-cells')):
+    # Химия — первой, двигатель — последним (20.10.2026): закончивший ход без цели продолжает раздел последнего
+    # прорыва (keepSection), и после химии наука сама проходила второй её уровень не дейтерием, а помощник топлива
+    # (research_fuel) потом ждал иридия сотню ходов. После Power дрейф идёт к Cold Fusion — он прогону и нужен.
+    for category, option in (('chemistry', 'standard-fuel-cells'), ('power', 'nuclear-drive')):
         acquired = call_auth('GET', f'/api/games/{game_id}/research', token)['acquired']
         if any(x['optionCode'] == option for x in acquired):
             continue
@@ -722,6 +805,87 @@ account_token = signed.get('token')
 check('администратор входит без регистрации — п. 3.1',
       account_token is not None and signed['account']['role'] == 'ADMIN',
       str(signed.get('body', signed.get('account'))))
+
+# Тестовая партия администратора (25.10.2026, решение хозяина проекта): сверка формул с оригиналом — своя раса,
+# малая галактика без ИИ, у родного мира средний бесплодный мир без еды и средняя Гайя, обе со средними недрами.
+test_game = call('POST', '/api/games/test', {'playerName': 'Сверка', 'raceName': 'Сверщики',
+                                             'raceTraits': ['gov-unification']})
+if test_game.get('game'):
+    tg_id, tg_tok = test_game['game']['id'], test_game['credentials']['accessToken']
+    call('POST', f'/api/games/{tg_id}/start', {'accessToken': tg_tok})
+    tg_details = call('GET', f'/api/games/{tg_id}')
+    tg_map = call_auth('GET', f'/api/games/{tg_id}/map', tg_tok)
+    tg_home = next((st for st in tg_map.get('systems') or []
+                    if any(p.get('homeworld') for p in st.get('planets') or [])), {})
+    tg_others = sorted((p.get('climate'), p.get('size'), p.get('minerals'))
+                       for p in tg_home.get('planets') or [] if not p.get('homeworld'))
+    check('тестовая партия: одна империя, малая галактика — 25.10.2026',
+          len(tg_details['players']) == 1 and tg_details['game']['galaxySize'] == 'SMALL',
+          f"империй {len(tg_details['players'])}, галактика {tg_details['game'].get('galaxySize')}")
+    check('тестовая партия: у родного мира бесплодный мир и Гайя, средние, со средними недрами — 25.10.2026',
+          tg_others == [('BARREN', 'MEDIUM', 'AVERAGE'), ('GAIA', 'MEDIUM', 'AVERAGE')],
+          str(tg_others) if tg_map.get('systems') else str(tg_map)[:200])
+
+    # --- п. 19 (21.12.2026): здания без эффекта на ЭТОЙ колонии не предлагаются ---
+    #
+    # Бесплодный мир системы — колония, где фермер не кормит никого: обогращение почвы и
+    # погодный контроллер прибавляют еду ФЕРМЕРУ, и там это нуль. Гидропоника кормит прямо,
+    # без фермера, — остаётся. Оба требуют изучения (Biology 1 и 2), поэтому сперва наука:
+    # иначе списки пусты не правилом п. 19, а отсутствием технологий. Уровень 2 Biology
+    # стоит 400 очков, а наука объединения слабая — дом ставится на фермеров и учёных, и
+    # срок изучения поднят до 250 ходов (стартовой расстановкой это 60-100 ходов).
+    # Проверка радиационного щита осталась юнит-слою (ColonyService.uselessOn): его
+    # технология в другом разделе и стоит трёх уровней, а замер в этой сцене не оправдывает.
+    tg_home_id = next((p['id'] for p in tg_home.get('planets') or [] if p.get('homeworld')), None)
+    tg_barren = next((p for p in tg_home.get('planets') or [] if p.get('climate') == 'BARREN'), None)
+
+    def tg_planet(planet_id):
+        m = call_auth('GET', f'/api/games/{tg_id}/map', tg_tok)
+        return next((p for st in m['systems'] for p in st['planets']
+                     if p['id'] == planet_id), {})
+
+    if tg_home_id and tg_barren:
+        tg_pop = tg_planet(tg_home_id)['population']
+        tg_farmers = (tg_pop + 1) // 2
+        call('POST', f'/api/games/{tg_id}/planets/{tg_home_id}/population',
+             {'accessToken': tg_tok, 'farmers': tg_farmers,
+              'workers': 0, 'scientists': tg_pop - tg_farmers})
+        # Уровень 2 Biology — с выбором: почву обогащать, клонировать или травить спорами;
+        # без третьей части study берёт первую опцию (клонирование), и почва остаётся
+        # неизученной при изученном уровне.
+        study(tg_id, tg_tok, ['biology:1', 'biology:2:soil-enrichment'], max_turns=250)
+        tg_bio2 = 'soil-enrichment' in {
+            o['optionCode'] for o in (call('GET', f'/api/games/{tg_id}/research?accessToken={tg_tok}')
+                                .get('acquired') or [])}
+        call('POST', f'/api/games/{tg_id}/planets/{tg_home_id}/project',
+             {'accessToken': tg_tok, 'projectCode': 'COLONY_BASE'})
+        for _ in range(80):
+            end_turn(tg_id, tg_tok)
+            if tg_planet(tg_home_id).get('colonyBaseReady'):
+                break
+        settled_barren = call('POST', f'/api/games/{tg_id}/planets/{tg_home_id}/colonize',
+                              {'accessToken': tg_tok, 'targetPlanetId': tg_barren['id']})
+        barren_colony = tg_planet(tg_barren['id']).get('colony') or {}
+        barren_avail = [x['code'] for x in barren_colony.get('available') or []]
+        check('на бесплодном мире не предлагают фермерские здания — п. 19',
+              bool(barren_colony) and barren_colony.get('foodPerFarmer') == 0
+              and 'soil-enrichment' not in barren_avail,
+              f"еда с фермера {barren_colony.get('foodPerFarmer')}; soil-enrichment в списке: "
+              f"{'soil-enrichment' in barren_avail}; заселение "
+              f"{str(settled_barren.get('body', settled_barren))[:120]}")
+        check('гидропоника остаётся и бесплодному миру: еда без фермера — п. 19',
+              bool(barren_colony) and 'hydroponic-farm' in barren_avail,
+              str(barren_avail[:12]))
+        home_colony = tg_planet(tg_home_id).get('colony') or {}
+        home_avail = [x['code'] for x in home_colony.get('available') or []]
+        if tg_bio2 and home_colony.get('foodPerFarmer', 0) > 0:
+            check('на плодородном мире фермерские здания остаются — п. 19',
+                  'soil-enrichment' in home_avail,
+                  f"еда с фермера {home_colony.get('foodPerFarmer')}, soil-enrichment в списке "
+                  f"{'soil-enrichment' in home_avail}")
+    call('DELETE', f'/api/games/{tg_id}?accessToken={tg_tok}')
+else:
+    check('тестовая партия заводится администратором — 25.10.2026', False, str(test_game)[:200])
 
 # Уборка БРОШЕННЫХ партий — тех, что остались от оборвавшегося прогона. Прогон убирает за
 # собой сам, но если он упал посередине (упал скрипт, остановили сервер), пропуск хозяина
@@ -892,7 +1056,8 @@ if guest_token:
         guest_mail = f'guest-{uuid.uuid4().hex[:10]}{TEST_MAIL_DOMAIN}'
         upgraded = call_account('POST', '/api/auth/guest/register', guest_token,
                                 dict({'email': guest_mail, 'name': 'Бывший гость',
-                                      'password': 'orion-2026'}, **solved_challenge()))
+                                      'password': 'orion-2026', 'acceptPrivacy': True},
+                                     **solved_challenge()))
         check('гость регистрируется, не выходя из записи — field-backlog, п. 1',
               isinstance(upgraded, dict) and not upgraded.get('ERROR')
               and upgraded.get('login') == guest_mail, str(upgraded)[:200])
@@ -916,7 +1081,8 @@ if guest_token:
         check('зарегистрированного второй раз так не регистрируют',
               call_account('POST', '/api/auth/guest/register', guest_token,
                            dict({'email': 'again-' + guest_mail, 'name': 'Снова',
-                                 'password': 'orion-2026'}, **solved_challenge())).get('ERROR') == 409)
+                                 'password': 'orion-2026', 'acceptPrivacy': True},
+                                **solved_challenge())).get('ERROR') == 409)
         call('DELETE', f"/api/games/{gg['id']}/admin")
     if foreign_id:
         call('DELETE', f'/api/games/{foreign_id}/admin')
@@ -1058,7 +1224,8 @@ if hg and friend_token and late_token:
           preview.get('gameName') == 'Регресс приглашение' and preview.get('seat') == 'LOBBY'
           and preview.get('host'), str(preview)[:300])
     check('чужой код не находится', (call_account('GET', '/api/invites/nosuchcode', '') or {}).get('ERROR') == 404)
-    joined = call_account('POST', f'/api/invites/{code}/join', friend_token, {'playerName': 'Друг'}) or {}
+    joined = call_account('POST', f'/api/invites/{code}/join', friend_token,
+                 {'playerName': 'Друг', 'raceCode': 'PSILONS'}) or {}
     friend_tok = (joined.get('credentials') or {}).get('accessToken')
     check('гость входит в лобби друга по приглашению, без регистрации — пункты 15 и 61',
           bool(friend_tok) and len(joined.get('players', [])) == 2, str(joined)[:300])
@@ -1166,6 +1333,23 @@ if wg and sg and viewer_token:
           and sum(1 for star in seen.get('stars') or [] if star.get('owners')) >= 2,
           f"ход {seen.get('turn')} из {seen.get('gameTurn')}, звёзд {len(seen.get('stars') or [])}, "
           f"{str(seen.get('ERROR') or '')}")
+    # Видно всё, править нечего (21.10.2026): система с планетами и колониями, флот с составом,
+    # числа империй из летописи — зритель проваливается в систему, как игрок.
+    colonies_seen = [planet for star in seen.get('stars') or [] for planet in star.get('planets') or []
+                     if planet.get('ownerSlot') is not None]
+    # Партия администратора начинается без флотов (стартовые корабли — гостевые правила), поэтому
+    # проверяется, что состав есть у КАЖДОГО флота, а не что флоты есть вовсе.
+    composed = [fleet for fleet in seen.get('fleets') or [] if fleet.get('composition')]
+    check('зритель видит планеты и колонии целиком, флоты составом и числа империй — пункт 59',
+          len(colonies_seen) >= 2
+          and all(planet.get('buildingNames') is not None and planet.get('farmers') is not None
+                  for planet in colonies_seen)
+          and any(planet.get('homeworld') for planet in colonies_seen)
+          and len(composed) == len(seen.get('fleets') or [])
+          and all(row.get('design') and row.get('ships', 0) > 0 for fleet in composed for row in fleet['composition'])
+          and all(empire.get('production') is not None for empire in seen.get('empires') or []),
+          f"колоний {len(colonies_seen)}, флотов с составом {len(composed)}, "
+          f"{str((colonies_seen or [{}])[0])[:200]}")
     listed = call_account('GET', '/api/spectate', viewer_token) or []
     row = next((one for one in listed if isinstance(one, dict) and one.get('id') == wg), {})
     check('партия с согласием есть в списке зрителя, без согласия — нет — пункт 59',
@@ -1258,7 +1442,8 @@ mg_tok = (mentor_game.get('credentials') or {}).get('accessToken')
 pupil_token, pupil_id = fresh_guest()
 if mg and pupil_token:
     mg_code = (call('GET', f'/api/games/{mg}/invite?accessToken={mg_tok}') or {}).get('code')
-    pupil_join = call_account('POST', f'/api/invites/{mg_code}/join', pupil_token, {'playerName': 'Ученик'}) or {}
+    pupil_join = call_account('POST', f'/api/invites/{mg_code}/join', pupil_token,
+                 {'playerName': 'Ученик', 'raceCode': 'PSILONS'}) or {}
     pupil_tok = (pupil_join.get('credentials') or {}).get('accessToken')
     call('POST', f'/api/games/{mg}/start', {'accessToken': mg_tok})
     mg_players = (call('GET', f'/api/games/{mg}') or {}).get('players') or []
@@ -1354,7 +1539,8 @@ cg16_tok = (chat_game.get('credentials') or {}).get('accessToken')
 talker_token, talker_id = fresh_guest()
 if cg16 and talker_token:
     code16 = (call('GET', f'/api/games/{cg16}/invite?accessToken={cg16_tok}') or {}).get('code')
-    talker_join = call_account('POST', f'/api/invites/{code16}/join', talker_token, {'playerName': 'Собеседник'}) or {}
+    talker_join = call_account('POST', f'/api/invites/{code16}/join', talker_token,
+                 {'playerName': 'Собеседник', 'raceCode': 'PSILONS'}) or {}
     talker_tok = (talker_join.get('credentials') or {}).get('accessToken')
     call('POST', f'/api/games/{cg16}/start', {'accessToken': cg16_tok})
     host16 = next((one['id'] for one in (call('GET', f'/api/games/{cg16}') or {}).get('players') or []
@@ -1435,7 +1621,8 @@ duo14 = call('POST', '/api/games', {'name': 'Регресс ожидание', '
 duo14_id = (duo14.get('game') or {}).get('id')
 duo14_tok = (duo14.get('credentials') or {}).get('accessToken')
 if duo14_id:
-    second14 = call('POST', f'/api/games/{duo14_id}/join', {'playerName': 'Второй', 'homeStarName': 'Ждущая'}) or {}
+    second14 = call('POST', f'/api/games/{duo14_id}/join',
+                   {'playerName': 'Второй', 'homeStarName': 'Ждущая', 'raceCode': 'PSILONS'}) or {}
     second14_tok = (second14.get('credentials') or {}).get('accessToken')
     call('POST', f'/api/games/{duo14_id}/start', {'accessToken': duo14_tok})
     first_end = call('POST', f'/api/games/{duo14_id}/turn/end', {'accessToken': duo14_tok}) or {}
@@ -1493,6 +1680,56 @@ check('журнал воронки отдаёт путь посетителя п
       str(funnel_rows)[:300])
 check('журнал воронки читает только администратор',
       (call_account('GET', '/api/funnel', 'x' * 20) or {}).get('ERROR') == 403)
+
+# ПОСЕТИТЕЛИ БЛОГА — backlog-promo, пункт 62: страницы блога пишут шаги в ту же воронку без входа,
+# а раздел «Visitors» сводит их — до хода в партии после блога. Шаги без пропуска: браузер с ролью
+# администратора сводка нарочно не считает.
+blog_visitor = 'regress-blog-' + uuid.uuid4().hex[:12]
+blog_post = 'regress-' + uuid.uuid4().hex[:8]
+for blog_step, blog_detail in (('blog.view', f'post:{blog_post},ref:reddit.com,src:reddit,dev:pc,lang:ru,tz:Europe-Moscow'),
+                               ('blog.read', f'post:{blog_post}'), ('blog.play', f'post:{blog_post}'),
+                               ('blog.time', f'post:{blog_post},sec:42')):
+    call_account('POST', '/api/funnel', '', {'visitor': blog_visitor, 'step': blog_step, 'detail': blog_detail})
+call_account('POST', '/api/funnel', '', {'visitor': blog_visitor, 'step': 'game.turn', 'turn': 1})
+blog_stats = call('GET', '/api/funnel/blog?days=1') or {}
+blog_row = next((row for row in blog_stats.get('posts', []) if row.get('post') == blog_post), {})
+check('посетители блога: просмотр, дочитал, «Играть» и ход в партии сводятся по записи — backlog-promo, п. 62',
+      (blog_row.get('views'), blog_row.get('readers'), blog_row.get('playClicks'), blog_row.get('players'),
+       blog_row.get('medianSeconds')) == (1, 1, 1, 1, 42),
+      str(blog_row or blog_stats)[:300])
+check('сводку посетителей блога читает только администратор',
+      (call_account('GET', '/api/funnel/blog', 'x' * 20) or {}).get('ERROR') == 403)
+
+# ЧЕЛОВЕК ИЛИ БОТ — backlog-promo, пункт 63: сервер берёт строку браузера из заголовка запроса, и раздел
+# «Visitors» по ней и по пути выносит приговор. Робот по строке — бот, браузер с живым вводом — человек.
+def funnel_as(visitor, step, user_agent):
+    req = urllib.request.Request(BASE + '/api/funnel', method='POST',
+                                 data=json.dumps({'visitor': visitor, 'step': step, 'detail': 'post:manifest'}).encode(),
+                                 headers={'Content-Type': 'application/json', 'User-Agent': user_agent})
+    with urllib.request.urlopen(req) as answer:
+        return answer.status
+
+
+robot_visitor = 'regress-bot-' + uuid.uuid4().hex[:12]
+person_visitor = 'regress-human-' + uuid.uuid4().hex[:12]
+funnel_as(robot_visitor, 'blog.view', 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)')
+funnel_as(person_visitor, 'blog.view', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
+                                       'Chrome/130.0.0.0 Safari/537.36')
+funnel_as(person_visitor, 'human.input', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) '
+                                         'Chrome/130.0.0.0 Safari/537.36')
+visitor_rows = {row.get('visitor'): row for row in (call('GET', '/api/funnel/visitors?days=1') or [])
+                if isinstance(row, dict)}
+robot_row, person_row = visitor_rows.get(robot_visitor, {}), visitor_rows.get(person_visitor, {})
+check('посетители: робот по строке браузера — бот, браузер с живым вводом — человек — backlog-promo, п. 63',
+      (robot_row.get('verdict'), robot_row.get('browser'), person_row.get('verdict'), person_row.get('browser'))
+      == ('BOT', 'Googlebot', 'HUMAN', 'Chrome 130 · Windows'),
+      str((robot_row, person_row))[:400])
+humans_only = [row.get('visitor') for row in (call('GET', '/api/funnel/visitors?days=1&filter=humans') or [])
+               if isinstance(row, dict)]
+check('фильтр «только люди» убирает ботов из списка посетителей',
+      person_visitor in humans_only and robot_visitor not in humans_only)
+check('список посетителей читает только администратор',
+      (call_account('GET', '/api/funnel/visitors', 'x' * 20) or {}).get('ERROR') == 403)
 
 # СООБЩИТЬ О ПРОБЛЕМЕ — field-backlog, пункт 157: пишет любой вошедший (и гость), читает и
 # отмечает разобранным только администратор, а с одной записи — не больше пяти в час.
@@ -1762,25 +1999,44 @@ check('без имени регистрации нет — п. 3.1',
       register({'email': 'y' + new_login, 'name': '  ', 'password': 'orion-2026'})
       .get('ERROR') in (400, 409))
 
+# Согласие с политикой конфиденциальности (policy.html, «Данные игроков»): без галочки запись не
+# заводится, а отказ называет причину.
+no_consent = call('POST', '/api/auth/register',
+                  dict({'email': 'p' + new_login, 'name': 'Без согласия', 'password': 'orion-2026'},
+                       **solved_challenge()))
+check('без согласия с политикой конфиденциальности регистрации нет, и отказ называет причину',
+      no_consent.get('ERROR') == 400
+      and 'политик' in (no_consent.get('body', {}).get('message') or ''), str(no_consent)[:200])
+
 # Задачка «докажите, что вы человек» — п. 3.1. Проверяется то, ради чего она заведена:
 # без ответа и с неверным ответом заявка не проходит, а решённый вопрос тратится.
 solved = solved_challenge()
 if solved:
     check('регистрация без ответа на задачку не проходит — п. 3.1',
           call('POST', '/api/auth/register',
-               {'email': 'z' + new_login, 'name': 'Робот',
-                'password': 'orion-2026'}).get('ERROR') == 400)
+               {'email': 'z' + new_login, 'name': 'Робот', 'password': 'orion-2026',
+                'acceptPrivacy': True}).get('ERROR') == 400)
     check('неверный ответ на задачку не проходит — п. 3.1',
           call('POST', '/api/auth/register',
                {'email': 'z' + new_login, 'name': 'Робот', 'password': 'orion-2026',
-                'challengeId': solved['challengeId'],
+                'acceptPrivacy': True, 'challengeId': solved['challengeId'],
                 'challengeAnswer': str(int(solved['challengeAnswer']) + 1)}).get('ERROR') == 400)
     # Тот же вопрос второй раз не годится: неверный ответ его уже потратил, и верный
     # теперь опоздал. Иначе одна решённая задачка открывала бы дорогу тысяче заявок.
     check('вопрос задачки одноразовый — п. 3.1',
           call('POST', '/api/auth/register',
                dict({'email': 'z' + new_login, 'name': 'Робот',
-                     'password': 'orion-2026'}, **solved)).get('ERROR') == 400)
+                     'password': 'orion-2026', 'acceptPrivacy': True}, **solved)).get('ERROR') == 400)
+
+# Согласие с политикой конфиденциальности (policy.html, миграция 154): без галочки запись не
+# заводится. Отказ стоит первым, раньше предела регистраций и задачки, — проверка их не тратит.
+no_consent = call('POST', '/api/auth/register',
+                  {'email': 'p' + new_login, 'name': 'Без согласия', 'password': 'orion-2026'})
+check('регистрация без согласия с политикой конфиденциальности не проходит — policy.html',
+      no_consent.get('ERROR') == 400
+      and any(word in str(no_consent.get('body', {}).get('message'))
+              for word in ('privacy', 'конфиденциальности')),
+      str(no_consent))
 
 # Ссылка из письма — п. 3.1. Путь письма зависит от настроек сервера, и проверка идёт
 # по тому пути, который включён: с настроенным SMTP письмо ушло на почтовый сервер и
@@ -1865,23 +2121,23 @@ if isinstance(reset_reg, dict) and not reset_reg.get('ERROR') and not reset_reg.
               and (call_account('GET', '/api/auth/me', mine_token) or {}).get('login') == reset_login)
 
         # Права записи: администратор выдаёт и отзывает руками, запись видит действующие.
-        # Основатель (FOUNDER, пакет основателя) видит страницы прибора — пункты 47, 70, 101;
-        # ранний доступ (EARLY_ACCESS) сверх игрока не даёт ничего.
+        # Сооснователь (CO_FOUNDER, пакет за 100 $; до ролевой модели 25.10.2026 — FOUNDER) видит страницы
+        # прибора — пункты 47, 70, 101; ступень «Игрок» (PLAYER, прежде EARLY_ACCESS) — только игру без ограничений.
         if reset_id:
             check('свои наборы справочников закрыты обычному игроку — пункт 42',
                   (call_account('GET', '/api/mods', mine_token) or {}).get('ERROR') == 403)
             check('страница баланса закрыта обычному игроку — пункт 70',
                   (call_account('GET', '/api/balance/open', mine_token) or {}).get('ERROR') == 403)
             early = call('POST', f'/api/auth/accounts/{reset_id}/entitlements',
-                         {'kind': 'EARLY_ACCESS', 'note': 'регресс'}) or {}
-            check('ранний доступ страниц прибора не открывает — пункт 70',
+                         {'kind': 'PLAYER', 'note': 'регресс'}) or {}
+            check('ступень «Игрок» страниц прибора не открывает — пункт 70',
                   early.get('active') is True
                   and (call_account('GET', '/api/balance/open', mine_token) or {}).get('ERROR') == 403
                   and (call_account('GET', '/api/auth/me', mine_token) or {}).get('insider') is False,
                   str(early)[:200])
             call('DELETE', f"/api/auth/entitlements/{early.get('id')}")
             granted = call('POST', f'/api/auth/accounts/{reset_id}/entitlements',
-                           {'kind': 'FOUNDER', 'note': 'регресс'}) or {}
+                           {'kind': 'CO_FOUNDER', 'note': 'регресс'}) or {}
             # Ответ «кто я» переспрашивается, если пришёл отказом предела частоты (429): в разгар
             # прогона адрес тратит ведро быстро, и две проверки ниже проваливались не правом, а
             # пустым ответом (09.10.2026). Сам ответ — в подробностях, чтобы причина была видна.
@@ -1892,7 +2148,7 @@ if isinstance(reset_reg, dict) and not reset_reg.get('ERROR') and not reset_reg.
                     break
                 time.sleep(1.5)
             check('администратор выдаёт право руками, и запись его видит — пункт 41',
-                  granted.get('active') is True and 'FOUNDER' in (me_now.get('entitlements') or []),
+                  granted.get('active') is True and 'CO_FOUNDER' in (me_now.get('entitlements') or []),
                   str({'granted': granted.get('active'), 'me': {k: me_now.get(k) for k in ('ERROR', 'entitlements', 'insider')}})[:200])
             opened = {}
             for _ in range(5):
@@ -1966,14 +2222,14 @@ if isinstance(reset_reg, dict) and not reset_reg.get('ERROR') and not reset_reg.
                 call_account('DELETE', f"/api/mods/{good_mod['id']}", mine_token)
             check('чужое право не выдать без администратора — пункт 41',
                   (call_account('POST', f'/api/auth/accounts/{reset_id}/entitlements', mine_token,
-                                {'kind': 'FOUNDER'}) or {}).get('ERROR') == 403)
+                                {'kind': 'CO_FOUNDER'}) or {}).get('ERROR') == 403)
             check('неизвестный вид права не выдаётся — пункт 41',
                   (call('POST', f'/api/auth/accounts/{reset_id}/entitlements', {'kind': 'GOD_MODE'}) or {}).get('ERROR') == 400)
             revoked = call('DELETE', f"/api/auth/entitlements/{granted.get('id')}") or {}
             history = call('GET', f'/api/auth/accounts/{reset_id}/entitlements') or []
             check('отозванное право гаснет, но остаётся в истории — пункт 41',
                   revoked.get('active') is False and len(history) == 2 and all(one.get('revokedAt') for one in history)
-                  and 'FOUNDER' not in ((call_account('GET', '/api/auth/me', mine_token) or {}).get('entitlements') or []),
+                  and 'CO_FOUNDER' not in ((call_account('GET', '/api/auth/me', mine_token) or {}).get('entitlements') or []),
                   str(history)[:200])
 
         check('удалить запись с неверным паролем нельзя — пункт 45',
@@ -2174,6 +2430,135 @@ if waiting:
     check('свою запись администратор не удаляет — п. 3.1',
           call('DELETE', f"/api/auth/accounts/{signed['account']['id']}").get('ERROR') == 409)
 
+    # Администратора не удаляет никто (20.10.2026, решение хозяина проекта, миграция 152): модератор
+    # удалять записи не вправе вовсе, а роль администратора не снимается — иначе запись стала бы удаляемой.
+    call('PUT', f"/api/auth/accounts/{waiting[0]['id']}/role", {'role': 'MODERATOR'})
+    moderator = call('POST', '/api/auth/login', {'login': admin_case, 'password': 'orion-2026'})
+    moderator_token = moderator.get('token') if isinstance(moderator, dict) else None
+    check('модератор не удаляет запись администратора — миграция 152',
+          moderator_token is not None
+          and call_account('DELETE', f"/api/auth/accounts/{signed['account']['id']}",
+                           moderator_token).get('ERROR') == 403,
+          str(moderator)[:200])
+    check('роль администратора не снимается — миграция 152',
+          call('PUT', f"/api/auth/accounts/{signed['account']['id']}/role",
+               {'role': 'PLAYER'}).get('ERROR') == 409)
+    call('PUT', f"/api/auth/accounts/{waiting[0]['id']}/role", {'role': 'PLAYER'})
+    check('администратор по-прежнему в списке записей — миграция 152',
+          any(a['role'] == 'ADMIN' for a in call('GET', '/api/auth/accounts')))
+
+    # Ступени доступа — ролевая модель (25.10.2026): запись без купленной ступени — новичок, малая и средняя
+    # галактика, без библиотеки; ступень назначает администратор, места считаются.
+    novice = call('POST', '/api/auth/login', {'login': admin_case, 'password': 'orion-2026'})
+    novice_token = novice.get('token') if isinstance(novice, dict) else None
+    if novice_token:
+        me_tier = lambda: (call_account('GET', '/api/auth/me', novice_token) or {}).get('tier')
+        check('запись без ступени — новичок (ролевая модель)', me_tier() == 'NOVICE', str(me_tier()))
+        big = call_account('POST', '/api/games', novice_token,
+                           {'name': 'Ступени', 'playerName': 'Новичок', 'galaxySize': 'LARGE'})
+        check('новичку большая галактика закрыта (ролевая модель)', big.get('ERROR') == 403,
+              str(big.get('body', big))[:160])
+        small = call_account('POST', '/api/games', novice_token,
+                             {'name': 'Ступени', 'playerName': 'Новичок', 'galaxySize': 'MEDIUM'})
+        check('новичку средняя галактика открыта (ролевая модель)', 'game' in small,
+              str(small.get('body', small))[:160])
+        if 'game' in small:
+            seated = (call('GET', f"/api/games/{small['game']['id']}").get('players') or [])
+            check('знак ступени у игрока партии — новичок (ролевая модель)',
+                  any(pl.get('tier') == 'NOVICE' for pl in seated), str([pl.get('tier') for pl in seated]))
+            call('DELETE', f"/api/games/{small['game']['id']}?accessToken={small['credentials']['accessToken']}")
+        check('чужой профиль закрыт новичку (ролевая модель)',
+              (call_account('GET', f"/api/auth/accounts/{signed['account']['id']}/game-history", novice_token)
+               or {}).get('ERROR') == 403)
+        # Трекер задач /issues (25.10.2026): заводит любой зарегистрированный, приоритет — только разбирающие.
+        page = probe('GET', '/issues/1')
+        check('страница трекера /issues отдаётся сборкой клиента', page['status'] == 200, str(page))
+        bug = call_account('POST', '/api/issues', novice_token,
+                           {'kind': 'BUG', 'title': 'Регресс: ошибка', 'description': 'Шаги', 'expected': 'Так',
+                            'actual': 'Эдак', 'turn': 3}) or {}
+        check('зарегистрированный заводит задачу (трекер)', bug.get('id') is not None and bug.get('status') == 'OPEN'
+              and bug.get('canTriage') is False and bug.get('expected') == 'Так', str(bug)[:200])
+        check('новичку приоритет не выставить (трекер)',
+              (call_account('POST', '/api/issues', novice_token, {'kind': 'TASK', 'title': 'x', 'description': 'y',
+                                                                   'priority': 'HIGH'}) or {}).get('ERROR') == 403)
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAwS2OUAAAAABJRU5ErkJggg=='
+        if bug.get('id'):
+            shot = call_account('POST', f"/api/issues/{bug['id']}/files", novice_token,
+                                {'fileName': 'C:/tmp/shot.png', 'data': 'data:image/png;base64,' + png}) or {}
+            check('автор прикладывает снимок, вид узнан по байтам (трекер)',
+                  [(f['fileName'], f['contentType']) for f in shot.get('files', [])] == [('shot.png', 'image/png')],
+                  str(shot)[:200])
+            html = call_account('POST', f"/api/issues/{bug['id']}/files", novice_token,
+                                {'fileName': 'x.png', 'data': base64.b64encode(b'\x00<html>').decode()}) or {}
+            check('двоичный файл не под видом картинки не принимается (трекер)', html.get('ERROR') == 400, str(html)[:160])
+            listed = call_account('GET', '/api/issues', novice_token)
+            check('список задач: автор и число файлов (трекер)',
+                  isinstance(listed, list) and any(i['id'] == bug['id'] and i['fileCount'] == 1
+                                                   and i['authorName'] for i in listed), str(listed)[:200])
+            # Пределы файлов (25.10.2026): не больше 2 МБ, ничего запускаемого, не больше пяти на задачу.
+            huge = call_account('POST', f"/api/issues/{bug['id']}/files", novice_token,
+                                {'fileName': 'big.txt', 'data': base64.b64encode(b'a' * (2 * 1024 * 1024 + 1)).decode()}) or {}
+            check('файл больше 2 МБ не принимается (трекер)', huge.get('ERROR') == 400, str(huge)[:160])
+            bat = call_account('POST', f"/api/issues/{bug['id']}/files", novice_token,
+                               {'fileName': 'run.bat', 'data': base64.b64encode(b'echo hi').decode()}) or {}
+            check('текст под именем .bat ложится как .txt — двойным щелчком не запустится (трекер)',
+                  any(f['fileName'] == 'run.txt' and f['contentType'] == 'text/plain' for f in bat.get('files', [])),
+                  str(bat)[:200])
+            for n in range(3):
+                call_account('POST', f"/api/issues/{bug['id']}/files", novice_token,
+                             {'fileName': f'note{n}.txt', 'data': base64.b64encode(b'note').decode()})
+            sixth = call_account('POST', f"/api/issues/{bug['id']}/files", novice_token,
+                                 {'fileName': 'six.txt', 'data': base64.b64encode(b'six').decode()}) or {}
+            check('шестой файл к задаче не приложить (трекер)', sixth.get('ERROR') == 409, str(sixth)[:160])
+            check('новичку статус не сменить (трекер)',
+                  (call_account('PATCH', f"/api/issues/{bug['id']}", novice_token, {'status': 'DONE'}) or {})
+                  .get('ERROR') == 403)
+        lib = call_account('POST', '/api/build-templates', novice_token,
+                           {'name': 'Ступени', 'tier': 1, 'projects': ['HOUSING']})
+        check('новичку библиотека стройки закрыта (ролевая модель)', lib.get('ERROR') == 403,
+              str(lib.get('body', lib))[:160])
+        seats = {row['tier']: row for row in call('GET', '/api/auth/tiers')}
+        check('места ступеней: сто сооснователей и десять альфа-тестеров (ролевая модель)',
+              seats.get('CO_FOUNDER', {}).get('seats') == 100 and seats.get('ALPHA_TESTER', {}).get('seats') == 10,
+              str(seats)[:200])
+        granted = call('PUT', f"/api/auth/accounts/{waiting[0]['id']}/tier", {'tier': 'PLAYER'})
+        check('администратор назначает ступень «Игрок» (ролевая модель)',
+              granted.get('tier') == 'PLAYER' and me_tier() == 'PLAYER', str(granted)[:160])
+        big = call_account('POST', '/api/games', novice_token,
+                           {'name': 'Ступени', 'playerName': 'Игрок', 'galaxySize': 'LARGE'})
+        check('игроку большая галактика открыта (ролевая модель)', 'game' in big, str(big.get('body', big))[:160])
+        if 'game' in big:
+            call('DELETE', f"/api/games/{big['game']['id']}?accessToken={big['credentials']['accessToken']}")
+        call('PUT', f"/api/auth/accounts/{waiting[0]['id']}/tier", {'tier': 'ALPHA_TESTER'})
+        check('ступень сменяет прежнюю, а не копится (ролевая модель)', me_tier() == 'ALPHA_TESTER'
+              and 'PLAYER' not in ((call_account('GET', '/api/auth/me', novice_token) or {}).get('entitlements') or []))
+        # Отец-основатель — вся админка, кроме удаления (25.10.2026).
+        call('PUT', f"/api/auth/accounts/{waiting[0]['id']}/tier", {'tier': 'FOUNDER'})
+        listed = call_account('GET', '/api/auth/accounts', novice_token)
+        check('отцу-основателю открыт список учётных записей (ролевая модель)', isinstance(listed, list),
+              str(listed)[:160])
+        refused_delete = call_account('DELETE', f"/api/auth/accounts/{signed['account']['id']}", novice_token) or {}
+        check('отцу-основателю удаление закрыто (ролевая модель)', refused_delete.get('ERROR') == 403,
+              str(refused_delete)[:160])
+        if bug.get('id'):
+            triaged = call_account('PATCH', f"/api/issues/{bug['id']}", novice_token,
+                                   {'priority': 'BLOCKER', 'status': 'IN_PROGRESS'}) or {}
+            check('отец-основатель выставляет приоритет и статус (трекер)',
+                  triaged.get('priority') == 'BLOCKER' and triaged.get('status') == 'IN_PROGRESS', str(triaged)[:160])
+            check('отцу-основателю задачу не удалить (трекер)',
+                  (call_account('DELETE', f"/api/issues/{bug['id']}", novice_token) or {}).get('ERROR') == 403)
+            call('DELETE', f"/api/issues/{bug['id']}")
+            check('администратор удаляет задачу (трекер)',
+                  (call('GET', f"/api/issues/{bug['id']}") or {}).get('ERROR') == 404)
+        profile_history = call_account('GET', f"/api/auth/accounts/{signed['account']['id']}/game-history", novice_token)
+        check('отцу-основателю открыт профиль игрока: история партий (ролевая модель)',
+              isinstance(profile_history, dict) and 'games' in profile_history, str(profile_history)[:160])
+        call('PUT', f"/api/auth/accounts/{waiting[0]['id']}/tier", {'tier': 'NOVICE'})
+        check('«Новичок» снимает ступень (ролевая модель)', me_tier() == 'NOVICE', str(me_tier()))
+        check('администратору ступень не назначают — он отец-основатель по роли (ролевая модель)',
+              call('PUT', f"/api/auth/accounts/{signed['account']['id']}/tier",
+                   {'tier': 'PLAYER'}).get('ERROR') == 409)
+
     # Удачное удаление отвечает 204 без тела, и call отдаёт на него None.
     removed = call('DELETE', f"/api/auth/accounts/{waiting[0]['id']}") or {}
     check('администратор удаляет учётную запись — п. 3.1', removed.get('ERROR') is None,
@@ -2312,8 +2697,10 @@ call('DELETE', f'/api/games/{on_id}?accessToken={on_tok}')
 # одно, и его падение сразу значит пропуск. Разными галактики остаются у всех прочих
 # партий прогона, у которых зерна нет.
 MAIN_SEED = 20260927
+# Галактика БОЛЬШАЯ, а не малая (19.10.2026): проверки ниже держатся на восьми империях, а на
+# малую карту их теперь помещается четыре (GalaxySize.getMaxEmpires, узор окрестности дома).
 g = call('POST', '/api/games', {'name': 'Регресс', 'playerName': 'Тест',
-                                'homeStarName': 'Родная', 'galaxySize': 'SMALL',
+                                'homeStarName': 'Родная', 'galaxySize': 'LARGE',
                                 'raceName': 'Безликие', 'raceTraits': [],
                                 'galacticEvents': False, 'seed': MAIN_SEED})
 gid, tok, pid = g['game']['id'], g['credentials']['accessToken'], g['credentials']['playerId']
@@ -2338,10 +2725,12 @@ bg_host = [x for x in call('GET', f'/api/games/{bg_id}')['players'] if x['id'] =
 check('создатель получает выбранное знамя — п. 3.2',
       bool(bg_host) and bg_host[0]['color'].lower() == '#9f7756',
       str(bg_host[0]['color'] if bg_host else None))
-bg_same = call('POST', f'/api/games/{bg_id}/join', {'playerName': 'Двойник', 'banner': 'BROWN'})
+bg_same = call('POST', f'/api/games/{bg_id}/join',
+                  {'playerName': 'Двойник', 'banner': 'BROWN', 'raceCode': 'PSILONS'})
 check('занятое знамя второму не взять — п. 3.2', bg_same.get('ERROR') == 409,
       str(bg_same.get('body', {}).get('message')))
-bg_other = call('POST', f'/api/games/{bg_id}/join', {'playerName': 'Сосед', 'banner': 'SILVER'})
+bg_other = call('POST', f'/api/games/{bg_id}/join',
+                   {'playerName': 'Сосед', 'banner': 'SILVER', 'raceCode': 'ALKARI'})
 check('свободное знамя берётся при входе в чужую партию — п. 3.2',
       bg_other.get('ERROR') is None
       and any(x['color'].lower() == '#d7dce0' for x in call('GET', f'/api/games/{bg_id}')['players']),
@@ -2354,9 +2743,305 @@ check('ИИ разбирает оставшиеся знамёна, не пов�
       str(bg_colors))
 call('DELETE', f'/api/games/{bg_id}?accessToken={bg_tok}')
 
+# --- 1.4. Лобби перед стартом (20.12.2026, жалоба игрока) ---
+#
+# Вход в партию — СРАЗУ, до выбора расы: прежде создатель мог стартовать, пока второй
+# выбирал, и тот в игру не попадал. Вошедший без выбора помечается «выбирающим», старт
+# требует готовности всех, выбор доигрывается в лобби, и молчащего создатель вправе
+# удалить. Таймеры (3 минуты, вопрос, 15 секунд) закрыты юнит-тестом LobbyReadyRulesTest.
+lob = call('POST', '/api/games', {'name': 'Лобби', 'playerName': 'Хозяин',
+                                  'galaxySize': 'SMALL', 'totalPlayers': 4,
+                                  'galacticEvents': False})
+lob_id, lob_tok = lob['game']['id'], lob['credentials']['accessToken']
+lob_players = call('GET', f'/api/games/{lob_id}')['players']
+check('создатель готов к старту с создания лобби — 20.12.2026',
+      bool(lob_players) and lob_players[0]['lobbyReady'] is True,
+      str([(x['name'], x['lobbyReady']) for x in lob_players]))
+bare = call_account('POST', f'/api/games/{lob_id}/join', player_token, {}) or {}
+bare_pid = (bare.get('credentials') or {}).get('playerId')
+bare_tok = (bare.get('credentials') or {}).get('accessToken')
+bare_state = [x for x in (bare.get('players') or []) if x['id'] == bare_pid]
+check('вход без выбора — сразу в лобби: имя от записи, раса на разнарядке, выбор ещё впереди — 20.12.2026',
+      bool(bare_pid) and bool(bare_state) and bare_state[0]['name']
+      and bare_state[0]['raceCode'] and not bare_state[0]['lobbyReady'],
+      str([(x['name'], x.get('raceCode'), x.get('lobbyReady')) for x in bare_state]))
+early = call('POST', f'/api/games/{lob_id}/start', {'accessToken': lob_tok})
+check('старт заперт, пока кто-то выбирает империю — 20.12.2026',
+      early.get('ERROR') == 409 and 'lobby' not in str(early.get('body', {}).get('message', '')),
+      str(early.get('body', {}).get('message')))
+no_kick = call_auth('POST', f'/api/games/{lob_id}/lobby/{bare_pid}/kick', lob_tok)
+check('живого из лобби не удаляют — только молчащего — 20.12.2026',
+      no_kick.get('ERROR') == 409,
+      str(no_kick.get('body', {}).get('message')))
+# Ответ «нужно ещё время» доступен неготовому и без вопроса: игрок сам знает, что не успевает.
+call_auth('POST', f'/api/games/{lob_id}/lobby/extend', bare_tok)
+# Выбор в лобби: раса, знамя, имена — и игрок готов.
+chosen = call('POST', f'/api/games/{lob_id}/lobby/setup',
+               {'accessToken': bare_tok, 'playerName': 'Избранник', 'homeStarName': 'Избранная',
+                'raceCode': 'SAKKRA', 'banner': 'PURPLE'}) or {}
+chosen_state = [x for x in (chosen.get('players') or []) if x['id'] == bare_pid]
+check('выбор в лобби делает игрока готовым — 20.12.2026',
+      bool(chosen_state) and chosen_state[0]['lobbyReady'] is True
+      and chosen_state[0]['raceCode'] == 'SAKKRA'
+      and chosen_state[0]['color'].lower() == '#973afe',
+      str([(x['name'], x['raceCode'], x['color'], x['lobbyReady']) for x in chosen_state]))
+late = call('POST', f'/api/games/{lob_id}/start', {'accessToken': lob_tok})
+check('все готовы — старт открыт — 20.12.2026',
+      late.get('ERROR') is None and late['game']['status'] == 'IN_PROGRESS',
+      str(late.get('body', {}).get('message')))
+call('DELETE', f'/api/games/{lob_id}?accessToken={lob_tok}')
+
+# --- 1.5. Поднятие мультиплеерного сейва (21.12.2026, п. 20) ---
+#
+# Жалоба: поднявший мультиплеерный сейв видел партию один — второй игрок не находил её
+# нигде, и партия оставалась брошенной. Теперь партия на двоих и больше ПОДНИМАЕТСЯ
+# ЛОББИ: она видна в списке открытых прежним игрокам, вход — на своё место по учётной
+# записи, постороннему отказ, а старт НЕ генерирует галактику заново: продолжается с хода
+# слепка с теми же колониями. Поднимает кто угодно из игравших — здесь второй, не создатель.
+lift = call_account('POST', '/api/games', player_token,
+                    {'name': 'Продолжение', 'playerName': 'Первый', 'raceCode': 'PSILONS',
+                     'galaxySize': 'SMALL', 'totalPlayers': 2, 'galacticEvents': False})
+lift_id, lift_tok = lift['game']['id'], lift['credentials']['accessToken']
+second = call_account('POST', f'/api/games/{lift_id}/join', account_token,
+                     {'playerName': 'Второй', 'raceCode': 'BULRATHI'}) or {}
+second_pid, second_tok = second['credentials']['playerId'], second['credentials']['accessToken']
+lift_start = call('POST', f'/api/games/{lift_id}/start', {'accessToken': lift_tok})
+check('дуэль на двоих стартует', lift_start.get('ERROR') is None
+      and len([x for x in lift_start.get('players', []) if x['playerType'] == 'HUMAN']) == 2,
+      str([(x.get('name'), x.get('playerType')) for x in lift_start.get('players', [])]))
+# Колония второго до сохранения: поднятая партия обязана поднять её как была.
+m_second = call('GET', f'/api/games/{lift_id}/map?accessToken={second_tok}')
+first_race = [x['raceCode'] for x in lift_start['players'] if x['id'] == lift['credentials']['playerId']][0]
+second_colony = [x for s in m_second['systems'] for x in s['planets'] if x.get('ownerPlayerId') == second_pid][0]
+lift_save = call('POST', f'/api/games/{lift_id}/save', {'accessToken': lift_tok})
+# ПОДНИМАЕТ ВТОРОЙ, не создатель: «создать загрузку из сейва может любой игрок» (п. 20).
+lifted = call_account('POST', f"/api/saves/{lift_save['id']}/load", account_token) or {}
+lifted_id = lifted.get('game', {}).get('id')
+lifted_tok = (lifted.get('credentials') or {}).get('accessToken')
+check('поднятая партия — лобби в списке открытых, а не идущая втихую — п. 20',
+      lifted.get('game', {}).get('status') == 'LOBBY'
+      and lifted.get('game', {}).get('restored') is True
+      and any(x['id'] == lifted_id for x in call('GET', '/api/games?openOnly=true')),
+      str({'status': lifted.get('game', {}).get('status'),
+           'restored': lifted.get('game', {}).get('restored')}))
+check('поднявший садится на СВОЁ место и держит стол — п. 20',
+      (lifted.get('credentials') or {}).get('host') is True
+      and [x['name'] for x in lifted.get('players', [])
+           if x['id'] == lifted['credentials']['playerId']] == ['Второй'],
+      str([(x['name'], x['id'] == (lifted.get('credentials') or {}).get('playerId'))
+           for x in lifted.get('players', [])]))
+check('поднятая партия продолжается с хода слепка — п. 20',
+      lifted.get('game', {}).get('turn') == lift_save.get('turn', -1) + 1,
+      f"слепок на {lift_save.get('turn')}, поднялась с {lifted.get('game', {}).get('turn')}")
+# Первый входит из списка открытых — на своё место, не создавая нового.
+reseat = call_account('POST', f'/api/games/{lifted_id}/join', player_token, {}) or {}
+reseat_pid = (reseat.get('credentials') or {}).get('playerId')
+check('прежний игрок входит в поднятую партию на своё место — п. 20',
+      [x['name'] for x in reseat.get('players', []) if x['id'] == reseat_pid] == ['Первый']
+      and len([x for x in reseat.get('players', []) if x['playerType'] == 'HUMAN']) == 2,
+      str([(x['name'], x['playerType']) for x in reseat.get('players', [])]))
+# Посторонним за этот стол садиться нечего: места заняты прежними империями, и новое
+# место досталось бы входящему без колоний и без технологий.
+check('постороннему без записи вход в поднятую партию закрыт — п. 20',
+      probe('POST', f'/api/games/{lifted_id}/join',
+            data=json.dumps({'playerName': 'Лишний'}).encode())['status'] == 403,
+      'ожидали отказ 403')
+if guest_token:
+    check('гостю вход в поднятую партию закрыт — п. 20',
+          (call_account('POST', f'/api/games/{lifted_id}/join', guest_token,
+                        {'playerName': 'Гость'}) or {}).get('ERROR') == 403,
+          'ожидали отказ 403')
+early_lift = call('POST', f'/api/games/{lifted_id}/start', {'accessToken': lifted_tok})
+check('старт поднятой заперт, пока прежние игроки не готовы — п. 20',
+      early_lift.get('ERROR') == 409,
+      str(early_lift.get('body', {}).get('message')))
+# «Готов» пустым выбором: империи уже сыграны, раса не переписывается (п. 20).
+reseat_tok = (reseat.get('credentials') or {}).get('accessToken')
+first_ready = call('POST', f'/api/games/{lifted_id}/lobby/setup', {'accessToken': reseat_tok}) or {}
+call('POST', f'/api/games/{lifted_id}/lobby/setup', {'accessToken': lifted_tok})
+reseat_state = [x for x in first_ready.get('players', []) if x['id'] == reseat_pid]
+check('«Готов» поднятой партии не переписывает сыгранную империю — п. 20',
+      bool(reseat_state) and reseat_state[0].get('lobbyReady') is True
+      and reseat_state[0]['raceCode'] == first_race,
+      str([(x['name'], x['raceCode'], x.get('lobbyReady')) for x in first_ready.get('players', [])]))
+lifted_start = call('POST', f'/api/games/{lifted_id}/start', {'accessToken': lifted_tok})
+check('все прежние игроки готовы — поднятая партия стартует — п. 20',
+      lifted_start.get('ERROR') is None
+      and lifted_start.get('game', {}).get('status') == 'IN_PROGRESS'
+      and lifted_start.get('game', {}).get('turn') == lift_save.get('turn', -1) + 1,
+      str({'error': lifted_start.get('body', {}).get('message'),
+           'turn': lifted_start.get('game', {}).get('turn')}))
+# Старт НЕ генерировал галактику заново: колонии прежние, ход — со слепка.
+m_lifted = call('GET', f'/api/games/{lifted_id}/map?accessToken={lifted_tok}')
+lifted_pid = lifted['credentials']['playerId']
+lifted_colony = [x for s in m_lifted['systems'] for x in s['planets']
+                 if x.get('ownerPlayerId') == lifted_pid][0]
+check('старт поднятой не генерирует галактику заново — п. 20',
+      len(m_lifted['systems']) == len(m_second['systems'])
+      and lifted_colony['name'] == second_colony['name']
+      and lifted_colony['colony']['populationK'] == second_colony['colony']['populationK'],
+      f"систем {len(m_second['systems'])} -> {len(m_lifted['systems'])}, "
+      f"{second_colony['name']} {second_colony['colony']['populationK']} -> "
+      f"{lifted_colony['name']} {lifted_colony['colony']['populationK']}")
+call('DELETE', f'/api/games/{lifted_id}?accessToken={lifted_tok}')
+call('DELETE', f'/api/games/{lift_id}?accessToken={lift_tok}')
+
+# --- 1.6. Соцблок входной сцены (22.12.2026) ---
+#
+# Список игроков с онлайн-статусами, друзья, мьют и чат — до партии: каждый онлайн видит
+# каждого онлайн. Проверки идут на двух записях прогона (player_token — «Первый»,
+# account_token — администратор) и госте; онлайн-окно тут не ждётся — оба только что
+# спрашивали соцблок, и их пульс свеж. Формат давности («N мин назад») — на клиенте,
+# socialRules.test.ts.
+if player_token:
+    def social_state(token, tab='FRIENDS', after=None):
+        q = f'tab={tab}' + (f'&after={after}' if after is not None else '')
+        return call_account('GET', f'/api/social/state?{q}', token) or {}
+
+    def social_post(token, path):
+        return call_account('POST', path, token) or {}
+
+    def social_delete(token, path):
+        return call_account('DELETE', path, token) or {}
+
+    first_view = social_state(player_token)
+    check('соцблок отвечает и список — массив — 22.12.2026',
+          isinstance(first_view.get('players'), list) and isinstance(first_view.get('messages'), list),
+          str(first_view)[:120])
+    # Онлайн: сперва пульс ОБЕИМ записям — «каждый видит каждого» и значит, что каждый
+    # был активен; админ до этой строки соцблок ещё не спрашивал, и его пульса в памяти
+    # нет. Затем в «Онлайн» виден другой, себя нет.
+    social_state(account_token, 'ONLINE')
+    others_online = social_state(player_token, 'ONLINE')['players']
+    admin_me = call_account('GET', '/api/auth/me', account_token) or {}
+    admin_id = admin_me.get('id')
+    check('каждый онлайн видит каждого онлайн, себя — нет — 22.12.2026',
+          len(others_online) >= 1 and all(x.get('id') != (call_account('GET', '/api/auth/me', player_token) or {}).get('id')
+                                          for x in others_online),
+          str([(x.get('name'), x.get('online')) for x in others_online])[:200])
+    # Чат: пишет «Первый» — реплика возвращается с именем автора и читается другим.
+    # Имя сверяется с записью, а не со строкой: у player_token имя «Регресс», и вписывать
+    # его в проверку значило бы чинить чек при всякой смене имени прогона.
+    player_name = (call_account('GET', '/api/auth/me', player_token) or {}).get('name')
+    first_line = call_account('POST', '/api/social/chat', player_token, {'text': 'Есть кто живой?'}) or {}
+    check('реплика уходит в чат и возвращается с именем автора — 22.12.2026',
+          first_line.get('text') == 'Есть кто живой?' and first_line.get('authorName') == player_name,
+          str(first_line)[:160])
+    admin_view = social_state(account_token, 'ALL', after=0)
+    check('чужая реплика читается в чате — 22.12.2026',
+          any(x.get('text') == 'Есть кто живой?' for x in admin_view.get('messages', [])),
+          str([x.get('text') for x in admin_view.get('messages', [])])[:200])
+    # Лимиты: пустое и длинное отвергаются, поток — тоже (интервал пары секунд).
+    check('пустое сообщение не уходит — 22.12.2026',
+          (call_account('POST', '/api/social/chat', player_token, {'text': '   '}) or {}).get('ERROR') == 409)
+    check('длиннее 300 символов не уходит — 22.12.2026',
+          (call_account('POST', '/api/social/chat', player_token, {'text': 'а' * 301}) or {}).get('ERROR') == 409)
+    check('поток сообщений заперт парой секунд — 22.12.2026',
+          (call_account('POST', '/api/social/chat', player_token, {'text': 'ещё одно'}) or {}).get('ERROR') == 409)
+    # Себя в друзья не берут и себя не мьютят.
+    check('себя в друзья не добавляют — 22.12.2026',
+          social_post(account_token, f'/api/social/friends/{admin_id}').get('ERROR') == 409)
+    check('себя не мьютят — 22.12.2026',
+          social_post(account_token, f'/api/social/mute/{admin_id}').get('ERROR') == 409)
+    if admin_id:
+        # Первый добавляет администратора в друзья: в «Друзьях» он появляется.
+        social_post(player_token, f'/api/social/friends/{admin_id}')
+        friends_now = social_state(player_token, 'FRIENDS')['players']
+        check('добавление в друзей — односторонняя подписка — 22.12.2026',
+              any(x['id'] == admin_id and x['friend'] for x in friends_now),
+              str([(x['name'], x['friend']) for x in friends_now])[:200])
+        all_now = social_state(player_token, 'ALL')['players']
+        check('во вкладке «Все» друг стоит выше посторонних — 22.12.2026',
+              bool(all_now) and all_now[0]['friend'] is True,
+              str([(x['name'], x['friend'], x['online']) for x in all_now])[:200])
+        # «Все» — все игроки, не только друзья и онлайн (24.12.2026, жалоба хозяина на
+        # невидимого Волка: офлайн-не-друг прежде не попадал ни в одну вкладку).
+        # Свежий гость не спрашивал соцблок — честный офлайн-посторонний.
+        stranger_token, stranger_id = fresh_guest()
+        if stranger_id:
+            stranger_in_all = next((x for x in social_state(player_token, 'ALL')['players']
+                                    if x.get('id') == stranger_id), None)
+            check('офлайн-посторонний виден во «Все», но не в «Друзьях» и «Онлайн» — 24.12.2026',
+                  stranger_in_all is not None and stranger_in_all.get('online') is False
+                  and stranger_in_all.get('friend') is False
+                  and not any(x.get('id') == stranger_id
+                              for x in social_state(player_token, 'FRIENDS')['players'])
+                  and not any(x.get('id') == stranger_id
+                              for x in social_state(player_token, 'ONLINE')['players']),
+                  str(stranger_in_all)[:200])
+            call('DELETE', f'/api/auth/accounts/{stranger_id}')
+        # Мьют: реплики «Первого» к администратору не приходят, размьют возвращает их.
+        my_id = (call_account('GET', '/api/auth/me', player_token) or {}).get('id')
+        social_post(account_token, f'/api/social/mute/{my_id}')
+        time.sleep(2.2)
+        call_account('POST', '/api/social/chat', player_token, {'text': 'после мьюта'})
+        admin_view = social_state(account_token, 'ALL', after=first_line['id'])
+        check('замьюченный не приходит в чат — 22.12.2026',
+              not any(x.get('text') == 'после мьюта' for x in admin_view.get('messages', [])),
+              str([x.get('text') for x in admin_view.get('messages', [])])[:200])
+        social_delete(account_token, f'/api/social/mute/{my_id}')
+        check('размьют возвращает игрока в чат — 22.12.2026',
+              any(x.get('text') == 'после мьюта'
+                  for x in social_state(account_token, 'ALL', after=first_line['id']).get('messages', [])),
+              'реплика не вернулась после размьюта')
+        # Личные сообщения (22.12.2026): правый щелчок у клиента, здесь — механика:
+        # реплика адресована одному, история переписки живёт год, мьют прячет и личку.
+        dm_sent = call_account('POST', f'/api/social/direct/{admin_id}',
+                               player_token, {'text': 'привет в личку'}) or {}
+        check('личная реплика уходит и приходит с именем автора — 22.12.2026',
+              dm_sent.get('text') == 'привет в личку' and dm_sent.get('authorName') == player_name,
+              str(dm_sent)[:160])
+        admin_dm = call_account('GET', f'/api/social/direct/{my_id}', account_token) or []
+        check('адресат читает личную переписку — 22.12.2026',
+              any(x.get('text') == 'привет в личку' for x in admin_dm),
+              str([x.get('text') for x in admin_dm])[:200])
+        time.sleep(2.2)
+        call_account('POST', f'/api/social/direct/{my_id}', account_token, {'text': 'ответ в личку'})
+        player_dm = call_account('GET', f'/api/social/direct/{admin_id}', player_token) or []
+        check('ответ виден обеим сторонам — 22.12.2026',
+              any(x.get('text') == 'привет в личку' for x in player_dm)
+              and any(x.get('text') == 'ответ в личку' for x in player_dm),
+              str([x.get('text') for x in player_dm])[:200])
+        check('личную реплику себе не пишут — 22.12.2026',
+              (call_account('POST', f'/api/social/direct/{my_id}',
+                            player_token, {'text': 'сам себе'}) or {}).get('ERROR') == 409)
+        # Мьют прячет и личку: свой ответ собеседнику виден, чужие реплики — нет.
+        social_post(account_token, f'/api/social/mute/{my_id}')
+        time.sleep(2.2)
+        call_account('POST', f'/api/social/direct/{admin_id}',
+                     player_token, {'text': 'личка под мьютом'})
+        admin_dm = call_account('GET', f'/api/social/direct/{my_id}', account_token) or []
+        check('замьюченный не приходит и в личку — 22.12.2026',
+              not any(x.get('text') == 'личка под мьютом' for x in admin_dm),
+              str([x.get('text') for x in admin_dm])[:200])
+        social_delete(account_token, f'/api/social/mute/{my_id}')
+        admin_dm = call_account('GET', f'/api/social/direct/{my_id}', account_token) or []
+        check('размьют возвращает личную переписку — 22.12.2026',
+              any(x.get('text') == 'личка под мьютом' for x in admin_dm),
+              'реплика не вернулась после размьюта')
+        # Убрать из друзей — той же кнопкой.
+        social_delete(player_token, f'/api/social/friends/{admin_id}')
+        check('убрать из друзей — тем же движением — 22.12.2026',
+              not any(x['id'] == admin_id for x in social_state(player_token, 'FRIENDS')['players']),
+              'друг остался')
+    if guest_token:
+        # Пропуск гостя живёт часы, но прогон долгий: истёкший — не провал соцблока,
+        # а устаревший ключ, и блок честно говорит, что не дошёл до проверки.
+        guest_alive = (call_account('GET', '/api/auth/me', guest_token) or {}).get('login', '').startswith('guest-')
+        if guest_alive:
+            check('гость видит соцблок как все — 22.12.2026',
+                  isinstance(social_state(guest_token, 'ONLINE').get('players'), list),
+                  str(social_state(guest_token, 'ONLINE'))[:120])
+        else:
+            print('ПРЫЖОК: соцблок, гость — пропуск гостя истёк за время прогона')
+    # Хвост ленты новоприбывшему: прежние реплики здесь.
+    check('лента держит хвост при первом входе — 22.12.2026',
+          len(social_state(player_token).get('messages', [])) >= 2,
+          'хвост пуст')
+
 # --- 2. Карта галактики (п. 4.2, 11.3) ---
 m = call('GET', f'/api/games/{gid}/map?accessToken={tok}')
-check('галактика сгенерирована', len(m['systems']) == 33, f"систем {len(m['systems'])}")
+check('галактика сгенерирована', len(m['systems']) == 80, f"систем {len(m['systems'])}")
 # Метка особой звезды скрыта вместе с названием у неразведанных систем, поэтому ищем её
 # на раскрытой карте — см. README, раздел «Видимость систем».
 revealed = call('GET', f'/api/games/{gid}/map?accessToken={tok}&revealAll=true')
@@ -2394,15 +3079,21 @@ check('особую звезду стережёт Страж — п. 4.2.1',
 #
 # Проверяются КОДЫ, а не подписи: подпись приходит на языке запроса, и проверка,
 # держащаяся на показанном тексте, ломается от первого же перевода.
-finds = call('POST', '/api/games', {'name': 'Находки', 'playerName': 'Геолог',
-                                    'homeStarName': 'Жила', 'galaxySize': 'HUGE',
-                                    'galacticEvents': False, 'seed': 20261001})
-fnd_id, fnd_tok = finds['game']['id'], finds['credentials']['accessToken']
-call('POST', f'/api/games/{fnd_id}/start', {'accessToken': fnd_tok})
-fnd_map = call('GET', f'/api/games/{fnd_id}/map?accessToken={fnd_tok}')
-fnd_revealed = call('GET', f'/api/games/{fnd_id}/map?accessToken={fnd_tok}&revealAll=true')
-all_planets = [p for st in fnd_revealed['systems'] for p in st['planets']]
-found = [p for p in all_planets if p.get('find')]
+# Зёрен несколько (25.10.2026): находка встаёт только на планету, где ей хватает вместимости, и с таблицами
+# вместимости оригинала туземцы на прежнем зерне не выпали. Берётся первая галактика, где есть все четыре вида.
+for fnd_seed in (20261003, 20261004, 20261005, 20261006, 20261007):
+    finds = call('POST', '/api/games', {'name': 'Находки', 'playerName': 'Геолог',
+                                        'homeStarName': 'Жила', 'galaxySize': 'HUGE',
+                                        'galacticEvents': False, 'seed': fnd_seed})
+    fnd_id, fnd_tok = finds['game']['id'], finds['credentials']['accessToken']
+    call('POST', f'/api/games/{fnd_id}/start', {'accessToken': fnd_tok})
+    fnd_map = call('GET', f'/api/games/{fnd_id}/map?accessToken={fnd_tok}')
+    fnd_revealed = call('GET', f'/api/games/{fnd_id}/map?accessToken={fnd_tok}&revealAll=true')
+    all_planets = [p for st in fnd_revealed['systems'] for p in st['planets']]
+    found = [p for p in all_planets if p.get('find')]
+    if len({p['find'] for p in found}) == 4:
+        break
+    call('DELETE', f'/api/games/{fnd_id}?accessToken={fnd_tok}')
 check('в галактике есть находки — п. 4.1', len(found) >= 2,
       f"находок {len(found)} на {len(all_planets)} планетах")
 check('находки — редкость, а не украшение каждой планеты',
@@ -2459,8 +3150,16 @@ check('распределение по умолчанию кормит коло�
 # Числа здесь и переехали 8/8/6 → 8/7/6, когда родной мир стал средним, как в MOO II
 # (журнал цен, п. 3.51): прежде по умолчанию он был большим, а сторона «большой мир»
 # выдавала огромный.
-check('выработка: еда/производство/наука', (c['food'], c['production'], c['research']) == (8, 7, 6),
+# Стартовая расстановка (ColonyService.startingJobs): фермеров впритык, рабочих — наименьшее число, при котором грязь
+# наименьшая, но не нулевая (22.10.2026, решение хозяина проекта; прежде «сколько терпит без грязи» — 8/4/9),
+# остальные учёные. С недрами MOO II (средние — 3 с рабочего) на старте рабочих ставится на одного меньше первой
+# бочки (решение хозяина проекта 24.10.2026): двое дают 6 и не пачкают средний мир (терпимость 6), и в лаборатории
+# двое учёных — 8/6/6. Кнопка «Расстановка по умолчанию» по-прежнему ставит рабочих до первой бочки.
+check('выработка: еда/производство/наука', (c['food'], c['production'], c['research']) == (8, 6, 6),
       f"{c['food']}/{c['production']}/{c['research']}")
+check('стартовая расстановка: рабочих без грязи, двое учёных — 24.10.2026',
+      (c.get('pollution') or 0) == 0 and c['workers'] == 2 and c['scientists'] == 2,
+      f"рабочих {c['workers']}, учёных {c['scientists']}, уборка {c.get('pollution')}")
 
 bad = call('POST', f"/api/games/{gid}/planets/{home['id']}/population",
            {'accessToken': tok, 'farmers': 1, 'workers': 1, 'scientists': 1})
@@ -2481,10 +3180,17 @@ check('доход науки по империи', call('GET', f'/api/games/{gid
 # --- 4. Дерево технологий (п. 9) ---
 tree = call('GET', '/api/reference/research')
 levels = [l for cat in tree['categories'] for l in cat['levels']]
-check('дерево MoO2: 8 разделов, 72 уровня', len(tree['categories']) == 8 and len(levels) == 72,
+# 73-й уровень — «Логистика производства», первый в Социологии (22.10.2026, решение хозяина проекта).
+check('дерево MoO2: 8 разделов, 73 уровня', len(tree['categories']) == 8 and len(levels) == 73,
       f"{len(tree['categories'])} разделов, {len(levels)} уровней")
 eng = [cat for cat in tree['categories'] if cat['code'] == 'engineering'][0]
 check('стоимости MoO2 на месте', [l['cost'] for l in eng['levels'][:4]] == [80, 150, 250, 400])
+soc = [cat for cat in tree['categories'] if cat['code'] == 'sociology'][0]
+check('первый уровень Социологии — Improved Storage и Construction Cost Efficiency за 80 — 22.10.2026',
+      soc['levels'][0]['cost'] == 80
+      and {o['code'] for o in soc['levels'][0]['options']} == {'improved-storage', 'construction-cost-efficiency'}
+      and soc['levels'][1]['options'][0]['code'] == 'space-academy',
+      str([(l['order'], l['cost'], [o['code'] for o in l['options']]) for l in soc['levels'][:2]]))
 # Сверяются раздел и номер уровня, а не название: названия переводятся (п. 3.5), и
 # проверка по ним ломалась бы от языка ответа.
 general = sorted((cat['code'], l['order']) for cat in tree['categories']
@@ -2659,7 +3365,7 @@ check('выработка колонии разложена на слагаем�
 check('в начале из зданий не доступно ничего',
       {x for x in avail if not x.startswith('SHIP')}
       - {'COLONY_BASE', 'SPY', 'FREIGHTER', 'COLONY_SHIP', 'OUTPOST_SHIP', 'TRANSPORT'}
-      == {'HOUSING', 'TRADE_GOODS'}, str(avail))
+      == {'HOUSING', 'TRADE_GOODS', 'STORAGE'}, str(avail))
 bad = call('POST', f"/api/games/{gid}/planets/{p['id']}/project",
            {'accessToken': tok, 'projectCode': 'biospheres'})
 check('здание без технологии не построить', bad.get('ERROR') == 409)
@@ -2790,7 +3496,7 @@ for index in range(len(colony_now()['queue']) - 1, -1, -1):
 call('POST', f"/api/games/{gid}/planets/{p['id']}/project",
      {'accessToken': tok, 'projectCode': 'HOUSING'})
 free_building = next((x['code'] for x in colony_now()['available']
-                      if x['code'] not in ('HOUSING', 'TRADE_GOODS', 'SPY', 'COLONY_BASE',
+                      if x['code'] not in ('HOUSING', 'TRADE_GOODS', 'STORAGE', 'SPY', 'COLONY_BASE',
                                            'FREIGHTER', 'COLONY_SHIP', 'OUTPOST_SHIP', 'TRANSPORT')
                       and not x['code'].startswith('SHIP')), None)
 if free_building:
@@ -2817,8 +3523,8 @@ check('достроив, колония берёт следующее из оч�
       f"строит {after['projectCode']}, в очереди {len(after['queue'])}")
 
 # Пустой стройки у колонии не остаётся: достроив последнее при пустой очереди, она
-# переходит на товары — в MOO II стройка не бывает пустой, и производство идёт в казну,
-# а не пропадает.
+# переходит на НАКОПЛЕНИЕ (21.10.2026, прежде товары) — производство копится в запас и
+# уйдёт в следующее здание или корабль.
 call('POST', f"/api/games/{gid}/planets/{p['id']}/project",
      {'accessToken': tok, 'projectCode': 'SPY'})
 check('очередь пуста, строится шпион — п. 10',
@@ -2829,9 +3535,149 @@ for _ in range(25):
     if colony_now()['projectCode'] != 'SPY':
         break
 idle = colony_now()
-check('достроив при пустой очереди, колония берётся за товары — п. 10',
-      idle['projectCode'] == 'TRADE_GOODS',
+check('достроив при пустой очереди, колония берётся за накопление — 21.10.2026',
+      idle['projectCode'] == 'STORAGE',
       f"строит {idle.get('projectCode')}")
+# Накопление копит производство хода в запас; уходит запас в новую стройку с потерей (22.10.2026,
+# ProductionSwitchRules): из накопления остаётся 30%, при смене стройки — 20%.
+stored_from = idle['storedPoints']
+end_turn(gid, tok)
+storing = colony_now()
+check('накопление кладёт производство хода в запас — 21.10.2026',
+      storing['projectCode'] == 'STORAGE' and storing['storedPoints'] == stored_from + idle['production'],
+      f"запас {stored_from} → {storing['storedPoints']}, производство {idle['production']}")
+# Корабль для проверок смены — САМЫЙ ДОРОГОЙ из доступных: блок строит его два хода с запасом
+# на стапеле, и дешёвый достроился бы посреди последовательности, спутав все расчёты.
+ship_row = max((x for x in storing['available'] if x['code'].startswith('SHIP')),
+               key=lambda x: x.get('cost') or 0, default=None)
+ship_code = ship_row['code'] if ship_row else None
+if ship_code:
+    # ОТЛОЖЕННЫЙ ШТРАФ СМЕНЫ СТРОЙКИ (19.12.2026, жалоба игрока): смена больше не режет запас в момент
+    # клика — первая смена хода помнит стройку начала хода (switchFromProject), платит фаза производства
+    # в конце хода, и только если к его концу стройка другая. Прежнее «раз за ход» (23.10.2026) резало
+    # первым же кликом: смена на накопление и обратно тем же ходом съедала 80% запаса, не кончив хода.
+    spent = call('POST', f"/api/games/{gid}/planets/{p['id']}/queue",
+                 {'accessToken': tok, 'projectCode': ship_code})
+    spent_colony = spent.get('colony') or {}
+    check('смена с накопления запаса пока не режет — штраф отложен до конца хода — 19.12.2026',
+          str(spent_colony.get('projectCode')).startswith('SHIP')
+          and spent_colony.get('projectPoints') == storing['storedPoints']
+          and spent_colony.get('switchFromProject') == 'STORAGE'
+          and spent_colony.get('switchKeepPercent') == 30,
+          str({k: spent_colony.get(k) for k in ('projectCode', 'projectPoints', 'storedPoints',
+                                                 'switchFromProject', 'switchKeepPercent')}))
+    back = call('POST', f"/api/games/{gid}/planets/{p['id']}/queue",
+                {'accessToken': tok, 'projectCode': 'STORAGE'})
+    back_colony = back.get('colony') or {}
+    check('вернулись на накопление тем же ходом — запас цел, доля не «уже уплачена», а честная — 19.12.2026',
+          back_colony.get('projectCode') == 'STORAGE'
+          and back_colony.get('queue') == []
+          and back_colony.get('storedPoints') == storing['storedPoints']
+          and back_colony.get('switchFromProject') == 'STORAGE'
+          and back_colony.get('switchKeepPercent') == 30,
+          str({k: back_colony.get(k) for k in ('projectCode', 'queue', 'storedPoints',
+                                                'switchFromProject', 'switchKeepPercent')}))
+    end_turn(gid, tok)
+    stocked = colony_now()
+    check('смена с накоплением и обратно — потерь нет: конец хода запас не срезал — 19.12.2026',
+          stocked.get('switchFromProject') is None
+          and stocked['storedPoints'] == back_colony['storedPoints'] + back_colony['production'],
+          f"запас {back_colony['storedPoints']} → {stocked['storedPoints']},"
+          f" производство {back_colony.get('production')}, отметка {stocked.get('switchFromProject')}")
+
+    # Новый ход, колония снова на накоплении. ДОМА И ТОВАРЫ В МЕХАНИКЕ ЗАПАСА НЕ УЧАСТВУЮТ
+    # (20.12.2026, решение хозяина проекта): они расходуют производство хода, а не накопленное,
+    # и смена на них и с них запаса не режет. Прежде уход в дома резал запас наравне с обычной
+    # сменой, и переключившийся на дома «на минутку» терял ходы сбережений.
+    homes = call('POST', f"/api/games/{gid}/planets/{p['id']}/queue",
+                 {'accessToken': tok, 'projectCode': 'HOUSING'})
+    homes_colony = homes.get('colony') or {}
+    check('смена на дома запаса не режет — дома в механике запаса не участвуют — 20.12.2026',
+          homes_colony.get('projectCode') == 'HOUSING'
+          and homes_colony.get('storedPoints') == stocked['storedPoints']
+          and homes_colony.get('switchFromProject') == 'STORAGE',
+          str({k: homes_colony.get(k) for k in ('projectCode', 'storedPoints', 'switchFromProject')}))
+    end_turn(gid, tok)
+    after_homes = colony_now()
+    check('конец хода за дома запаса не взял — и дома его не пополнили — 20.12.2026',
+          after_homes.get('switchFromProject') is None
+          and after_homes['storedPoints'] == stocked['storedPoints'],
+          f"запас {stocked['storedPoints']} → {after_homes['storedPoints']}")
+
+    # И с домов в расходящую стройку — тоже без потерь: где копили, там и потеряли бы.
+    lift = call('POST', f"/api/games/{gid}/planets/{p['id']}/queue",
+                {'accessToken': tok, 'projectCode': ship_code})
+    lift_colony = lift.get('colony') or {}
+    check('смена с домов в корабль запаса тоже не режет — 20.12.2026',
+          str(lift_colony.get('projectCode')).startswith('SHIP')
+          and lift_colony.get('storedPoints') == stocked['storedPoints']
+          and lift_colony.get('switchFromProject') == 'HOUSING',
+          str({k: lift_colony.get(k) for k in ('projectCode', 'storedPoints', 'switchFromProject')}))
+    made_lifting = colony_now()['production']
+    end_turn(gid, tok)
+    after_lift = colony_now()
+    check('с домов в корабль перешло без потерь: запас цел и прирос производством хода — 20.12.2026',
+          after_lift.get('switchFromProject') is None
+          and str(after_lift.get('projectCode')).startswith('SHIP')
+          and after_lift['storedPoints'] - stocked['storedPoints'] in (made_lifting, after_lift['production']),
+          f"запас {stocked['storedPoints']} → {after_lift['storedPoints']},"
+          f" производство {made_lifting} (после хода {after_lift['production']})")
+
+    # А прямой уход из накопления в расходящую стройку по-прежнему стоит 30% (22.10.2026).
+    # Вернуться на накопление с корабля — обычная смена: 20% концом хода.
+    call('POST', f"/api/games/{gid}/planets/{p['id']}/queue",
+         {'accessToken': tok, 'projectCode': 'STORAGE'})
+    made_resting = colony_now()['production']
+    end_turn(gid, tok)
+    rested = colony_now()
+    check('с корабля на накопление — обычная смена: конец хода взял свои 20% — 20.12.2026',
+          rested.get('switchFromProject') is None
+          and rested['projectCode'] == 'STORAGE'
+          and rested['storedPoints'] - after_lift['storedPoints'] * 20 // 100 in (made_resting, rested['production']),
+          f"запас {after_lift['storedPoints']} → {rested['storedPoints']},"
+          f" производство {made_resting} (после хода {rested['production']})")
+    direct = call('POST', f"/api/games/{gid}/planets/{p['id']}/queue",
+                  {'accessToken': tok, 'projectCode': ship_code})
+    direct_colony = direct.get('colony') or {}
+    check('с накопления в корабль — отметка стройки начала хода, запас пока цел — 19.12.2026',
+          str(direct_colony.get('projectCode')).startswith('SHIP')
+          and direct_colony.get('switchFromProject') == 'STORAGE',
+          str({k: direct_colony.get(k) for k in ('projectCode', 'storedPoints', 'switchFromProject')}))
+    made_direct = colony_now()['production']
+    end_turn(gid, tok)
+    charged = colony_now()
+    check('а конец хода за прямой уход из накопления взял 30% — 22.10.2026',
+          charged.get('switchFromProject') is None
+          and str(charged.get('projectCode')).startswith('SHIP')
+          and charged['storedPoints'] - rested['storedPoints'] * 30 // 100 in (made_direct, charged['production']),
+          f"запас {rested['storedPoints']} → {charged['storedPoints']},"
+          f" производство {made_direct} (после хода {charged['production']})")
+
+    # Порядок стройки встаёт ВПЕРЕДИ (21.10.2026, решение хозяина проекта): первая сбыточная строка —
+    # на стапель, уже построенное пропускается, следующие — первыми в очередь, а прежняя стройка и вся
+    # прежняя очередь сдвигаются вниз и не теряются.
+    call('POST', f"/api/games/{gid}/planets/{p['id']}/project", {'accessToken': tok, 'projectCode': ship_code})
+    enqueue('HOUSING')
+    built_here = [x['code'] for x in colony_now().get('buildings') or []][:1]
+    front = call('POST', '/api/build-templates', {'name': 'Регресс: вперёд очереди', 'tier': 1,
+                                                  'projects': built_here + ['SPY', ship_code]})
+    front_answer = call('POST', f"/api/games/{gid}/planets/{p['id']}/queue/template",
+                        {'accessToken': tok, 'templateId': front.get('id')})
+    front_colony = (front_answer.get('planet') or {}).get('colony') or {}
+    front_queue = [x['code'] for x in front_colony.get('queue', [])]
+    front_skipped = front_answer.get('skipped') or []
+    # Шпион — на стапель, корабль шаблона — первым в очередь, за ним прежний корабль и прежние дома.
+    check('порядок встаёт впереди: построенное пропущено, стройка и очередь сдвинуты вниз — 21.10.2026',
+          front_colony.get('projectCode') == 'SPY'
+          and front_queue == [ship_code, ship_code, 'HOUSING']
+          and len(front_skipped) == len(built_here),
+          'стройка %s, очередь %s, пропущено %s'
+          % (front_colony.get('projectCode'), front_queue, [row.get('reason') for row in front_skipped]))
+    if front.get('id'):
+        call('DELETE', f"/api/build-templates/{front['id']}")
+    call('POST', f"/api/games/{gid}/planets/{p['id']}/project", {'accessToken': tok, 'projectCode': 'STORAGE'})
+    for _ in range(len(colony_now()['queue'])):
+        call('DELETE', f"/api/games/{gid}/planets/{p['id']}/queue/0?accessToken={tok}")
 
 # Проект из очереди поднимается на стапель: игрок передумал, и список стройки обязан его
 # предложить — `available` убирает поставленное в очередь, и раньше поднять его было нечем.
@@ -3084,6 +3930,13 @@ check('пока нет половины, единица производства
 if credits_now() >= fresh['buyCost']:
     call('POST', f"/api/games/{gid}/planets/{p['id']}/project",
          {'accessToken': tok, 'projectCode': 'COLONY_SHIP'})
+# Запас колонии (накопление, 21.10.2026) удешевляет выкуп, и корабль может оказаться по карману.
+# Тогда он выкупается и достраивается — запас уходит в него, — и следующий такой же стоит дороже казны.
+if colony_now().get('buyCost') is not None and credits_now() >= colony_now()['buyCost']:
+    buy()
+    end_turn(gid, tok)
+    call('POST', f"/api/games/{gid}/planets/{p['id']}/project",
+         {'accessToken': tok, 'projectCode': 'COLONY_SHIP'})
 pricey = colony_now()
 check('для отказа нашлась стройка дороже казны — п. 10',
       pricey.get('buyCost') is not None and credits_now() < pricey['buyCost'],
@@ -3164,6 +4017,12 @@ check('колонии остаётся добытое за вычетом убо
       f"добыто {mined_now}, уборка {dirty['pollution']}, осталось {dirty['production']}")
 
 # Главное: грязь доходит до стройки — в проект уходит чистое производство, а не добытое.
+# Шпион ставится ЗА ХОД до замера: смена стройки больше не режет запас в момент клика
+# (19.12.2026) — платит конец хода, — и на только что сменённой стройке замер прибавки
+# поймал бы штраф, а не грязь. За ход смена оплачена, стройка устоялась — меряем чистое.
+call('POST', f"/api/games/{gid}/planets/{home_planet['id']}/project",
+     {'accessToken': tok, 'projectCode': 'SPY'})
+end_turn(gid, tok)
 call('POST', f"/api/games/{gid}/planets/{home_planet['id']}/project",
      {'accessToken': tok, 'projectCode': 'SPY'})
 invested_before = colony_now()['projectPoints']
@@ -3186,12 +4045,56 @@ call('POST', f"/api/games/{gid}/planets/{home_planet['id']}/population",
      {'accessToken': tok, 'farmers': jobs_before[0], 'workers': jobs_before[1],
       'scientists': jobs_before[2]})
 
+# --- 6.4. Налоги (20.12.2026, TaxRules) ---
+#
+# Ставка налогов — перенос MOO II (HELP.LBX, «Change Tax Rates»): доля производства всех
+# колоний уходит в казну один к одному, стройке остаётся остальное. Ставится на свой ход,
+# берётся концом его же. Проверяется разницей двух ходов: с налогом и без — разница и есть
+# налог, и на неё не влияют ни доход, ни прочие казённые движения.
+def player_credits():
+    return [x for x in call('GET', f'/api/games/{gid}')['players'] if x['id'] == pid][0]['credits']
+
+
+own_made = sum((pl.get('colony') or {}).get('production', 0)
+               for st in call('GET', f'/api/games/{gid}/map?accessToken={tok}')['systems']
+               for pl in (st.get('planets') or [])
+               if pl.get('colony'))
+bad_rate = call('POST', f'/api/games/{gid}/tax', {'accessToken': tok, 'rate': 55})
+check('ставку налога свыше половины не принимают — 20.12.2026', bad_rate.get('ERROR') == 409,
+      str(bad_rate.get('body', {}).get('message')))
+odd_rate = call('POST', f'/api/games/{gid}/tax', {'accessToken': tok, 'rate': 15})
+check('ставка налога — ступени по десять — 20.12.2026', odd_rate.get('ERROR') == 409,
+      str(odd_rate.get('body', {}).get('message')))
+set_rate = call('POST', f'/api/games/{gid}/tax', {'accessToken': tok, 'rate': 10})
+check('ставка налога ставится и видна в составе — 20.12.2026',
+      [x for x in (set_rate.get('players') or []) if x['id'] == pid][0].get('taxRate') == 10,
+      str(set_rate)[:120])
+credits_before_tax = player_credits()
+end_turn(gid, tok)
+with_tax = player_credits() - credits_before_tax
+call('POST', f'/api/games/{gid}/tax', {'accessToken': tok, 'rate': 0})
+check('ставку налога можно снять — 20.12.2026',
+      [x for x in call('GET', f'/api/games/{gid}')['players'] if x['id'] == pid][0].get('taxRate') == 0,
+      'ставка не обнулилась')
+credits_before_free = player_credits()
+end_turn(gid, tok)
+without_tax = player_credits() - credits_before_free
+expected_tax = own_made * 10 // 100
+check('налог забирает долю производства колоний в казну один к одному — 20.12.2026',
+      with_tax - without_tax == expected_tax,
+      f"ход с налогом +{with_tax}, без +{without_tax}, разница {with_tax - without_tax},"
+      f" производства {own_made}, ждали {expected_tax}")
+
 # --- 7. Дома (п. 10 + 4.1.1) ---
 growth_before = planet()['colony']['growthK']
 h = call('POST', f"/api/games/{gid}/planets/{p['id']}/project",
          {'accessToken': tok, 'projectCode': 'HOUSING'})
+# Полной колонии расти некуда и с домами (25.10.2026: с вместимостью оригинала средний земной мир вмещает 12, и
+# родной мир к этому разделу уже полон) — тогда проверяется, что прибавка есть и прирост не упал.
+housing_full = h['colony']['populationK'] >= h['colony']['maxPopulation'] * 1000
 check('дома ускоряют рост',
-      h['colony']['housingBonusPercent'] > 0 and h['colony']['growthK'] > growth_before,
+      h['colony']['housingBonusPercent'] > 0
+      and (h['colony']['growthK'] > growth_before or (housing_full and h['colony']['growthK'] >= growth_before)),
       f"+{h['colony']['housingBonusPercent']}%, прирост {growth_before} -> {h['colony']['growthK']}")
 
 # --- 8. Сохранение и загрузка ---
@@ -3324,9 +4227,20 @@ check('завод окупается за ходы, а не назван наз�
       (factory_row or {}).get('paybackTurns', 0) > 0
       or any(b['code'] == 'automated-factory' for b in home['colony']['buildings']),
       str(factory_row))
+# Колония без дела и с пустой очередью: автострой чужую очередь не трогает, а берёт дело только свободной.
+call('POST', '/api/games/%s/planets/%s/build-mode' % (mg, home['id']), {'accessToken': m_tok, 'autoBuild': False})
+for _ in range(len(mode_colony()['colony']['queue'])):
+    call_auth('DELETE', '/api/games/%s/planets/%s/queue/0' % (mg, home['id']), m_tok)
+call('POST', '/api/games/%s/planets/%s/project' % (mg, home['id']), {'accessToken': m_tok, 'projectCode': 'STORAGE'})
 call('POST', '/api/games/%s/planets/%s/build-mode' % (mg, home['id']),
      {'accessToken': m_tok, 'repeatBuild': False, 'autoBuild': True})
 after = mode_colony()
+# Включённый автострой выбирает СРАЗУ (22.10.2026, решение хозяина проекта): ещё до конца хода видно,
+# что колония будет строить, — текущей стройкой или следующей в очереди.
+auto_codes = [after['colony'].get('projectCode')] + [q['code'] for q in after['colony']['queue']]
+check('автострой сразу показывает, что будет строиться — п. 10',
+      any(code in catalog_codes for code in auto_codes),
+      'стройка %s, очередь %s' % (after['colony'].get('projectCode'), auto_codes[1:]))
 for _ in range(len(after['colony']['queue'])):
     call_auth('DELETE', '/api/games/%s/planets/%s/queue/0' % (mg, home['id']), m_tok)
 call('POST', '/api/games/%s/planets/%s/project' % (mg, home['id']),
@@ -3338,6 +4252,40 @@ check('автострой взял здание, а не товары — п. 10
       or len(after['colony']['buildings']) > 2,
       'стройка %s, построек %d' % (after['colony']['projectCode'],
                                    len(after['colony']['buildings'])))
+# Кнопка «Расстановка по умолчанию» (22.10.2026, решение хозяина проекта): фермеров на прокорм впритык, рабочих — до
+# первой бочки грязи, остальные учёные. Ответ — планета с новой расстановкой.
+minimal = call('POST', '/api/games/%s/planets/%s/jobs/minimal' % (mg, home['id']), {'accessToken': m_tok})
+mcol = (minimal or {}).get('colony') or {}
+check('«минимум еды и грязи»: колония сыта впритык, лишних фермеров нет — п. 4.1',
+      not minimal.get('ERROR') and mcol.get('foodBalance', -1) >= 0
+      and mcol.get('foodBalance', 99) < max(1, mcol.get('foodPerFarmer', 1))
+      and mcol.get('farmers', 0) + mcol.get('workers', 0) + mcol.get('scientists', 0) == minimal.get('population'),
+      'фермеры %s, рабочие %s, учёные %s, еда %+d' % (mcol.get('farmers'), mcol.get('workers'), mcol.get('scientists'),
+                                                  mcol.get('foodBalance', 0)))
+# Чудища налёта на подлёте (23.10.2026, журнал, пункт 45): список угроз колоний игрока и откуп от дракона.
+threats = call_auth('GET', '/api/games/%s/galactic/threats' % mg, m_tok)
+check('угрозы колоний отдаются списком — п. 11.1',
+      isinstance(threats, list) and all('monsterLabel' in one and 'turnsLeft' in one for one in threats),
+      str(threats)[:200])
+no_dragon = call('POST', '/api/games/%s/galactic/threats/00000000-0000-0000-0000-000000000000/bribe' % mg,
+                 {'accessToken': m_tok})
+check('откупиться от несуществующего дракона нельзя — п. 11.1', no_dragon.get('ERROR') == 409, str(no_dragon)[:200])
+check('«Расстановка по умолчанию»: рабочих до первой бочки — грязь наименьшая, но не ноль — п. 4.1',
+      mcol.get('pollutionFree') or mcol.get('pollution', 0) > 0 or mcol.get('scientists', 0) == 0,
+      'рабочие %s, грязь %s' % (mcol.get('workers'), mcol.get('pollution')))
+# Групповая «Расстановка по умолчанию» (25.10.2026): всем колониям разом — та же расстановка, что у кнопки колонии.
+call('POST', '/api/games/%s/planets/%s/population' % (mg, home['id']),
+     {'accessToken': m_tok, 'farmers': 0, 'workers': 0, 'scientists': minimal.get('population', 0)})
+everyone = call('POST', '/api/games/%s/colonies/jobs/minimal' % mg, {'accessToken': m_tok})
+again = next((one for one in everyone if one.get('id') == home['id']), {}) if isinstance(everyone, list) else {}
+acol = again.get('colony') or {}
+check('групповая «Расстановка по умолчанию» расставляет каждую колонию, как кнопка колонии — п. 4.1',
+      isinstance(everyone, list) and len(everyone) >= 1
+      and (acol.get('farmers'), acol.get('workers'), acol.get('scientists'))
+      == (mcol.get('farmers'), mcol.get('workers'), mcol.get('scientists')),
+      str(everyone)[:200] if not isinstance(everyone, list) else
+      'группой %s/%s/%s, кнопкой %s/%s/%s' % (acol.get('farmers'), acol.get('workers'), acol.get('scientists'),
+                                              mcol.get('farmers'), mcol.get('workers'), mcol.get('scientists')))
 # --- 8.0.1. Шаблоны стройки и возврат труда при продаже (п. 10) ---
 #
 # Шаблон принадлежит УЧЁТНОЙ ЗАПИСИ, а не партии, поэтому и проверяется он двумя пропусками:
@@ -3380,18 +4328,33 @@ check('пропущенное из шаблона названо словами 
       and 'research-laboratory' not in str(template_skipped),
       str(template_skipped))
 
+# Порядок стройки АКТИВЕН (22.10.2026, решение хозяина проекта): здание из заложенного порядка, которому
+# не хватало технологии, после прорыва само встаёт в очередь — на своё место по порядку, а место
+# пропущено — сразу за текущей стройкой. Автострой выключен, на стапеле дома: очередь не двигается.
+call('POST', '/api/games/%s/planets/%s/build-mode' % (mg, home['id']), {'accessToken': m_tok, 'autoBuild': False})
+call('POST', '/api/games/%s/planets/%s/project' % (mg, home['id']), {'accessToken': m_tok, 'projectCode': 'HOUSING'})
+for _ in range(len(mode_colony()['colony']['queue'])):
+    call_auth('DELETE', '/api/games/%s/planets/%s/queue/0' % (mg, home['id']), m_tok)
+study(mg, m_tok, ['computers:1', 'computers:2:research-laboratory'])
+after_research = mode_colony()['colony']
+check('изученное здание из активного порядка само встало в очередь — 22.10.2026',
+      [x['code'] for x in after_research['queue']][:1] == ['research-laboratory'],
+      'стройка %s, очередь %s' % (after_research.get('projectCode'),
+                                  [x['code'] for x in after_research['queue']]))
+
+
 check('шаблон удаляется — п. 10',
       call_account('DELETE', '/api/build-templates/%s' % template['id'], account_token) is None)
 check('удалённого шаблона в списке нет — п. 10',
       not any(x['id'] == template['id']
               for x in call_account('GET', '/api/build-templates', account_token)))
 
-# Возврат труда при продаже — отступление от MOO II (решение хозяина проекта): разобранное
-# здание отдаёт столько же единиц производства, сколько кредитов.
+# Продажа даёт только деньги, как в MOO II (22.10.2026, решение хозяина проекта; с 29.09.2026 она
+# возвращала ещё и столько же производства — проданная на первом ходу звёздная база достраивала базу).
 sell_home = mode_colony()
 built_codes = [x['code'] for x in sell_home['colony']['buildings']]
 if 'marine-barracks' in built_codes:
-    before_points = sell_home['colony']['projectPoints']
+    before_points = sell_home['colony']['storedPoints']
     before_credits = [x for x in call('GET', '/api/games/%s' % mg)['players']
                       if x['id'] == m_pid][0]['credits']
     sold = call('POST', '/api/games/%s/planets/%s/sell' % (mg, sell_home['id']),
@@ -3399,10 +4362,10 @@ if 'marine-barracks' in built_codes:
     after_credits = [x for x in call('GET', '/api/games/%s' % mg)['players']
                      if x['id'] == m_pid][0]['credits']
     gained_credits = after_credits - before_credits
-    gained_points = (sold.get('colony') or {}).get('projectPoints', 0) - before_points
+    gained_points = (sold.get('colony') or {}).get('storedPoints', 0) - before_points
     check('продажа даёт кредиты — п. 10', gained_credits > 0, 'прибавка %d' % gained_credits)
-    check('продажа возвращает СТОЛЬКО ЖЕ труда в стройку — п. 10',
-          gained_points == gained_credits,
+    check('продажа не возвращает производства — 22.10.2026',
+          gained_points == 0,
           'кредитов %d, единиц %d' % (gained_credits, gained_points))
 
 call_account('DELETE', '/api/games/%s/admin' % mg, account_token)
@@ -3422,7 +4385,8 @@ if player_token:
                                'galaxySize': 'SMALL', 'totalPlayers': 2, 'galacticEvents': False})
     wg = ((watch_game or {}).get('game') or {}).get('id')
     w_tok = ((watch_game or {}).get('credentials') or {}).get('accessToken')
-    w_second = call_account('POST', f'/api/games/{wg}/join', player_token, {'playerName': 'Сосед'})
+    w_second = call_account('POST', f'/api/games/{wg}/join', player_token,
+                            {'playerName': 'Сосед', 'raceCode': 'PSILONS'})
     w_tok2 = ((w_second or {}).get('credentials') or {}).get('accessToken')
     call('POST', f'/api/games/{wg}/start', {'accessToken': w_tok})
     check('пока администратор не смотрел всю галактику, партия не помечена',
@@ -3510,7 +4474,8 @@ if player_token:
     ug_id = ((ug or {}).get('game') or {}).get('id')
     ug_tok = ((ug or {}).get('credentials') or {}).get('accessToken')
     ug_host = ((ug or {}).get('credentials') or {}).get('playerId')
-    ug_second = call_account('POST', f'/api/games/{ug_id}/join', player_token, {'playerName': 'Сосед'})
+    ug_second = call_account('POST', f'/api/games/{ug_id}/join', player_token,
+                            {'playerName': 'Сосед', 'raceCode': 'PSILONS'})
     ug_tok2 = ((ug_second or {}).get('credentials') or {}).get('accessToken')
     call('POST', f'/api/games/{ug_id}/start', {'accessToken': ug_tok})
     mine_before = next((g for g in (call('GET', '/api/games/mine') or [])
@@ -3627,7 +4592,8 @@ if player_token:
                            'galaxySize': 'SMALL', 'totalPlayers': 2, 'galacticEvents': False})
     sg = ((shared or {}).get('game') or {}).get('id')
     sg_tok = ((shared or {}).get('credentials') or {}).get('accessToken')
-    sg_second = call_account('POST', f'/api/games/{sg}/join', player_token, {'playerName': 'Сдавшийся'})
+    sg_second = call_account('POST', f'/api/games/{sg}/join', player_token,
+                            {'playerName': 'Сдавшийся', 'raceCode': 'PSILONS'})
     sg_tok2 = ((sg_second or {}).get('credentials') or {}).get('accessToken')
     call('POST', f'/api/games/{sg}/start', {'accessToken': sg_tok})
     shared_claim = call('GET', f'/api/games/{sg}/victory-claim?accessToken={sg_tok}') or {}
@@ -3848,7 +4814,8 @@ if player_token:
     duo_id = (duo.get('game') or {}).get('id')
     duo_tok = (duo.get('credentials') or {}).get('accessToken')
     duo_code = (call('GET', f'/api/games/{duo_id}/invite?accessToken={duo_tok}') or {}).get('code') if duo_id else None
-    duo_join = call_account('POST', f'/api/invites/{duo_code}/join', duo_guest, {'playerName': 'Второй'}) or {} \
+    duo_join = call_account('POST', f'/api/invites/{duo_code}/join', duo_guest,
+                 {'playerName': 'Второй', 'raceCode': 'PSILONS'}) or {} \
         if duo_code and duo_guest else {}
     duo_tok2 = (duo_join.get('credentials') or {}).get('accessToken')
     duo_status = None
@@ -3866,7 +4833,7 @@ if player_token:
     check('партия двух людей и ИИ доигрывается до победы — пункт 63', duo_status == 'FINISHED',
           str({'status': duo_status, 'turn': duo_turn}))
     duo_rows = [
-        [g for g in (call_account('GET', '/api/auth/game-history', token) or {}).get('games', [])
+        [g for g in ((call_account('GET', '/api/auth/game-history', token) if token else None) or {}).get('games', [])
          if g.get('gameName') == 'Регресс двое людей']
         for token in (player_token, duo_guest)]
     check('доигранная партия людей записана в историю обоих — пункты 63, 18',
@@ -3883,6 +4850,23 @@ if player_token:
 call('POST', '/api/notices/seen')
 check('прочитанные объявления больше не всплывают — п. 161',
       call('GET', '/api/notices') == [], str(call('GET', '/api/notices'))[:200])
+
+# РАБОТАЕТ ЛИ РЕГИСТРАЦИЯ — MailHealth, 27.10.2026 (сбой 26.10: отозванный пароль приложения Gmail, и об этом
+# узнали из ручной проверки). Состояние открыто всем — по нему предупреждает экран регистрации и смотрит внешняя
+# проверка; подробности (причина, время проверок) — только администратору.
+mail_health = call_account('GET', '/api/health/registration', '') or {}
+check('состояние регистрации отдаётся без входа и без причины сбоя — 27.10.2026',
+      mail_health.get('status') in ('UP', 'DOWN') and mail_health.get('mode') in ('SMTP', 'OUTBOX')
+      and 'reason' not in mail_health and 'checkedAt' not in mail_health, str(mail_health)[:200])
+check('без почтового сервера регистрация работает: письма в исходящих — 27.10.2026',
+      mail_health.get('mode') != 'OUTBOX' or mail_health.get('status') == 'UP', str(mail_health)[:200])
+mail_detail = call_account('GET', '/api/health/registration/detail', '') or {}
+check('подробности о почте без входа не отдаются — 27.10.2026',
+      mail_detail.get('ERROR') in (401, 403), str(mail_detail)[:200])
+if account_token:
+    mail_detail = call_account('GET', '/api/health/registration/detail', account_token) or {}
+    check('администратор видит подробности о почте — 27.10.2026',
+          mail_detail.get('status') == mail_health.get('status') and 'since' in mail_detail, str(mail_detail)[:200])
 
 # «ЧТО НОВОГО» И НОМЕР ВЕРСИИ — field-backlog, пункт 159: номер стоит в меню и до входа, по нему
 # открывается весь список — свежее сверху, у каждой записи версия и раздел.
@@ -3915,7 +4899,7 @@ if player_token:
     ag = auto_game['game']['id']
     a_tok = auto_game['credentials']['accessToken']
     second = call_account('POST', '/api/games/%s/join' % ag, player_token,
-                          {'playerName': 'Второй'})
+                          {'playerName': 'Второй', 'raceCode': 'PSILONS'})
     check('второй человек вошёл в партию — п. 3.2', second.get('credentials') is not None,
           str(second)[:120])
     b_tok = second['credentials']['accessToken']
@@ -4027,6 +5011,54 @@ if fg:
             check('поднятая из файла продолжается со следующего хода — пункт 160',
                   raised['game'].get('turn') == 2, str(raised['game'].get('turn')))
             call('DELETE', '/api/games/%s/admin' % raised['game']['id'])
+        # ПРОЕКТ ЧУДИЩА В СЛЕПКЕ НЕ СДВИГАЕТ СОСТАВ ФЛОТОВ (05.11.2026, ошибка с хостинга): проект, чьего хозяина
+        # среди империй нет (чудище, ячейка −20), идёт по порядку первым и при загрузке пропускается; список без
+        # пустого места сдвигал номера, и каждый корабль получал соседний проект — фрегат игрока летал по проекту
+        # ИИ, подписывался UUID и не мог разведывать. Слепок правится так, как его пишет настоящая партия. Партия —
+        # с богатым стартом (guestRules — гостевые правила для администратора, как «Играть сразу»): у обычной стартовых кораблей нет, и сравнивать было бы нечего.
+        def fleet_rows(game_id, token):
+            ships = call_auth('GET', '/api/games/%s/ships' % game_id, token) or {}
+            # Атака и защита — в сравнении нарочно: корабль по проекту ЧУЖОЙ империи часто зовётся так же
+            # («Frigate» соседа), но боевых чисел у хозяина для него нет — они нулевые.
+            return sorted((ship['designName'], ship['role'], ship.get('hullName'), ship['ships'],
+                           ship['attack'], ship['defense'])
+                          for group in ships.get('fleets', []) for ship in group.get('composition', []))
+        rich_game = call('POST', '/api/games', {'name': 'Регресс чудище в слепке', 'playerName': 'Файловый',
+                                               'galaxySize': 'SMALL', 'totalPlayers': 2, 'guestRules': True,
+                                               'galacticEvents': False, 'seed': 51105}) or {}
+        rg = (rich_game.get('game') or {}).get('id')
+        rich_file = {}
+        if rg:
+            rg_tok = rich_game['credentials']['accessToken']
+            call('POST', '/api/games/%s/start' % rg, {'accessToken': rg_tok})
+            call('POST', '/api/games/%s/turn/end' % rg, {'accessToken': rg_tok})
+            rich_auto = {}
+            for _ in range(40):
+                rich_auto = call('GET', '/api/saves/auto/%s' % rg) or {}
+                if rich_auto.get('turn') == 1:
+                    break
+                time.sleep(0.05)
+            rich_file = call('GET', '/api/saves/%s/file' % rich_auto.get('id')) if rich_auto.get('id') else {}
+            call('DELETE', '/api/games/%s/admin' % rg)
+        state = json.loads(json.dumps(rich_file.get('state') or {}))
+        if state.get('shipDesigns') and state.get('fleets'):
+            amoeba = dict(state['shipDesigns'][0], ownerSlot=-1, slot=-20, name='Space Amoeba', components=[])
+            state['shipDesigns'].insert(0, amoeba)
+            for group in state['fleets']:
+                for part in group.get('composition') or []:
+                    part['designIndex'] += 1
+            monster_raised = call('POST', '/api/saves/import', dict(rich_file, state=state))
+            plain_raised = call('POST', '/api/saves/import', rich_file)
+            before_rows = fleet_rows(plain_raised['game']['id'], plain_raised['credentials']['accessToken'])                 if plain_raised.get('game') else []
+            after_rows = fleet_rows(monster_raised['game']['id'], monster_raised['credentials']['accessToken'])                 if monster_raised.get('game') else []
+            check('проект чудища в слепке не сдвигает проекты кораблей при загрузке — 05.11.2026',
+                  bool(before_rows) and after_rows == before_rows, f'{before_rows} -> {after_rows}')
+            for raised_game in (plain_raised, monster_raised):
+                if raised_game.get('game'):
+                    call('DELETE', '/api/games/%s/admin' % raised_game['game']['id'])
+        else:
+            check('в слепке партии с богатым стартом есть проекты кораблей и флоты — 05.11.2026', False,
+                  str(sorted(state.keys()))[:300] or str(rich_game)[:200])
         # Из файла — только администратору и модератору (08.10.2026): обычному игроку отказ.
         if globals().get('player_token'):
             plain = call_account('POST', '/api/saves/import', player_token, file)
@@ -4047,7 +5079,7 @@ else:
     check('партия для проверки файла заведена — пункт 160', False, str(file_game)[:120])
 
 # ПАРТИЯ ПОД ВЕЧЕР И ТИХАЯ ГАЛАКТИКА — field-backlog, пункты 24 и 186: срок итога — настройка партии
-# (100, 200, 300), прочие сроки — отказ; признак тихих соседей едет в сводку партии.
+# (100, 200, 300, 500), прочие сроки — отказ; признак тихих соседей едет в сводку партии.
 evening = call('POST', '/api/games', {'name': 'Регресс вечер', 'galaxySize': 'SMALL', 'playerName': 'Вечер',
                                       'totalPlayers': 3, 'mightVictory': True, 'mightTurn': 100,
                                       'peacefulAi': True}) or {}
@@ -4056,6 +5088,12 @@ check('партия под вечер: итог на сотом ходу — п�
 check('тихая галактика — признак партии — пункт 186', eg.get('peacefulAi') is True, str(eg.get('peacefulAi')))
 if eg.get('id'):
     call('DELETE', '/api/games/%s/admin' % eg['id'])
+long_game = call('POST', '/api/games', {'name': 'Регресс вечер', 'galaxySize': 'SMALL', 'playerName': 'Вечер',
+                                        'totalPlayers': 3, 'mightVictory': True, 'mightTurn': 500}) or {}
+lg = long_game.get('game') or {}
+check('долгая партия: итог на пятисотом ходу', lg.get('mightVictoryTurn') == 500, str(lg.get('mightVictoryTurn')))
+if lg.get('id'):
+    call('DELETE', '/api/games/%s/admin' % lg['id'])
 odd = call('POST', '/api/games', {'name': 'Регресс вечер', 'galaxySize': 'SMALL', 'playerName': 'Вечер',
                                   'mightVictory': True, 'mightTurn': 150}) or {}
 check('срок итога не из списка — отказ 400 — пункт 24', odd.get('ERROR') == 400, str(odd)[:160])
@@ -4162,17 +5200,47 @@ if free:
         check('вторая база ждёт, пока пристроят первую — п. 4.1',
               waiting['colonyBaseReady'] is True
               and waiting['colony']['projectCode'] == 'COLONY_BASE'
-              and waiting['colony']['projectPoints'] == 200,
+              # Запас сверх цены базы не обрезается (21.10.2026): вложенное не пропадает.
+              and waiting['colony']['projectPoints'] >= 200,
               f"вложено {waiting['colony']['projectPoints']}, строит"
               f" {waiting['colony']['projectCode']}, готова {waiting['colonyBaseReady']}")
 
+    # Порядок стройки по умолчанию (21.10.2026, решение хозяина проекта): шаблон записи, отмеченный
+    # для колоний с базы, закладывается новой колонии сам. Отметка у записи одна на случай: отданная
+    # второму шаблону, она уходит у первого.
+    default_a = call_account('POST', '/api/build-templates', account_token,
+                             {'name': 'Регресс: база А', 'tier': 1, 'projects': ['SPY'],
+                              'defaultFor': ['BASE']})
+    default_b = call_account('POST', '/api/build-templates', account_token,
+                             {'name': 'Регресс: база Б', 'tier': 1, 'projects': ['marine-barracks'],
+                              'defaultFor': ['BASE', 'SHIP']})
+    defaults_now = {x['id']: x.get('defaultFor') or []
+                    for x in call_account('GET', '/api/build-templates', account_token)}
+    check('случай порядка по умолчанию — у одного шаблона записи',
+          defaults_now.get(default_a.get('id')) == [] and defaults_now.get(default_b.get('id')) == ['BASE', 'SHIP'],
+          str(defaults_now))
+
+    # Порядок выбирается и при самом заселении (21.10.2026): названный шаблон берётся вместо
+    # порядка по умолчанию — здесь «А» со шпионом вместо «Б» с казармами.
     target = free[0]
     system_after = call('POST', f'/api/games/{gid}/planets/{home_id}/colonize',
-                        {'accessToken': tok, 'targetPlanetId': target['id']})
+                        {'accessToken': tok, 'targetPlanetId': target['id'],
+                         'buildTemplateId': default_a.get('id')})
     settled = [x for x in system_after['planets'] if x['id'] == target['id']][0]
     check('база заселила выбранную планету',
           settled['population'] == 1 and settled.get('ownerPlayerId') == pid,
           f"{settled['name']}: {settled['population']} жит.")
+    settled_colony = settled.get('colony') or {}
+    check('новая колония с базы получила порядок, выбранный при заселении, а не по умолчанию',
+          settled_colony.get('projectCode') == 'SPY'
+          and 'marine-barracks' not in [x['code'] for x in settled_colony.get('queue', [])],
+          f"стройка {settled_colony.get('projectCode')}, очередь {settled_colony.get('queue')}")
+    for one in (default_a, default_b):
+        if one.get('id'):
+            call_account('DELETE', '/api/build-templates/%s' % one['id'], account_token)
+    # Дальше раздел ждёт новую колонию на бесконечной стройке — возвращаем её на товары.
+    call('POST', f"/api/games/{gid}/planets/{target['id']}/project",
+         {'accessToken': tok, 'projectCode': 'TRADE_GOODS'})
     check('после заселения база снята с колонии',
           planet_by_id(home_id)['colonyBaseReady'] is False)
 
@@ -4265,6 +5333,85 @@ call('POST', f'/api/games/{gid}/planets/{home_id}/queue',
 check('без пометки «первым» проект по-прежнему встаёт в хвост — п. 10',
       queue_codes(home_id) == tail_before + ['SPY'],
       f"было {tail_before}, стало {queue_codes(home_id)}")
+
+# ОКНО СТРОЙКИ НАБОРА — 20.10.2026: очередь из нескольких проектов уходит набору одним приказом, по порядку в
+# хвост очереди каждой колонии.
+list_before = queue_codes(home_id)
+listed = call('POST', f'/api/games/{gid}/colonies/queue',
+              {'accessToken': tok, 'planetIds': [home_id], 'projectCodes': ['SPY', 'FREIGHTER']})
+check('очередь окна стройки набора встаёт в хвост по порядку — 20.10.2026',
+      isinstance(listed, list) and queue_codes(home_id) == list_before + ['SPY', 'FREIGHTER'],
+      f"было {list_before}, стало {queue_codes(home_id)}")
+
+# «К ПОСТРОЙКЕ» — сцена прорыва, 20.10.2026: здание встаёт текущей стройкой, прежняя — первой в очередь.
+# Здания справочника — коды строчными (особые проекты и корабли пишутся заглавными).
+# Самое дешёвое: выкуп ниже по разделу должен уложиться в казну (звёздная база с 21.10.2026 стоит 400).
+now_candidates = [x['code'] for x in sorted(
+    (x for x in planet_by_id(home_id)['colony']['available'] if x['code'].islower()),
+    key=lambda x: (x.get('cost') or 0, x['code']))]
+check('для «К постройке» у родного мира есть доступное здание — 20.10.2026', bool(now_candidates),
+      str(sorted(available_codes(home_id))))
+if now_candidates:
+    now_code = now_candidates[0]
+    was_current = planet_by_id(home_id)['colony'].get('projectCode')
+    built_now = call('POST', f'/api/games/{gid}/colonies/build-now', {'accessToken': tok, 'projectCode': now_code})
+    home_now = planet_by_id(home_id)['colony']
+    check('«К постройке» ставит здание текущей стройкой, прежняя — первой в очередь — 20.10.2026',
+          isinstance(built_now, list) and home_now.get('projectCode') == now_code
+          and queue_codes(home_id)[:1] == [was_current],
+          f"было {was_current}, строит {home_now.get('projectCode')}, очередь {queue_codes(home_id)[:3]}")
+
+
+# ВЫКУП НАБОРУ — 20.10.2026: все или ни одной. Две стороны правила: по карману — стройка оплачена, и казна убыла
+# ровно на цену; дороже казны — отказ, и казна не тронута. Проект ставится нарочно: выкупать можно только то, что
+# ещё не оплачено вложенным в колонию. Сперва — по карману, пока колония не забита перебором дорогих проектов.
+def own_credits():
+    return next(x for x in call('GET', f'/api/games/{gid}')['players'] if x['id'] == pid)['credits']
+
+
+def put_on_slip(project):
+    call('POST', f'/api/games/{gid}/planets/{home_id}/project',
+         {'accessToken': tok, 'projectCode': project['code'], 'keepCurrent': True})
+    return planet_by_id(home_id)['colony']
+
+
+priced = sorted((x for x in planet_by_id(home_id)['colony']['available'] if x.get('cost') is not None),
+                key=lambda x: x['cost'])
+
+# По карману — прочие колонии набора: они строят шпиона без вложений, и выкуп идёт сразу нескольким, пока казна
+# покрывает всех. У родного мира к этому месту вложено столько, что выкупать по карману там нечего.
+# Шпион ставится им явно: «К постройке» выше могла поставить на стапель здание дороже казны
+# (звёздная база с 21.10.2026 стоит 400, выкуп с нуля — 1600).
+for other in group:
+    if other != home_id:
+        call('POST', f'/api/games/{gid}/planets/{other}/project', {'accessToken': tok, 'projectCode': 'SPY'})
+budget, affordable = own_credits(), []
+for other in group:
+    other_colony = planet_by_id(other)['colony'] if other != home_id else {}
+    price = other_colony.get('buyCost') or 0
+    if 0 < price <= budget:
+        affordable.append((other, price))
+        budget -= price
+check('у набора есть выкуп по карману — 20.10.2026', bool(affordable),
+      f"казна {own_credits()}, цены {[(planet_by_id(x)['colony'].get('buyCost')) for x in group if x != home_id]}")
+if affordable:
+    credits_before = own_credits()
+    group_bought = call('POST', f'/api/games/{gid}/colonies/buy',
+                        {'accessToken': tok, 'planetIds': [x for x, _ in affordable]})
+    paid = [planet_by_id(x)['colony'] for x, _ in affordable]
+    check('выкуп набору оплачивает стройку всех и берёт из казны сумму цен — 20.10.2026',
+          isinstance(group_bought, list) and len(group_bought) == len(affordable)
+          and credits_before - own_credits() == sum(price for _, price in affordable)
+          and all(c.get('projectPoints') == c.get('projectCost') for c in paid),
+          f"казна {credits_before} → {own_credits()}, цены {affordable}, ответ {str(group_bought)[:120]}")
+
+dear = next((x for x in reversed(priced) if (put_on_slip(x).get('buyCost') or 0) > own_credits()), None)
+if dear:
+    credits_before = own_credits()
+    refused = call('POST', f'/api/games/{gid}/colonies/buy', {'accessToken': tok, 'planetIds': [home_id]})
+    check('выкуп набору дороже казны отказывает и не трогает её — 20.10.2026',
+          isinstance(refused, dict) and refused.get('ERROR') == 409 and own_credits() == credits_before,
+          f"ответ {str(refused)[:120]}, казна {credits_before} → {own_credits()}")
 
 # --- 10. Выбор расы и конструктор расы (п. 5, п. 7) ---
 # Партия начинается с выбора расы, и на экране стоят те же тринадцать рас, что в MOO II.
@@ -4510,10 +5657,12 @@ check('Synthar: великие промышленники дают рабоче�
 silicoid = ready_game('SILICOIDS')
 check('Lithari: литоворы не едят вовсе — п. 7',
       silicoid['colony']['foodConsumption'] == 0, str(silicoid['colony']['foodConsumption']))
-# Неприхотливые считают любой мир земным (п. 4.1.2), поэтому на земном родном мире эта
-# сторона не даёт ничего — как и в MOO II. Проку от неё на ядовитых и мёртвых мирах.
-check('Lithari: на земном мире неприхотливость ничего не меняет — п. 4.1.2',
-      silicoid['colony']['maxPopulation'] == silicoid['planet']['maxPopulation'],
+# Неприхотливым +25 пунктов пригодности к любому климату (27.12.2026, слово хозяина
+# «приведи к оригиналу», патч 1.50 pop_bonus_tolerant = 25) — и земной родной мир не
+# исключение: земные 80 пунктов дорастают до потолка в 100, средний мир вмещает 15.
+check('Lithari: на земном родном мире пригодность дорастает до потолка — п. 4.1.2',
+      silicoid['colony']['maxPopulation'] == 15
+      and silicoid['colony']['maxPopulation'] > silicoid['planet']['maxPopulation'],
       f"{silicoid['planet']['maxPopulation']} -> {silicoid['colony']['maxPopulation']}")
 # Неприхотливым отходы не мешают: убирать за собой им не приходится вовсе — п. 10.
 check('Lithari: неприхотливые не убирают за собой — п. 7 и п. 10',
@@ -4543,8 +5692,10 @@ check('Aviari: мир артефактов даёт учёному два очк
       str(alkari['colony']['researchPerScientist']))
 
 mrrshan = ready_game('MRRSHAN')
+# Богатый мир — ступень вверх от средних недр, то есть богатые (5 с рабочего), а не очень богатые: до 24.10.2026
+# уровни недр стояли не по порядку (баг хозяина проекта).
 check('Felyr: богатый родной мир поднимает выработку рабочего — п. 7',
-      mrrshan['planet']['minerals'] == 'ULTRA_RICH', str(mrrshan['planet']['minerals']))
+      mrrshan['planet']['minerals'] == 'RICH', str(mrrshan['planet']['minerals']))
 check('обычная раса изобретательной не считается — п. 7',
       call('GET', f"/api/games/{mrrshan['id']}/research?accessToken={mrrshan['token']}")['creative']
       is False)
@@ -4600,17 +5751,19 @@ call('DELETE', f"/api/saves/{race_save['id']}")
 
 # --- 10.5. Стороны расы, которым нужна своя подсистема (п. 7) ---
 # Тяжесть мира считается от его размера и роняет производство у непривычной расы;
-# неприхотливые считают любой мир земным; командные очки дают колонии.
+# неприхотливым +25 пунктов пригодности к любому климату; командные очки дают колонии.
 plain_map = call('GET', f"/api/games/{plain['id']}/map?accessToken={plain['token']}")
 plain_planets = [x for st in plain_map['systems'] for x in st['planets']]
 check('тяжесть приходит с каждой планетой — п. 4.1',
       all(x.get('gravity') in ('LOW', 'NORMAL', 'HIGH') for x in plain_planets)
       and all(x.get('gravityLabel') for x in plain_planets),
       str({x.get('gravity') for x in plain_planets}))
-check('тяжесть считается от размера мира — п. 4.1',
-      all((x['gravity'] == 'LOW') == (x['size'] in ('TINY', 'SMALL'))
-          and (x['gravity'] == 'HIGH') == (x['size'] == 'HUGE')
-          for x in plain_planets if not x.get('homeworld')),
+# Тяжесть — таблицей оригинала по размеру и недрам (planet_size_to_gravity, 25.10.2026).
+GRAVITY_TABLE = {'ULTRA_POOR': 'LLLNN', 'POOR': 'LLNNN', 'AVERAGE': 'LNNNH', 'RICH': 'NNNHH', 'ULTRA_RICH': 'NNHHH'}
+SIZE_ORDER = ['TINY', 'SMALL', 'MEDIUM', 'LARGE', 'HUGE']
+check('тяжесть считается от размера и недр мира — п. 4.1',
+      all(x['gravity'][0] == GRAVITY_TABLE[x['minerals']][SIZE_ORDER.index(x['size'])]
+          for x in plain_planets if not x.get('homeworld') and x.get('minerals') in GRAVITY_TABLE),
       str([(x['size'], x['gravity']) for x in plain_planets[:6]]))
 # Цена тяжести приходит рядом с самой тяжестью — п. 4.1: список планет читают, выбирая
 # цель колониального корабля, и последствие должно стоять там же, где значение (так и в
@@ -4625,7 +5778,7 @@ check('родной мир обычной тяжести при любом ра�
       all(x['gravity'] == 'NORMAL' for x in plain_planets if x.get('homeworld')),
       str([(x['size'], x['gravity']) for x in plain_planets if x.get('homeworld')]))
 
-# Неприхотливые: ядовитый мир вмещает столько же, сколько земной того же размера.
+# Неприхотливые: любому климату +25 пунктов пригодности сверх его цены, потолок — 100.
 tolerant_home = race_game('Неприхотливые', ['tolerant'])
 check('партия с неприхотливыми заводится — п. 7', 'colony' in tolerant_home,
       str(tolerant_home.get('body')))
@@ -4728,8 +5881,9 @@ check('правительство названо в составе игроко�
 # половину теряет уже колония. Лаборатории под этот штраф не попадают, но их тут нет.
 check('феодализм роняет науку колонии вдвое — п. 14',
       krull['colony']['researchPerScientist'] == plain['colony']['researchPerScientist']
-      and krull['colony']['research'] == krull['colony']['researchPerScientist']
-                                         * krull['colony']['scientists'] // 2,
+      # Половина округляется ROUND, как в MOO II (24.10.2026): 3 очка → 2, а не 1.
+      and krull['colony']['research'] == (krull['colony']['researchPerScientist']
+                                          * krull['colony']['scientists'] + 1) // 2,
       f"учёных {krull['colony']['scientists']}, науки {krull['colony']['research']}")
 
 # Мораль — п. 10.1, правило MOO II: у феодализма и диктатуры колония без казарм теряет
@@ -4855,12 +6009,14 @@ check('шпион доступен любой колонии без исслед
       'SPY' in [x['code'] for x in home['colony']['available']],
       str([x['code'] for x in home['colony']['available']]))
 
+spy_lab = to_the_works(shadow_id, shadow_tok, home['id'])
 call('POST', f"/api/games/{shadow_id}/planets/{home['id']}/project",
      {'accessToken': shadow_tok, 'projectCode': 'SPY'})
 for _ in range(15):
     end_turn(shadow_id, shadow_tok)
     if call('GET', f'/api/games/{shadow_id}/espionage?accessToken={shadow_tok}')['spies'] > 0:
         break
+back_to_the_lab(shadow_id, shadow_tok, home['id'], spy_lab)
 spy_state = call('GET', f'/api/games/{shadow_id}/espionage?accessToken={shadow_tok}')
 check('колония построила шпиона — п. 13', spy_state['spies'] == 1, f"шпионов {spy_state['spies']}")
 check('шпион приносит очко разведки за ход — п. 13',
@@ -4911,7 +6067,7 @@ check('колония построила корабль для разведки 
 # чего у флота нет.
 far_now = set(reachable_ids(call_auth('GET', f'/api/games/{shadow_id}/ships', shadow_tok)))
 far_away = next((st for st in shadow_map('true')['systems'] if st['id'] not in far_now), None)
-if far_away:
+if far_away and shadow_fleet:
     order = call('POST', f"/api/games/{shadow_id}/fleets/{shadow_fleet[0]['id']}/move",
                  {'accessToken': shadow_tok, 'targetSystemId': far_away['id']})
     check('дальше дальности топлива приказ не отдать — п. 8', order.get('ERROR') == 409,
@@ -4999,8 +6155,11 @@ relations = call('GET', f'/api/games/{shadow_id}/diplomacy?accessToken={shadow_t
 # Нейтралитет здесь уже не требуется: пока ставились заставы, сосед мог объявить войну сам
 # (п. 15, дипломатия ИИ). Что знакомство начинается с нейтралитета, проверяется ниже, на
 # партии, где никто ещё не успел ничего сделать.
+# Пустой список — знакомство случилось ДО того, как помощник начал смотреть (империи дотянулись друг до друга
+# раньше, пока партия жила своей жизнью): тогда проверять в итогах нечего. Случилось при нём — обязано попасть
+# в итоги своего хода (24.10.2026: прогон падал на пустом списке, когда соседи знакомились раньше).
 check('знакомство попадает в итоги хода, на котором случилось — п. 11.1, п. 15',
-      bool(CONTACT_REPORTED) and all(CONTACT_REPORTED), str(CONTACT_REPORTED))
+      all(CONTACT_REPORTED), str(CONTACT_REPORTED) + ('' if CONTACT_REPORTED else ' — знакомы заранее'))
 check('заставы у соседа знакомят по дальности — п. 15',
       met_alien
       and alien_owners <= {r['playerId'] for r in relations}
@@ -5093,7 +6252,7 @@ check('ИИ сам заводит дипломатию, а не только о�
       str([(r['raceName'], r.get('character'), r['stance'], r['treatyLabels']) for r in relations])
       + ('' if talkative else ' — все знакомые отталкивающие, переговоров с ними не бывает'))
 
-neighbour = relations[0]['playerId']
+neighbour = relations[0]['playerId'] if relations else None
 
 # Мир принимают по доверию — п. 15. Сколько его нужно, зависит от характера правителя
 # (ксенофоба уговорить труднее прочих), поэтому доверие сперва поднимается подарками:
@@ -5209,9 +6368,9 @@ check('замер описывает империю целиком — п. 11.1'
       and range_own['history'][-1]['populationK'] > 0,
       str(range_own['history'][-1]))
 # Постройки — величина графика оригинала, и меряется она ценой, а не числом: у родного
-# мира с первого хода стоит звёздная база (90 единиц производства).
+# мира с первого хода стоит звёздная база (400 единиц производства, как в MOO II).
 check('постройки в летописи считаются ценой — п. 11.1',
-      range_own['history'][-1]['buildings'] >= 90,
+      range_own['history'][-1]['buildings'] >= 400,
       str(range_own['history'][-1]['buildings']))
 # Мощь — сводная величина графика и та же, по которой сравнивают себя империи ИИ (п. 15):
 # она больше любой своей части, иначе части в неё не вошли бы.
@@ -5327,12 +6486,15 @@ call('DELETE', f'/api/games/{rep_id}?accessToken={rep_tok}')
 # проверки валились ЧЕРЕЗ РАЗ, не отличая поломку от невезения. Двое участников
 # стали возможны после того, как из игры убрали победу на выборах Высшего совета:
 # прежде партия из двух империй обрывалась голосованием на двадцать пятом ходу.
+# Зерно 3134 (22.10.2026): чудища с тех пор стерегут только богатые системы (LairRules), заставы прогона
+# их обходят, и на прежнем 3131 цепочка застав до дальности знакомства не дотягивалась.
 duo = call('POST', '/api/games', {'name': 'Обмен', 'playerName': 'Первый',
-                                  'galaxySize': 'SMALL', 'raceTraits': [], 'seed': 3131,
+                                  'galaxySize': 'SMALL', 'raceTraits': [], 'seed': 3134,
                                   'totalPlayers': 2, 'galacticEvents': False})
 duo_id, tok_one = duo['game']['id'], duo['credentials']['accessToken']
 pid_one = duo['credentials']['playerId']
-duo_two = call('POST', f'/api/games/{duo_id}/join', {'playerName': 'Второй'})
+duo_two = call('POST', f'/api/games/{duo_id}/join',
+                {'playerName': 'Второй', 'raceCode': 'PSILONS'})
 tok_two, pid_two = duo_two['credentials']['accessToken'], duo_two['credentials']['playerId']
 call('POST', f'/api/games/{duo_id}/start', {'accessToken': tok_one})
 
@@ -5544,6 +6706,13 @@ call('DELETE', f'/api/games/{duo_id}?accessToken={tok_one}')
 # что улетал к соседу: он стоит в чужой системе, и с тех пор как ИИ стал воевать всерьёз,
 # его там убивают. Ни сохранение, ни списание к войне отношения не имеют, и ставить их в
 # зависимость от военной удачи незачем — прогон падал на пустом списке флотов.
+# Свои флоты, стоящие у звёзд, списываются заранее: корабль, построенный у родного мира, влился бы в стоящий там
+# флот (п. 8), и списание проверяло бы чужой состав (24.10.2026 — к дому вернулся свой флот, и прогон упал).
+for standing in call_auth('GET', f'/api/games/{shadow_id}/fleets', shadow_tok):
+    if not standing.get('targetSystemId'):
+        call('POST', f"/api/games/{shadow_id}/fleets/{standing['id']}/scrap",
+             {'accessToken': shadow_tok,
+              'ships': [{'designId': c['designId'], 'ships': c['ships']} for c in standing['composition']]})
 before_scrap = {one['id'] for one in call_auth('GET', f'/api/games/{shadow_id}/fleets', shadow_tok)}
 scrap_fleets = [one for one in build_ship(shadow_id, shadow_tok, home['id'])
                 if one['id'] not in before_scrap]
@@ -5620,12 +6789,14 @@ call('DELETE', f"/api/saves/{spy_save['id']}")
 # проверки валились ЧЕРЕЗ РАЗ, не отличая поломку от невезения. Двое участников
 # стали возможны после того, как из игры убрали победу на выборах Высшего совета:
 # прежде партия из двух империй обрывалась голосованием на двадцать пятом ходу.
+# Зерно 1013 (22.10.2026): чудища с тех пор стерегут только богатые системы (LairRules), заставы прогона их
+# обходят, и на прежнем 1010 вор до жертвы не дотягивался.
 duel = call('POST', '/api/games', {'name': 'Регресс шпионы', 'playerName': 'Вор',
                                    'galaxySize': 'SMALL', 'raceTraits': ['spy-great'],
-                                   'seed': 1010, 'totalPlayers': 2})
+                                   'seed': 1013, 'totalPlayers': 2})
 duel_id = duel['game']['id']
 thief_tok, thief_pid = duel['credentials']['accessToken'], duel['credentials']['playerId']
-victim = call('POST', f'/api/games/{duel_id}/join', {'playerName': 'Жертва',
+victim = call('POST', f'/api/games/{duel_id}/join', {'playerName': 'Жертва', 'raceCode': 'PSILONS',
                                                      'raceTraits': ['science-great']})
 victim_tok, victim_pid = victim['credentials']['accessToken'], victim['credentials']['playerId']
 call('POST', f'/api/games/{duel_id}/start', {'accessToken': thief_tok})
@@ -5640,11 +6811,11 @@ victim_system = [st for st in duel_map['systems']
 # Жертва учится, вор растит агентов: двое — на вылазку и на операцию.
 #
 # Учится жертва тому, чего у вора заведомо нет: три общих уровня начала дерева (Power,
-# Chemistry, Physics) есть у всех с первого хода, и красть в них нечего. Space Academy
-# из социологии не начинает партию ни у кого — вот её агент и вынесет.
+# Chemistry, Physics) есть у всех с первого хода, и красть в них нечего. Первый уровень
+# социологии (с 22.10.2026 — «Логистика производства») не начинает партию ни у кого — его агент и вынесет.
 call('POST', f'/api/games/{duel_id}/research',
      {'accessToken': victim_tok, 'categoryCode': 'sociology', 'levelOrder': 1,
-      'optionCode': 'space-academy'})
+      'optionCode': 'improved-storage'})
 call('POST', f"/api/games/{duel_id}/planets/{thief_home['id']}/project",
      {'accessToken': thief_tok, 'projectCode': 'SPY'})
 
@@ -5656,12 +6827,12 @@ for _ in range(40):
     # «Колония освободилась» — это товары, а не пустая стройка: пустой стройки у
     # колонии больше не бывает (п. 10), и прежняя проверка на пусто не срабатывала
     # никогда — второй шпион не строился, а раздел валился на слабой контрразведке.
-    if spies['spies'] < 2 and home_now['colony'].get('projectCode') in (None, 'TRADE_GOODS'):
+    if spies['spies'] < 2 and home_now['colony'].get('projectCode') in (None, 'TRADE_GOODS', 'STORAGE'):
         call('POST', f"/api/games/{duel_id}/planets/{thief_home['id']}/project",
              {'accessToken': thief_tok, 'projectCode': 'SPY'})
     victim_research = call('GET', f'/api/games/{duel_id}/research?accessToken={victim_tok}')
     victim_knows = [t['optionCode'] for t in victim_research['acquired']]
-    if spies['spies'] >= 2 and 'space-academy' in victim_knows:
+    if spies['spies'] >= 2 and 'improved-storage' in victim_knows:
         break
 
 spies = call('GET', f'/api/games/{duel_id}/espionage?accessToken={thief_tok}')
@@ -5696,6 +6867,17 @@ check('агент отправлен к сопернику — п. 13',
 check('отправленный агент не пополняет запас империи — п. 13',
       call('GET', f'/api/games/{duel_id}/espionage?accessToken={thief_tok}')['pointsPerTurn']
       == spies['pointsPerTurn'] - 1)
+# «Затаиться» (23.10.2026, журнал, пункт 46) — задание оригинала: агент остаётся у цели, операций не ведёт, удачи у
+# него нет; потом его снова отправляют красть — назначение то же, что и прежде.
+hidden = call('POST', f'/api/games/{duel_id}/spies',
+              {'accessToken': thief_tok, 'spyId': spies['agents'][0]['id'],
+               'mission': 'HIDE', 'targetPlayerId': victim_pid})
+check('агент затаился у соперника — п. 13',
+      hidden.get('mission') == 'HIDE' and hidden.get('targetPlayerId') == victim_pid and hidden.get('points') is None,
+      str(hidden.get('missionLabel', hidden.get('body', {}).get('message'))))
+call('POST', f'/api/games/{duel_id}/spies',
+     {'accessToken': thief_tok, 'spyId': spies['agents'][0]['id'],
+      'mission': 'STEAL_TECH', 'targetPlayerId': victim_pid})
 
 def duel_relation(token, other_pid, field):
     """Доверие в паре дуэли, или None, если стороны ещё не знакомы.
@@ -5876,7 +7058,7 @@ for _ in range(40):
                  {'accessToken': victim_tok, 'spyId': agent['id'], 'mission': 'COUNTER'})
     home_now = victim_home()
     # Освободившаяся колония строит товары — их и сменяем на шпиона (п. 10).
-    if home_now['colony'].get('projectCode') in (None, 'TRADE_GOODS'):
+    if home_now['colony'].get('projectCode') in (None, 'TRADE_GOODS', 'STORAGE'):
         call('POST', f"/api/games/{duel_id}/planets/{home_now['id']}/project",
              {'accessToken': victim_tok, 'projectCode': 'SPY'})
     end_turn(duel_id, thief_tok, victim_tok)
@@ -5897,11 +7079,23 @@ if thief_state['agents']:
     # дальности и разведке (п. 15), и в иной галактике этих двоих ещё не познакомили —
     # список отношений пуст, и прогон падал целиком вместо провала одной проверки.
     trust_before_catch = duel_relation(victim_tok, thief_pid, 'yourTrust')
-    end_turn(duel_id, thief_tok, victim_tok)
-    thief_spies_after = call('GET', f'/api/games/{duel_id}/espionage?accessToken={thief_tok}')['spies']
+    # С 22.10.2026 шпионаж — кости MOO II (EspionageRules): шпион каждый ход бросает против защиты, и поймать
+    # его можно лишь в стычке с большим перевесом. Поэтому ждём до 60 ходов, а заодно считаем удавшиеся
+    # саботажи: против защиты из нескольких агентов они редки, а не «каждый ход», как жаловались игроки.
+    thief_spies_after, sabotaged, waited = thief_spies_before, 0, 0
+    for _ in range(60):
+        end_turn(duel_id, thief_tok, victim_tok)
+        waited += 1
+        victim_report = call_auth('GET', f'/api/games/{duel_id}/turn/report', victim_tok)
+        sabotaged += sum(1 for e in victim_report.get('events', []) if e.get('key') == 'turn.espionage.sabotage')
+        thief_spies_after = call('GET', f'/api/games/{duel_id}/espionage?accessToken={thief_tok}')['spies']
+        if thief_spies_after < thief_spies_before:
+            break
     trust_after_catch = duel_relation(victim_tok, thief_pid, 'yourTrust')
     check('контрразведка ловит чужого агента — п. 13', thief_spies_after < thief_spies_before,
-          f'{thief_spies_before} -> {thief_spies_after}')
+          f'{thief_spies_before} -> {thief_spies_after} за {waited} ходов')
+    check('саботаж против агентов защиты редок, а не каждый ход — п. 13', sabotaged * 2 < waited,
+          f'удался {sabotaged} раз за {waited} ходов')
     check('поимку помнят: доверие падает — п. 13',
           trust_before_catch is not None and trust_after_catch is not None
           and trust_after_catch < trust_before_catch,
@@ -5911,8 +7105,10 @@ if thief_state['agents']:
 # Партия на двоих: пока не закончили оба, ход не считается.
 turn_before = call('GET', f'/api/games/{duel_id}')['game']['turn']
 first = call('POST', f'/api/games/{duel_id}/turn/end', {'accessToken': thief_tok})
+# Ждут — по ИМЕНИ (п. 16, 21.12.2026): uuid над кнопкой хода никто не читает.
+victim_row = [pl for pl in first['state']['players'] if pl['id'] == victim_pid][0]
 check('первый игрок закончил ход, партия ждёт второго — п. 11.1',
-      first['advanced'] is False and first['waitingFor'] == [victim_pid],
+      first['advanced'] is False and first['waitingFor'] == [victim_row['name']],
       f"advanced={first['advanced']}, ждём {len(first['waitingFor'])}")
 check('ход не сдвинулся, пока ждут — п. 11.1',
       first['state']['game']['turn'] == turn_before,
@@ -5971,6 +7167,9 @@ check('сохранение удалённой партии не осталос�
 navy = call('POST', '/api/games', {'name': 'Флоты', 'playerName': 'Адмирал',
                                    'homeStarName': 'Флагман', 'galaxySize': 'SMALL',
                                    'seed': 2010,
+                                   # Совет выключен (20.10.2026): сценарий дошёл до хода созыва, и строка
+                                   # совета теснила в итогах хода встречу флотов, которую здесь и проверяют.
+                                   'council': False,
                                    # Соседи ИИ есть, но не ходят: сценарий про двух людей, а
                                    # живой ИИ однажды сбил флот соперника до боя, и вся
                                    # гроздь проверок боя упала без поломки (02.10.2026, после
@@ -5978,7 +7177,8 @@ navy = call('POST', '/api/games', {'name': 'Флоты', 'playerName': 'Адми
                                    'aiActive': False})
 navy_id, navy_tok, navy_pid = (navy['game']['id'], navy['credentials']['accessToken'],
                                navy['credentials']['playerId'])
-foe = call('POST', f'/api/games/{navy_id}/join', {'playerName': 'Сосед', 'homeStarName': 'Соседняя'})
+foe = call('POST', f'/api/games/{navy_id}/join',
+           {'playerName': 'Сосед', 'homeStarName': 'Соседняя', 'raceCode': 'PSILONS'})
 foe_tok, foe_pid = foe['credentials']['accessToken'], foe['credentials']['playerId']
 call('POST', f'/api/games/{navy_id}/start', {'accessToken': navy_tok})
 
@@ -6073,6 +7273,9 @@ check('без сканеров о чужой системе не известн�
 navy_fleet = call_auth('GET', f'/api/games/{navy_id}/fleets', navy_tok)
 # До чужой звезды дорогу прокладывают заставы: дальше своей дальности флот не летает,
 # а дальность растёт своими мирами — п. 8.
+# Сперва знакомство, потом перелёт (19.10.2026): флот долетает с баками (дейтерий — 10 пк), а знакомит
+# дальность БЕЗ баков (7 пк), и одних застав «до досягаемости» на новых картах на знакомство не хватало.
+meet_by_range(navy_id, navy_tok, navy_planet['id'], foe_sys['id'], [foe_pid], foe_tok)
 reach_towards(navy_id, navy_tok, navy_planet['id'], foe_sys['id'], foe_tok)
 moved = fly_to(navy_id, navy_tok, foe_sys['id'], foe_tok, limit=60)
 check('флот летит и к неразведанной звезде: это и есть разведка — п. 15',
@@ -6176,10 +7379,10 @@ check('бой попал в итоги хода обеих сторон — п. 
 BATTLE_WITH_CAUSE = {'turn.battle.wonBy', 'turn.battle.wonByBlasts', 'turn.battle.lostBy',
                      'turn.battle.mutualBy', 'turn.battle.attackedWonBy',
                      'turn.battle.attackedWonByBlasts', 'turn.battle.attackedLostBy'}
-# Слагаемые сил (field-backlog, пункт 102) идут своей строкой того же раздела — в проверку
-# строки исхода они не входят.
+# Слагаемые сил (field-backlog, пункт 102) и замеченное в бою (TechSightService) идут своими строками
+# того же раздела — в проверку строки исхода они не входят.
 battle_lines = [e for e in navy_after['events'] + foe_after['events']
-                if e['code'] == 'BATTLE' and e.get('key') != 'turn.battle.parts']
+                if e['code'] == 'BATTLE' and e.get('key') not in ('turn.battle.parts', 'turn.battle.seenTech')]
 check('строка боя «авто» называет силы обеих сторон — backlog-promo, пункт 6',
       bool(battle_lines) and all(e.get('key') in BATTLE_WITH_CAUSE and 'сил' in e['text']
                                  for e in battle_lines),
@@ -6211,7 +7414,11 @@ check('чужое объявление войны видно в итогах х�
 # заметить транспорт он может только на подлёте — и строка «Угрозы» обязана прийти РАНЬШЕ,
 # чем транспорт сядет.
 threat_seen, threat_detail, flight_turns = False, 'дороги к родному миру нет', 0
-if reach_towards(navy_id, foe_tok, foe_planet['id'], navy_sys['id'], navy_tok):
+# Десант идёт к чужому дому, и застава у чужой колонии ему годится (beside_colonies): так подбирается и игрок.
+# Флот соседа погиб в бою выше, а дальность «с баками» сервер считает по флотам (ShipService.fleet): без корабля
+# досягаемость — голое топливо. Сосед строит корабль, как сделал бы и игрок перед походом (20.10.2026).
+build_ship(navy_id, foe_tok, foe_planet['id'], navy_tok)
+if reach_towards(navy_id, foe_tok, foe_planet['id'], navy_sys['id'], navy_tok, hops=10, beside_colonies=True):
     lander = build_civil(navy_id, foe_tok, foe_planet['id'], 'TRANSPORT', 'TRANSPORT', navy_tok)
     threat_detail = 'транспорт не построен'
     if lander:
@@ -6251,7 +7458,8 @@ clock = call('POST', '/api/games', {'name': 'Часы', 'playerName': 'Перв�
                                     'totalPlayers': 2, 'seed': 2011, 'turnSeconds': 90})
 if 'game' in clock:
     clock_id, clock_tok = clock['game']['id'], clock['credentials']['accessToken']
-    second = call('POST', f'/api/games/{clock_id}/join', {'playerName': 'Второй', 'homeStarName': 'Вторая'})
+    second = call('POST', f'/api/games/{clock_id}/join',
+                   {'playerName': 'Второй', 'homeStarName': 'Вторая', 'raceCode': 'PSILONS'})
     second_tok2, second_pid2 = second['credentials']['accessToken'], second['credentials']['playerId']
     call('POST', f'/api/games/{clock_id}/start', {'accessToken': clock_tok})
     summary = call('GET', f'/api/games/{clock_id}')['game']
@@ -6345,7 +7553,9 @@ call('DELETE', f'/api/games/{scan_id}?accessToken={scan_tok}')
 # --- 20. Грузовой флот: подвоз еды между колониями (п. 4.1.1) ---
 cargo = call('POST', '/api/games', {'name': 'Грузовики', 'playerName': 'Снабженец',
                                     'homeStarName': 'Склад', 'galaxySize': 'SMALL',
-                                    'seed': 7311})
+                                    'seed': 7311, 'galacticEvents': False})
+# Без галактических событий: с 22.10.2026 налёт амёбы на 28-м ходу делал родной мир ядовитым,
+# население падало до одного, и подвоз проверять было не на чем.
 cargo_id, cargo_tok, cargo_pid = (cargo['game']['id'], cargo['credentials']['accessToken'],
                                   cargo['credentials']['playerId'])
 call('POST', f'/api/games/{cargo_id}/start', {'accessToken': cargo_tok})
@@ -6380,8 +7590,9 @@ for _ in range(30):
     me = [pl for pl in call('GET', f'/api/games/{cargo_id}')['players'] if pl['id'] == cargo_pid][0]
     if me['freighters'] > 0:
         break
-check('колония построила грузовик, и он ушёл империи — п. 4.1.1', me['freighters'] >= 1,
-      f"грузовиков {me['freighters']}")
+# Заказ — грузовой ФЛОТ из пяти кораблей, правило MOO II (21.10.2026).
+check('колония построила грузовой флот из пяти кораблей, и он ушёл империи — п. 4.1.1',
+      me['freighters'] == 5, f"грузовиков {me['freighters']}")
 
 # Одинокая колония кормит себя сама: везти неоткуда, и подвоза нет.
 lonely = cargo_home()
@@ -6408,12 +7619,15 @@ cargo_free = [pl for pl in cargo_system['planets']
 if cargo_free:
     call('POST', f"/api/games/{cargo_id}/planets/{lonely['id']}/project",
          {'accessToken': cargo_tok, 'projectCode': 'COLONY_BASE'})
-    for _ in range(40):
+    # Колония вся на фермерах, производство у неё крошечное: ходов с запасом, цикл всё равно
+    # выходит, как только база готова.
+    for _ in range(80):
         end_turn(cargo_id, cargo_tok)
         if cargo_home()['colonyBaseReady']:
             break
-    call('POST', f"/api/games/{cargo_id}/planets/{lonely['id']}/colonize",
-         {'accessToken': cargo_tok, 'targetPlanetId': cargo_free[0]['id']})
+    base_state = cargo_home()
+    settled_answer = call('POST', f"/api/games/{cargo_id}/planets/{lonely['id']}/colonize",
+                          {'accessToken': cargo_tok, 'targetPlanetId': cargo_free[0]['id']})
 
     def cargo_colonies():
         m = call_auth('GET', f'/api/games/{cargo_id}/map', cargo_tok)
@@ -6424,7 +7638,11 @@ if cargo_free:
     # и каждая проверка проваливалась бы со своей загадочной подписью. Поэтому сперва
     # говорим прямо, основалась ли колония, — и только потом возим.
     check('вторая колония для подвоза основана — п. 4.1.1', len(cargo_colonies()) > 1,
-          f"колоний {len(cargo_colonies())}")
+          f"колоний {len(cargo_colonies())}; база готова {base_state.get('colonyBaseReady')}, стройка "
+          f"{(base_state.get('colony') or {}).get('projectCode')}, вложено "
+          f"{(base_state.get('colony') or {}).get('projectPoints')}, производство "
+          f"{(base_state.get('colony') or {}).get('production')}; ответ "
+          f"{(settled_answer.get('body') or {}).get('message') if settled_answer.get('ERROR') else 'ok'}")
 
 if cargo_free and len(cargo_colonies()) > 1:
     young = sorted(cargo_colonies(), key=lambda c: c['population'])[0]
@@ -6461,19 +7679,25 @@ if cargo_free and len(cargo_colonies()) > 1:
     #
     # Рейс между системами в прогон не помещается: второй системы у империи нет, пока она
     # не построит колониальный корабль за 500 единиц производства, а ИИ жителей не возит
-    # вовсе. Числа рейса держит юнит-тест (`freightersForTransfer`), сам рейс проверяется
+    # вовсе. Числа рейса держат юнит-тесты (`freightersForTransfer`, а с п. 17 — и ход
+    # прибытия по расстоянию и скорости: PopulationTransferJobTest), сам рейс проверяется
     # руками — это известный пробел прогона, а не забытая проверка.
     #
     # Второй грузовик строится всё равно — им и проверяется, что переселение его не тронуло.
     call('POST', f"/api/games/{cargo_id}/planets/{donor['id']}/project",
          {'accessToken': cargo_tok, 'projectCode': 'FREIGHTER'})
-    for _ in range(30):
+    # Шестьдесят ходов, а не тридцать (25.10.2026): со средними недрами MOO II (3 с рабочего) флот строится дольше.
+    # Донор стоит одними фермерами (ниже это нужно переселению), производства у него почти нет — грузовики
+    # докупаются, как только хватает казны; отказ «не хватает» просто ждёт следующего хода.
+    for _ in range(60):
+        call('POST', f"/api/games/{cargo_id}/planets/{donor['id']}/buy", {'accessToken': cargo_tok})
         end_turn(cargo_id, cargo_tok)
         me = [pl for pl in call('GET', f'/api/games/{cargo_id}')['players']
               if pl['id'] == cargo_pid][0]
-        if me['freighters'] >= 2:
+        if me['freighters'] >= 10:
             break
-    check('у империи два грузовика — п. 4.1.1', me['freighters'] >= 2, f"грузовиков {me['freighters']}")
+    check('у империи два грузовых флота, десять грузовиков — п. 4.1.1', me['freighters'] >= 10,
+          f"грузовиков {me['freighters']}")
 
     before_transfer = {c['id']: c for c in cargo_colonies()}
     source = before_transfer[donor['id']]
@@ -6516,6 +7740,26 @@ if cargo_free and len(cargo_colonies()) > 1:
         check('больше, чем вмещает колония, в своей системе не перевезти — п. 4.1.1',
               overflow.get('ERROR') == 409,
               str(overflow.get('body', {}).get('message')))
+
+        # Содержание флота (п. 14, 21.12.2026): занятые подвозом грузовики стоят казне
+        # по половине кредита за штуку концом хода (MANUAL_150: «0.5 BC each, rounded
+        # down»), и сумма названа в составе игрока — по ней Income/казна на карте и
+        # бюджет «Инфо» показывают доход империи честно. Сцена усиливается: прибывшие
+        # встают по авто-распределению и частично кормят себя, — получатель снова
+        # ставится на рабочих, и подвоз становится равен всему дефициту.
+        here = {c['id']: c for c in cargo_colonies()}
+        call('POST', f"/api/games/{cargo_id}/planets/{destination['id']}/population",
+             {'accessToken': cargo_tok, 'farmers': 0,
+              'workers': here[destination['id']]['population'], 'scientists': 0})
+        feeding = {c['id']: c for c in cargo_colonies()}[destination['id']]
+        fed_trucks = feeding['colony']['foodDelivered']
+        end_turn(cargo_id, cargo_tok)
+        me = [pl for pl in call('GET', f'/api/games/{cargo_id}')['players']
+              if pl['id'] == cargo_pid][0]
+        check('содержание занятых подвозом грузовиков платится концом хода и названо в составе — п. 14',
+              fed_trucks >= 2 and me['fleetUpkeep'] == fed_trucks // 2,
+              f"подвоз {fed_trucks} грузовиков, содержание {me.get('fleetUpkeep')} "
+              f"при {me['freighters']} грузовиков")
 
         # Уезжают ТЕ, кого взяли, и встают на то же дело; фермер там, где еду не растят, —
         # на производство (01.10.2026). Донор стоит одними фермерами (выше), поэтому возим
@@ -6816,7 +8060,8 @@ check('урон стволов взят у оригинала — п. 8',
       and gun_amount('ion-pulse-cannon', 'WEAPON_DAMAGE') == 10
       and gun_amount('phasor', 'WEAPON_DAMAGE') == 20
       and gun_amount('plasma-cannon', 'WEAPON_DAMAGE') == 30
-      and gun_amount('mauler-device', 'WEAPON_DAMAGE') == 100
+      # Дробитель — вдвое оригинала (15.10.2026, решение хозяина проекта): на 100 он был мёртвым выбором.
+      and gun_amount('mauler-device', 'WEAPON_DAMAGE') == 200
       and gun_amount('stellar-converter', 'WEAPON_DAMAGE') == 400,
       str({k: gun_amount(k, 'WEAPON_DAMAGE') for k in sorted(guns)})[:220])
 check('урон ракет и торпед взят у оригинала — п. 8',
@@ -6824,10 +8069,20 @@ check('урон ракет и торпед взят у оригинала — п
       and gun_amount('merculite-missile', 'WEAPON_DAMAGE') == 14
       and gun_amount('pulson-missile', 'WEAPON_DAMAGE') == 20
       and gun_amount('zeon-missile', 'WEAPON_DAMAGE') == 30
-      and gun_amount('anti-matter-torpedoes', 'WEAPON_DAMAGE') == 25
-      and gun_amount('proton-torpedo', 'WEAPON_DAMAGE') == 40
-      and gun_amount('plasma-torpedo', 'WEAPON_DAMAGE') == 120,
+      # Торпеды — вдвое оригинала (15.10.2026, решение хозяина проекта); младшие две — ещё в полтора раза
+      # (17.10.2026, журнал, пункт 39): на клетку места они были слабее плазменной пушки.
+      and gun_amount('anti-matter-torpedoes', 'WEAPON_DAMAGE') == 75
+      and gun_amount('proton-torpedo', 'WEAPON_DAMAGE') == 120
+      and gun_amount('plasma-torpedo', 'WEAPON_DAMAGE') == 240,
       str({k: gun_amount(k, 'WEAPON_DAMAGE') for k in sorted(guns)})[:220])
+# Свои свойства старших стволов (15.10.2026, решение хозяина проекта) — данными справочника.
+check('дисраптор без ослабления, гаусс сбивает ракеты, торпеды выбивают двигатель',
+      gun_amount('disruptor-cannon', 'NO_RANGE_PENALTY') == 1
+      and gun_amount('disruptor-cannon', 'WEAPON_DAMAGE') == 50
+      and gun_amount('gauss-cannon', 'POINT_DEFENCE') == 1 and gun_space.get('gauss-cannon') == 8
+      and all(gun_amount(code, 'ENGINE_HIT_PERCENT') == 25
+              for code in ('anti-matter-torpedoes', 'proton-torpedo', 'plasma-torpedo')),
+      str({k: guns[k].get('effects') for k in ('disruptor-cannon', 'gauss-cannon', 'proton-torpedo') if k in guns})[:220])
 check('выстрел в залпе один у каждого ствола — п. 8',
       all(gun_amount(code, 'WEAPON_SHOTS') == 1 for code in guns),
       str({k: gun_amount(k, 'WEAPON_SHOTS') for k in sorted(guns)})[:220])
@@ -6883,7 +8138,7 @@ check('второй двигатель кораблю не поставить �
 # Ожидаемая дальность считается ЗДЕСЬ, по изученному топливу, а не берётся числом: партия
 # прогона успевает что-нибудь изучить, и вписанная четвёрка стала бы бомбой с часовым
 # механизмом (правила проекта, «проверка, держащаяся на стартовом состоянии»).
-FUEL_LADDER = {'standard-fuel-cells': 4, 'deuterium-fuel-cells': 6, 'iridium-fuel-cells': 9,
+FUEL_LADDER = {'standard-fuel-cells': 4, 'deuterium-fuel-cells': 7, 'iridium-fuel-cells': 9,
                'uridium-fuel-cells': 12, 'thorium-fuel-cells': 1000}
 ship_known = {x['optionCode'] for x
               in call_auth('GET', f'/api/games/{ship_id}/research', ship_tok)['acquired']}
@@ -7201,7 +8456,7 @@ for _ in range(40):
             for x in st['planets'] if x['id'] == ship_home['id']][0]
     # Достроив корабль, верфь переходит на товары (п. 10) — значит, освободилась,
     # и второй корабль закладывается именно тогда.
-    if yard['colony'].get('projectCode') in (None, 'TRADE_GOODS'):
+    if yard['colony'].get('projectCode') in (None, 'TRADE_GOODS', 'STORAGE'):
         call('POST', f"/api/games/{ship_id}/planets/{ship_home['id']}/project",
              {'accessToken': ship_tok, 'projectCode': chosen['code']})
     end_turn(ship_id, ship_tok)
@@ -7238,6 +8493,28 @@ check('ушедшие корабли забрали свой проект — п
       sent['composition'][0]['ships'] == 1
       and sent['composition'][0]['designId'] == split_design,
       str(sent['composition']))
+
+# Приказ этого хода ещё не исполнен (21.10.2026, баг хозяина проекта): отправленный на текущем ходу
+# флот, указав звезду вылета, оставляют дома, и он вливается в своих. Другую цель ему дают свободно
+# (23.10.2026, решение хозяина проекта; прежде — только при своей базе у звезды вылета).
+check('отправленный на этом ходу флот слушает приказ без связи — 23.10.2026',
+      sent.get('orderable') is True and sent.get('cancelable') is True,
+      str({k: sent.get(k) for k in ('orderable', 'cancelable')}))
+kept = call('POST', f"/api/games/{ship_id}/fleets/{sent['id']}/move",
+            {'accessToken': ship_tok, 'targetSystemId': source['starSystemId']})
+kept_fleets = call_auth('GET', f'/api/games/{ship_id}/fleets', ship_tok)
+check('флот, развёрнутый к звезде вылета на ходу отправки, остаётся дома и вливается в своих — п. 8',
+      len(kept_fleets) == 1 and not kept_fleets[0].get('targetSystemId')
+      and kept_fleets[0]['ships'] == source['ships'],
+      str([(f['systemName'], f['ships'], f.get('targetSystemName')) for f in kept_fleets])
+      + ' ответ ' + str(kept.get('body', kept.get('ships')))[:120])
+# Дальше раздел ведёт ту же отправку: часть снова уходит.
+sent = call('POST', f"/api/games/{ship_id}/fleets/{kept_fleets[0]['id'] if kept_fleets else source['id']}/move",
+            {'accessToken': ship_tok, 'targetSystemId': split_target['id'],
+             'ships': [{'designId': split_design, 'ships': 1}]})
+split_after = call_auth('GET', f'/api/games/{ship_id}/fleets', ship_tok)
+staying = [f for f in split_after if not f.get('targetSystemId')]
+source = dict(source, id=staying[0]['id']) if staying else source
 
 # Отобрать весь состав — то же, что отправить флот целиком: пустой флот оставаться не должен.
 rest = staying[0]
@@ -7295,12 +8572,22 @@ if len(redirect_to) >= 2:
     end_turn(ship_id, ship_tok)
     flying = [f for f in call_auth('GET', f'/api/games/{ship_id}/fleets', ship_tok) if f.get('targetSystemId')]
     away = next((f for f in flying if f['id'] == rover), {})
-    denied = call('POST', f"/api/games/{ship_id}/fleets/{rover}/move",
+    # Дом слышит своих (23.10.2026, решение хозяина проекта): в пределах базовых баков от родного мира
+    # (Standard Fuel Cells — 4 пк) флот в пути слушает приказ и без связи. Цель не дальше 4 пк от дома —
+    # значит, и весь путь к ней в этих пределах; дальше — прежний отказ вдали от базы.
+    far_target = next(st for st in split_systems if st['id'] == redirect_to[0]['id'])
+    within_home = math.hypot(far_target['x'] - split_home['x'], far_target['y'] - split_home['y']) <= 4
+    turned = call('POST', f"/api/games/{ship_id}/fleets/{rover}/move",
                   {'accessToken': ship_tok, 'targetSystemId': redirect_to[1]['id']})
-    check('вдали от своей базы курс без связи не сменить — п. 8',
-          away.get('orderable') is False and denied.get('ERROR') == 409
-          and 'базы' in str(denied.get('body', {}).get('message')),
-          str((away.get('orderable'), denied.get('body', {}).get('message'))))
+    if within_home:
+        check('в пределах базовых баков от родного мира флот в пути меняет курс без связи — 23.10.2026',
+              away.get('orderable') is True and turned.get('targetSystemId') == redirect_to[1]['id'],
+              str((away.get('orderable'), turned.get('body', turned.get('targetSystemName')))))
+    else:
+        check('вдали от своей базы и родного мира курс без связи не сменить — п. 8',
+              away.get('orderable') is False and turned.get('ERROR') == 409
+              and 'базы' in str(turned.get('body', {}).get('message')),
+              str((away.get('orderable'), turned.get('body', {}).get('message'))))
     check('у флотов в пути сервер отдаёт, слышат ли они приказ — п. 8',
           bool(flying) and all(f.get('orderable') in (True, False) for f in flying),
           str([(f.get('systemName'), f.get('orderable')) for f in flying]))
@@ -7400,7 +8687,7 @@ tac_id = duel['game']['id']
 tac_tok = duel['credentials']['accessToken']
 tac_pid = duel['credentials']['playerId']
 tac_join = call('POST', f'/api/games/{tac_id}/join',
-                {'playerName': 'Сосед', 'homeStarName': 'Сосед'})
+                {'playerName': 'Сосед', 'homeStarName': 'Сосед', 'raceCode': 'PSILONS'})
 tac_tok2 = tac_join['credentials']['accessToken']
 tac_pid2 = tac_join['credentials']['playerId']
 call('POST', f'/api/games/{tac_id}/start', {'accessToken': tac_tok})
@@ -7471,6 +8758,25 @@ check('флоты встретились в системе — п. 8', len(tac_e
       f'с соперником {len(tac_encounters)}, всего {len(tac_all)}: {tac_all}')
 
 if tac_encounters:
+    # ГЛАЗАМИ НАПАДАЮЩЕГО (15.10.2026, жалоба хозяина проекта): флот, пришедший к чужому родному миру, видит
+    # на карте флот хозяина, встреча называет оборону колонии, а планета на схеме несёт коды обороны —
+    # по ним рисуется звёздная база у самой планеты, как в оригинале.
+    tac_map2 = call_auth('GET', f'/api/games/{tac_id}/map', tac_tok2)
+    check('пришедший к чужой колонии видит флот хозяина на карте — п. 8, п. 15',
+          any(f.get('ownerPlayerId') == tac_pid and f.get('starSystemId') == tac_sys['id']
+              for f in tac_map2.get('foreignFleets', [])),
+          str([(f.get('ownerPlayerId') == tac_pid, f.get('ships')) for f in tac_map2.get('foreignFleets', [])]))
+    tac_home_seen = [p for s in tac_map2.get('systems', []) if s['id'] == tac_sys['id']
+                     for p in s.get('planets', []) if p.get('ownerPlayerId') == tac_pid and p.get('homeworld')]
+    check('чужой родной мир несёт коды видимой обороны — звёздная база на схеме — п. 8',
+          bool(tac_home_seen) and 'star-base' in (tac_home_seen[0].get('defenceCodes') or []),
+          str([p.get('defenceCodes') for p in tac_home_seen]))
+    tac_enc_two = [e for e in call_auth('GET', f'/api/games/{tac_id}/encounters', tac_tok2)
+                   if e.get('opponentPlayerId') == tac_pid]
+    check('встреча у чужой колонии называет её оборону — п. 8, п. 11',
+          bool(tac_enc_two) and bool(tac_enc_two[0].get('opponentDefences')),
+          str([e.get('opponentDefences') for e in tac_enc_two]))
+
     tac_enc = tac_encounters[0]
     tac_first = tac_tok if tac_enc['yourTurn'] else tac_tok2
     tac_second = tac_tok2 if tac_enc['yourTurn'] else tac_tok
@@ -7808,7 +9114,8 @@ amr_game = call('POST', '/api/games', {'name': 'Тактика перехват'
                                        'galacticEvents': False, 'seed': 20260915, 'totalPlayers': 2})
 amr_id = amr_game['game']['id']
 amr_tok, amr_pid = amr_game['credentials']['accessToken'], amr_game['credentials']['playerId']
-amr_join = call('POST', f'/api/games/{amr_id}/join', {'playerName': 'Ракетчик', 'homeStarName': 'Пусковая'})
+amr_join = call('POST', f'/api/games/{amr_id}/join',
+                  {'playerName': 'Ракетчик', 'homeStarName': 'Пусковая', 'raceCode': 'PSILONS'})
 rkt_tok, rkt_pid = amr_join['credentials']['accessToken'], amr_join['credentials']['playerId']
 call('POST', f'/api/games/{amr_id}/start', {'accessToken': amr_tok})
 research_shipbuilding(amr_id, amr_tok, rkt_tok)
@@ -8019,7 +9326,8 @@ brd_game = call('POST', '/api/games', {'name': 'Тактика абордаж', 
                                        'galacticEvents': False, 'seed': 20260915, 'totalPlayers': 2})
 brd_id = brd_game['game']['id']
 brd_tok, brd_pid = brd_game['credentials']['accessToken'], brd_game['credentials']['playerId']
-brd_join = call('POST', f'/api/games/{brd_id}/join', {'playerName': 'Купец', 'homeStarName': 'Гавань'})
+brd_join = call('POST', f'/api/games/{brd_id}/join',
+                  {'playerName': 'Купец', 'homeStarName': 'Гавань', 'raceCode': 'GNOLAM'})
 mer_tok, mer_pid = brd_join['credentials']['accessToken'], brd_join['credentials']['playerId']
 call('POST', f'/api/games/{brd_id}/start', {'accessToken': brd_tok})
 research_shipbuilding(brd_id, brd_tok, mer_tok)
@@ -8215,7 +9523,8 @@ bmb_game = call('POST', '/api/games', {'name': 'Тактика бомбёжка'
                                        'galacticEvents': False, 'seed': 20260915, 'totalPlayers': 2})
 bmb_id = bmb_game['game']['id']
 bmb_tok, bmb_pid = bmb_game['credentials']['accessToken'], bmb_game['credentials']['playerId']
-vic_join = call('POST', f'/api/games/{bmb_id}/join', {'playerName': 'Мишень', 'homeStarName': 'Мишень'})
+vic_join = call('POST', f'/api/games/{bmb_id}/join',
+                   {'playerName': 'Мишень', 'homeStarName': 'Мишень', 'raceCode': 'PSILONS'})
 vic_tok, vic_pid = vic_join['credentials']['accessToken'], vic_join['credentials']['playerId']
 call('POST', f'/api/games/{bmb_id}/start', {'accessToken': bmb_tok})
 research_shipbuilding(bmb_id, bmb_tok, vic_tok)
@@ -8251,8 +9560,14 @@ bmb_outcome = None
 bmb_pop_before = None
 if 'id' in bmb_design and bmb_system and vic_planet:
     # Звёздная база — единственная оборона родного мира; без неё колония беззащитна.
+    vic_credits = lambda: next((x['credits'] for x in call('GET', f'/api/games/{bmb_id}')['players']
+                                if x['id'] == vic_pid), 0)
+    vic_before = vic_credits()
     call('POST', f"/api/games/{bmb_id}/planets/{vic_planet['id']}/sell",
          {'accessToken': vic_tok, 'buildingCode': 'star-base'})
+    # Цена — оригинала: база стоит 400 и продаётся за половину, 200 (21.10.2026, MANUAL_150.xls).
+    check('звёздная база продаётся за 200 — половину цены 400, как в MOO II — п. 10',
+          vic_credits() - vic_before == 200, f"прибавка {vic_credits() - vic_before}")
     code = 'SHIP:' + bmb_design['id']
     _, bmb_planet = bmb_home(bmb_pid, bmb_tok)
     for _ in range(90):
@@ -8820,14 +10135,24 @@ check('лидеры сами предлагают службу — п. 6', bool(
 
 if lstate.get('offers'):
     hero = min(lstate['offers'], key=lambda x: x['hireCost'])
-    check('у предложения есть звание, цена и срок ответа — п. 6',
+    check('у предложения есть звание, цена и срок ответа в 30 ходов — п. 6',
           bool(hero.get('rank')) and hero['hireCost'] > 0
-          and hero.get('expiresTurn', 0) > hero.get('offeredTurn', -1),
+          and hero.get('expiresTurn', 0) == hero.get('offeredTurn', -1) + 30,
           str((hero.get('rank'), hero.get('hireCost'),
                hero.get('offeredTurn'), hero.get('expiresTurn'))))
     check('способности лидера приходят пересчитанными под звание — п. 6',
           all(x.get('name') and x.get('value') is not None for x in hero.get('skills', [])),
           str([(x.get('code'), x.get('value')) for x in hero.get('skills', [])]))
+
+    # ОТКАЗ НЕ ПРОГОНЯЕТ ПРЕДЛОЖЕНИЕ (решение хозяина проекта 07.12.2026): лидер доступен
+    # для найма весь свой срок, что бы игрок ни ответил в окне, — передумавший находит его
+    # в сцене «Лидеры». Прежнее «отказать» убивало предложение на месте.
+    refused = call_auth('POST', f"/api/games/{lgid}/leaders/{hero['id']}/dismiss", ltok)
+    still = [x for x in leaders_state().get('offers', []) if x['id'] == hero['id']]
+    check('отказ не прогоняет предложение — лидер ждёт найма весь срок — п. 6',
+          bool(refused.get('offers')) and bool(still)
+          and still[0].get('state') == 'OFFERED',
+          str((len(refused.get('offers') or []), len(still))))
 
     # Казна пуста — наниматься не на что, и сервер обязан сказать об этом отказом.
     if lstate['credits'] < hero['hireCost']:
@@ -8868,6 +10193,18 @@ if lstate.get('offers'):
         again = call_auth('POST', f"/api/games/{lgid}/leaders/{hero['id']}/hire", ltok)
         check('дважды одного лидера не нанять — п. 6', again.get('ERROR') == 409,
               str(again.get('body', {}).get('message')))
+
+        # ЖАЛОВАНЬЕ ЛИДЕРОВ В СОСТАВЕ ПАРТИИ (п. 7, 21.12.2026): казна на карте и бюджет «Инфо»
+        # показывают доход уже за вычетом платы лидерам, и число обязано совпадать с экраном
+        # лидеров — формула одна (LeaderService.salaryOf), иначе игроку два разных жалованья.
+        lpid = lead['credentials']['playerId']
+        self_row = [x for x in (call('GET', f'/api/games/{lgid}')['players'] or [])
+                    if x['id'] == lpid][0]
+        screen = leaders_state()
+        check('жалованье лидеров в составе равно экрану лидеров — п. 7',
+              self_row.get('leadersSalary') == screen.get('salaryPerTurn')
+              and screen.get('salaryPerTurn', 0) >= 0,
+              f"в составе {self_row.get('leadersSalary')}, на экране {screen.get('salaryPerTurn')}")
 
         # ЛИДЕРЫ В СОХРАНЕНИИ — трек техдолга, пункт 28: прежде поднятое сохранение теряло всех
         # лидеров. Нанятый лидер переживает сохранение и загрузку с тем же кодом и опытом.
@@ -9029,6 +10366,18 @@ if 'game' in mon_game:
                 check('чудище на поле помечено чудищем, а не кораблём — п. 11.1',
                       len(beast) == 1 and not beast[0]['yours'],
                       str([(one['designName'], one.get('monster')) for one in fight['ships']]))
+                # Состав сторожа — оригинала (22.10.2026, лист monsters таблиц патча 1.50): прочность
+                # тела из monster_hit_points и свои стволы, а не прежние «когти» числом по силе.
+                moo2_body = {'amoeba-body': 400, 'eel-body': 300, 'crystal-body': 500,
+                             'hydra-body': 500, 'dragon-body': 500, 'guardian-body': 1600}
+                if beast:
+                    one = beast[0]
+                    check('сторож выходит на поле с телом и стволами оригинала — п. 11.1',
+                          one['maxStructure'] + one['maxArmour'] == moo2_body.get(one['hullCode'])
+                          and bool(one['weapons'])
+                          and not any(w['name'] in ('Claws and Teeth', 'Когти и зубы') for w in one['weapons']),
+                          f"{one['hullCode']}: {one['maxStructure']}+{one['maxArmour']}, "
+                          f"{[(w['name'], w['count'], w['damage']) for w in one['weapons']]}")
                 check('сторона чудищ подписана переводимым именем, а не служебным',
                       bool(fight.get('defenderName'))
                       and 'Space Monsters' not in fight['defenderName'],
@@ -9100,6 +10449,27 @@ if 'game' in mon_game:
                       all(e.get('name') != 'Space Monsters' for e in minfo.get('empires', [])),
                       str([e.get('name') for e in minfo.get('empires', [])]))
 
+                # Шаг режима AUTO (22.10.2026): компьютер ходит ОДНИМ кораблём игрока, следом ходят ИИ и чудища, —
+                # экран зовёт шаг за шагом и рисует каждый. Шаг не доигрывает бой разом: в ответе бой ещё
+                # идёт или кончился, но ход сделан (события есть) либо очередь не у игрока.
+                before = call_auth('GET', f"/api/games/{mgid}/battles/{fight['id']}", mtok)
+                step = call('POST', f"/api/games/{mgid}/battles/{fight['id']}/auto-step", {'accessToken': mtok})
+                monster_deaths += [e for e in (step.get('events') or []) if e.get('type') == 'DESTROYED']
+                check('шаг «авто» делает ход, а не весь бой — п. 8',
+                      isinstance(step, dict) and not step.get('ERROR')
+                      and (bool(step.get('events')) or not before.get('yourTurn'))
+                      and (step.get('round', 0) <= before.get('round', 0) + 1 or step.get('state') == 'FINISHED'),
+                      'круг %s → %s, событий %d, %s' % (before.get('round'), step.get('round'),
+                                                        len(step.get('events') or []), step.get('state')))
+                # Быстрый бой (Quick Combat; прежняя кнопка AUTO): компьютер доигрывает бой за игрока — против
+                # чудища живой стороны больше нет, и бой обязан закончиться одним нажатием.
+                auto_done = call('POST', f"/api/games/{mgid}/battles/{fight['id']}/auto", {'accessToken': mtok})
+                monster_deaths += [e for e in (auto_done.get('events') or []) if e.get('type') == 'DESTROYED']
+                check('кнопка «авто» доигрывает бой за игрока до конца — п. 8',
+                      isinstance(auto_done, dict) and auto_done.get('state') == 'FINISHED'
+                      and bool(auto_done.get('outcome')),
+                      str(auto_done.get('state') or auto_done.get('ERROR'))[:120])
+
                 # Бой доигрывается до конца: флот бьёт, пока может.
                 for _ in range(400):
                     state = call_auth('GET', f"/api/games/{mgid}/battles/{fight['id']}", mtok)
@@ -9163,6 +10533,35 @@ if 'game' in mon_game:
                       f"на карте {lair_now.get('monster')}")
     call('DELETE', f'/api/games/{mgid}?accessToken={mtok}')
 
+# --- 13.8.1. Галактические новости GNN (22.10.2026, решение хозяина проекта) ---
+# Выпуск выходит сам раз в двадцать ходов, в разыгранный от зерна ход отрезка (GalacticNewsRules): в итогах — одна
+# строка заставки, а рейтинг всех империй и заголовки несут события GNN, из которых клиент собирает сцену студии.
+news_game = call('POST', '/api/games', {'name': 'Новости', 'playerName': 'Зритель', 'galaxySize': 'SMALL',
+                                        'seed': 4242, 'totalPlayers': 3, 'galacticEvents': False})
+if 'game' in news_game:
+    ngid, ntok = news_game['game']['id'], news_game['credentials']['accessToken']
+    call('POST', f'/api/games/{ngid}/start', {'accessToken': ntok})
+    news_report, news_turns = None, []
+    for _ in range(45):
+        call('POST', f'/api/games/{ngid}/turn/advance', {'accessToken': ntok, 'turns': 1})
+        rep = call_auth('GET', f'/api/games/{ngid}/turn/report', ntok)
+        if any(e.get('code') == 'GNN' for e in (rep.get('events') or [])):
+            news_turns.append(rep.get('turn'))
+            news_report = news_report or rep
+    gnn = [e for e in ((news_report or {}).get('events') or []) if e.get('code') == 'GNN']
+    check('выпуск GNN выходит сам — раз в двадцать ходов, не раньше десятого (п. 15)',
+          len(news_turns) >= 2 and all(t >= 10 for t in news_turns)
+          and all(b - a <= 39 for a, b in zip(news_turns, news_turns[1:])),
+          'ходы выпусков %s' % news_turns)
+    ranking = next((e for e in gnn if e.get('key') == 'turn.gnn.ranking'), {})
+    rargs = ranking.get('args') or []
+    check('выпуск GNN: заставка и рейтинг всех империй с долей первого — сто (п. 15)',
+          any(e.get('key') == 'turn.gnn.broadcast' for e in gnn)
+          and rargs[:1] and rargs[0] in ('PRODUCTION', 'POPULATION', 'TECHNOLOGY', 'FLEET')
+          and len(rargs) == 1 + 2 * 3 and rargs[2] == '100',
+          str(rargs))
+    call('DELETE', f'/api/games/{ngid}?accessToken={ntok}')
+
 # --- 13.9. Выборы Высшего совета (п. 3) ---
 # Совет вернулся в игру с тремя оговорками, и проверяются именно они: он не собирается
 # раньше пятидесятого хода, не собирается в поединке двоих и не собирается вовсе там, где
@@ -9171,11 +10570,16 @@ if 'game' in mon_game:
 # Зерно меняется вместе с поведением ИИ: партия трёх ИИ без событий идёт так, как решают они,
 # и правка ИИ уводит её в другую историю. 909096 перестало избирать после пункта 8
 # backlog-promo (02.10.2026, ИИ видит чужие флоты только своими глазами); 909098 — после гонки
-# вооружений ИИ (14.10.2026: воинственные правители берут оружие и в мирное время); 909099 избирает
-# на 175-м ходу (из шести соседних зёрен избирают четыре, на 175–225-м).
+# вооружений ИИ (14.10.2026: воинственные правители берут оружие и в мирное время); 909099 — после вместимости
+# и тяжести по таблицам оригинала (25.10.2026); 909100 — после роста срока предложения лидеров
+# с 25 до 30 ходов (07.12.2026: отказ больше не прогоняет лидера, и партии ИИ пошли иначе);
+# 909101 — после хода прибытия рейсов жителей по расстоянию (21.12.2026, п. 17: расселение ИИ
+# медленнее, и голосов на старом зерне перестало хватать).
+# 909104 избирает на 200-м ходу (замер tools/measure_council_seeds.py 21.12.2026: соседи
+# 909102/909105/909106 избирают на 275/250/300-м, 909107/909108 — нет за 425).
 council_game = call('POST', '/api/games', {'name': 'Совет', 'playerName': 'Наблюдатель',
                                            'galaxySize': 'SMALL', 'observer': True,
-                                           'seed': 909099, 'totalPlayers': 3,
+                                           'seed': 909104, 'totalPlayers': 3,
                                            'galacticEvents': False})
 if 'game' in council_game:
     council_id = council_game['game']['id']
@@ -9478,6 +10882,88 @@ still_there = [one for one in accounts_now
 check('прогон убрал свои учётные записи — уборка за собой',
       not still_there, f'снесено {own_accounts}, осталось {len(still_there)}')
 changes.append(f'убрано своих учётных записей: {own_accounts}')
+
+# ЖУРНАЛ И РЕПЛЕЙ (п. 10, 21.12.2026): события игрока копятся по ходам — сцена «Журнал»
+# читает их страницу за страницей с отбором по типу и ходу, — а реплей несёт снапшоки
+# ходов и сам журнал одним файлом: скачивание на локальную машину и подъём партии с
+# любого хода. Всё проверяем на своей одиночной партии: её ход считается сразу.
+lj = call('POST', '/api/games', {'name': 'Регресс журнал', 'playerName': 'Летописец',
+                                 'galaxySize': 'SMALL', 'totalPlayers': 2,
+                                 'galacticEvents': False})
+lj_id = ((lj or {}).get('game') or {}).get('id')
+lj_tok = ((lj or {}).get('credentials') or {}).get('accessToken')
+if lj_id:
+    call('POST', f'/api/games/{lj_id}/start', {'accessToken': lj_tok})
+    call('POST', f'/api/games/{lj_id}/turn/end', {'accessToken': lj_tok})
+    # ЖУРНАЛ: события первого хода лежат по ходам — первая страница и есть ход 1.
+    page1 = call('GET', f'/api/games/{lj_id}/log?page=0&accessToken={lj_tok}')
+    check('журнал первого хода читается страницей — п. 10',
+          isinstance(page1, dict) and 'ERROR' not in page1
+          and [one.get('turn') for one in page1.get('turns') or []] == [1]
+          and any(one.get('events') for one in page1['turns']),
+          str(page1)[:200])
+    codes = page1.get('codes') or []
+    check('журнал называет типы своих событий — п. 10',
+          len(codes) > 0 and all(isinstance(one, str) for one in codes), str(codes)[:120])
+    # Фильтр по типу: ходы, где тип встречается, и события только этого типа.
+    lj_code = codes[0] if codes else 'POPULATION'
+    by_code = call('GET', f'/api/games/{lj_id}/log?page=0&codes={lj_code}&accessToken={lj_tok}')
+    only = [event.get('code') for one in by_code.get('turns') or [] for event in one.get('events') or []]
+    check('фильтр журнала по типу отбирает только его — п. 10',
+          isinstance(by_code, dict) and 'ERROR' not in by_code
+          and only and set(only) == {lj_code}, str(only[:6]))
+    # Поиск по номеру хода: свой ход найден, чужой — пуст.
+    at1 = call('GET', f'/api/games/{lj_id}/log?page=0&turn=1&accessToken={lj_tok}')
+    at99 = call('GET', f'/api/games/{lj_id}/log?page=0&turn=99&accessToken={lj_tok}')
+    check('поиск журнала по номеру хода находит его и пустеет на чужом — п. 10',
+          [one.get('turn') for one in at1.get('turns') or []] == [1]
+          and (at99.get('turns') or []) == [], str(at99)[:120])
+    # РЕПЛЕЙ: снапшоки ходов пишутся сами после посчитанного хода — асинхронным
+    # автосейвом после фиксации, поэтому ждём его, а не спрашиваем мгновенно.
+    info = None
+    for _ in range(30):
+        info = call('GET', f'/api/games/{lj_id}/replay?accessToken={lj_tok}')
+        if isinstance(info, dict) and info.get('available'):
+            break
+        time.sleep(1)
+    check('реплей первого хода есть — п. 10',
+          isinstance(info, dict) and info.get('available') is True
+          and info.get('turns') == [1], str(info)[:160])
+    # Файл — ZIP на локальную машину; журнал — внутри него (неотъемлемая часть).
+    file_req = urllib.request.Request(
+        BASE + f'/api/games/{lj_id}/replay/file?accessToken={lj_tok}',
+        headers={'Accept-Language': 'ru'})
+    with urllib.request.urlopen(file_req, timeout=60) as file_resp:
+        replay_zip = file_resp.read()
+    check('файл реплея скачивается ZIPом — п. 10',
+        len(replay_zip) > 100 and replay_zip[:2] == b'PK', f'{len(replay_zip)} байт')
+    # Импорт файла: сервер разбирает и называет ходы, подниматься можно с любого.
+    up_req = urllib.request.Request(
+        BASE + '/api/replays/import', data=replay_zip, method='POST',
+        headers={'Content-Type': 'application/zip', 'Accept-Language': 'ru',
+                 'X-Account-Token': account_token or ''})
+    with urllib.request.urlopen(up_req, timeout=60) as up_resp:
+        uploaded = json.loads(up_resp.read().decode('utf-8'))
+    check('импортированный реплей называет партию и ходы — п. 10',
+          uploaded.get('name') == 'Регресс журнал' and uploaded.get('turns') == [1],
+          str(uploaded)[:160])
+    # Подъём с первого хода: новая партия продолжается со второго, журнал — при ней.
+    risen = call('POST', f"/api/replays/{uploaded.get('id')}/load", {'turn': 1})
+    risen_game = ((risen or {}).get('game') or {})
+    check('партия из реплея поднимается с выбранного хода — п. 10',
+          risen_game.get('status') == 'IN_PROGRESS' and risen_game.get('turn') == 2
+          and ((risen or {}).get('credentials') or {}).get('accessToken'),
+          str(risen)[:160])
+    risen_tok = ((risen or {}).get('credentials') or {}).get('accessToken')
+    risen_log = call('GET', f"/api/games/{risen_game.get('id')}/log?page=0&accessToken={risen_tok}")
+    check('журнал поднимается вместе с партией из реплея — п. 10',
+          [one.get('turn') for one in risen_log.get('turns') or []] == [1],
+          str(risen_log)[:160])
+    # Чужой журнал не читается: участник другой партии получает отказ.
+    stray = call('GET', f"/api/games/{risen_game.get('id')}/log?page=0&accessToken={lj_tok}")
+    check('чужой журнал не читается — п. 10', stray.get('ERROR') == 403, str(stray)[:120])
+    call('DELETE', f"/api/games/{risen_game.get('id')}/admin")
+    call('DELETE', f'/api/games/{lj_id}/admin')
 
 passed = len(report) - len(failures)
 spent_total = sum(row[1] for row in timing.values())

@@ -1,6 +1,7 @@
 package com.sddnw.server.service;
 
 import com.sddnw.server.domain.entity.history.BuildTemplateEntity;
+import com.sddnw.server.domain.enums.ColonyAcquisition;
 import com.sddnw.server.dto.BuildTemplateDto;
 import com.sddnw.server.dto.SaveBuildTemplateRequest;
 import com.sddnw.server.repository.history.BuildTemplateRepository;
@@ -12,7 +13,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.OffsetDateTime;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -63,6 +66,19 @@ public class BuildTemplateService {
         template.setTier(request.tier());
         template.setProjectCodes(request.projects() == null ? List.of() : request.projects());
         template.setUpdatedAt(OffsetDateTime.now());
+        if (request.defaultFor() != null) {
+            List<String> kinds = request.defaultFor().stream()
+                    .filter(kind -> Arrays.stream(ColonyAcquisition.values()).anyMatch(one -> one.name().equals(kind)))
+                    .distinct()
+                    .toList();
+            template.setDefaultFor(kinds);
+            // Случай — у одного шаблона записи: отданный этому, он уходит у прочих (21.10.2026).
+            repository.findAllByAccountIdOrderByTierAscNameAsc(accountId).stream()
+                    .filter(other -> !other.getId().equals(template.getId()))
+                    .filter(other -> other.getDefaultFor().stream().anyMatch(kinds::contains))
+                    .forEach(other -> other.setDefaultFor(other.getDefaultFor().stream()
+                            .filter(kind -> !kinds.contains(kind)).toList()));
+        }
         BuildTemplateEntity saved = repository.saveAndFlush(template);
         log.info("Шаблон стройки «{}» (стадия {}) сохранён: {} проектов",
                 saved.getName(), saved.getTier(), saved.getProjectCodes().size());
@@ -73,6 +89,18 @@ public class BuildTemplateService {
     public void delete(UUID accountId, UUID templateId) {
         repository.delete(own(accountId, templateId));
         log.info("Шаблон стройки {} удалён", templateId);
+    }
+
+    /**
+     * Порядок стройки по умолчанию для новой колонии этого рода — 21.10.2026: коды проектов шаблона,
+     * отмеченного для этого случая; пусто — игрок такого не заводил.
+     */
+    @Transactional(transactionManager = "historyTransactionManager", readOnly = true)
+    public Optional<List<String>> defaultFor(UUID accountId, ColonyAcquisition kind) {
+        return repository.findAllByAccountIdOrderByTierAscNameAsc(accountId).stream()
+                .filter(template -> template.getDefaultFor().contains(kind.name()))
+                .findFirst()
+                .map(BuildTemplateEntity::getProjectCodes);
     }
 
     /** Шаблоны удалённой записи: без хозяина они никому не нужны. */
@@ -92,6 +120,6 @@ public class BuildTemplateService {
 
     private BuildTemplateDto toDto(BuildTemplateEntity template) {
         return new BuildTemplateDto(template.getId(), template.getName(), template.getTier(),
-                template.getProjectCodes());
+                template.getProjectCodes(), template.getDefaultFor());
     }
 }

@@ -75,6 +75,20 @@ public interface GameRepository extends JpaRepository<GameEntity, UUID> {
     Optional<GameEntity> findByIdWithPlayers(UUID id);
 
     /**
+     * Завершённые партии с ещё живым журналом, чей срок хранения вышел (п. 10): уборка
+     * журнала ходит по этому списку. Подзапрос отсекает старые партии, журнала у которых
+     * давно нет, — чтобы не гонять пустые удаления по всей истории партий.
+     */
+    @Query("""
+            select g.id from GameEntity g
+            where g.status = com.sddnw.server.domain.enums.GameStatus.FINISHED
+            and g.finishedAt < :cutoff
+            and g.id in (select distinct log.gameId from PlayerLogEntity log)
+            """)
+    List<UUID> findFinishedWithLogBefore(@org.springframework.data.repository.query.Param("cutoff")
+                                         java.time.OffsetDateTime cutoff);
+
+    /**
      * Партия под замком на запись — для конца хода (п. 11.1).
      * <p>
      * Ход пересчитывает всю галактику партии, и делать это одновременно нельзя: без

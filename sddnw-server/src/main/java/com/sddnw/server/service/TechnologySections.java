@@ -71,7 +71,8 @@ public class TechnologySections {
                     TechnologySection section =
                             sections.getOrDefault(option.code(), TechnologySection.GENERAL);
                     return new ResearchOptionDto(option.code(), option.name(), option.description(),
-                            option.recommended(), section.name(), messages.label(section));
+                            option.recommended(), section.name(), messages.label(section),
+                            option.replaces());
                 })
                 .toList();
         return new ResearchLevelDto(level.order(), level.name(), level.cost(),

@@ -160,3 +160,18 @@ const RESEARCH_EVENT = 'RESEARCH';
 export function showsRecommendation(research: PlayerResearch, level: ResearchLevel, option: ResearchOption): boolean {
   return option.recommended && level.options.length > 1 && !givesWholeLevel(research, level);
 }
+
+/**
+ * Строки уровня, которые видит ЭТА империя, — 27.12.2026, как в MOO II.
+ *
+ * У «Развитого правления» чужие апгрейды строя в список не попадают («лишних пунктов
+ * быть не должно»): у апгрейда стоит код заменяемого строя (`replaces`), и империи
+ * светит только свой. Сервер такого и не примет, и не выдаст — ни игроку, ни ИИ, ни
+ * подарком находки, — здесь фильтр для глаз, чтобы не предлагать невозможное.
+ *
+ * Прежде чем у опции есть `replaces`, фильтр пропускает всё — уровни без апгрейдов
+ * он не меняет вовсе.
+ */
+export function visibleOptions(research: PlayerResearch, level: ResearchLevel): ResearchOption[] {
+  return level.options.filter((option) => !option.replaces || option.replaces === research.governmentCode);
+}

@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { gameApi } from '../../api/client';
 import type { Planet } from '../../api/types';
 import { selectSelf, useGameStore } from '../../state/gameStore';
+import { FREIGHTERS_PER_COLONIST, foodFreightersNeeded } from './colonyRules';
 import { useModalEscape } from '../useModalEscape';
+import { useWindowDrag } from '../useWindowDrag';
 import { tf, useT } from '../../i18n';
 import { Figure } from '../Figure';
 import { figureLabelClass } from '../accent';
@@ -22,8 +24,26 @@ import { ActionError } from '../feedback/ActionError';
  * новую планету — когда ход посчитается.
  *
  * Колонию нельзя оставить без населения — последнего жителя увезти не дадут.
+ *
+ * **Сцена системы приводит сюда перетаскиванием** (п. 8, 21.12.2026): зажатая своя колония
+ * тащится по схеме до другой своей колонии — и окно открывается с уже выбранной целью
+ * (`presetTargetId`), игроку остаётся назвать число жителей. Тарифы не менялись и здесь:
+ * как в MOO II, внутри системы жители идут сразу и без грузовиков.
  */
-export function TransferDialog({ from, onClose }: { from: Planet; onClose: () => void }) {
+export function TransferDialog({
+  from,
+  presetTargetId,
+  onClose,
+}: {
+  from: Planet;
+  /**
+   * Цель, выбранная до окна перетаскиванием на схеме системы (п. 8): игрок уже указал её
+   * мышью, и выбирать заново то же самое — лишний щелчок. Пусто — как прежде, цель
+   * выбирает список.
+   */
+  presetTargetId?: string;
+  onClose: () => void;
+}) {
   const game = useGameStore((state) => state.game);
   const credentials = useGameStore((state) => state.credentials);
   const map = useGameStore((state) => state.map);
@@ -32,15 +52,29 @@ export function TransferDialog({ from, onClose }: { from: Planet; onClose: () =>
   const setLobby = useGameStore((state) => state.setLobby);
   const setMap = useGameStore((state) => state.setMap);
 
-  const [target, setTarget] = useState('');
+  // Цель из перетаскивания стоит в списке на общих правах: проверить её можно сразу, а
+  // передумать — выбрать любую другую в том же списке.
+  const [target, setTarget] = useState(presetTargetId ?? '');
   const [count, setCount] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useModalEscape(true, onClose);
+  // Окно тащится за заголовок (21.12.2026, просьба хозяина проекта): схема с планетами
+  // остаётся видна под ним.
+  const drag = useWindowDrag();
   const { t } = useT();
 
-  const free = Math.max(0, (self?.freighters ?? 0) - (self?.freightersReserved ?? 0));
+  /*
+    Свободные грузовики — те же, что разрешит сервер (п. 18, 21.12.2026): из всех
+    вычитаются занятые рейсами и РЕЗЕРВ ПОДВОЗА еды голодающим — сервер его больше не
+    отдаёт пассажирам, и окно обещает ровно столько, сколько можно отправить без отказа.
+  */
+  const free = Math.max(0, (self?.freighters ?? 0) - (self?.freightersReserved ?? 0)
+    - foodFreightersNeeded((map?.systems ?? [])
+      .flatMap((system) => system.planets)
+      .filter((planet) => planet.colony && planet.ownerPlayerId === self?.id)
+      .map((planet) => planet.colony!)));
   const maxByPopulation = Math.max(0, from.population - 1);
 
   // Свои колонии, кроме этой: везти жителей можно только к себе.
@@ -58,7 +92,10 @@ export function TransferDialog({ from, onClose }: { from: Planet; onClose: () =>
   // сразу (`transfer.noRoom`) — тем же правилом, что у переноса щелчками в списке колоний
   // (`ColoniesScreen.tripRefusal`). Прежде окно этого не знало и доводило до отказа (пункт 76).
   const room = chosen ? Math.max(0, (chosen.planet.colony?.maxPopulation ?? 0) - chosen.planet.population) : 0;
-  const limit = sameSystem ? Math.min(maxByPopulation, room) : Math.min(maxByPopulation, free);
+  // Между системами житель занимает пять грузовиков — правило MOO II (21.10.2026).
+  const limit = sameSystem
+    ? Math.min(maxByPopulation, room)
+    : Math.min(maxByPopulation, Math.floor(free / FREIGHTERS_PER_COLONIST));
 
   const send = () => {
     if (!game || !credentials || !target || count <= 0) {
@@ -75,10 +112,17 @@ export function TransferDialog({ from, onClose }: { from: Planet; onClose: () =>
           // берём свежей, иначе колония назначения осталась бы с прежним населением.
           setMap(await gameApi.getMap(game.id, credentials.accessToken));
         } else {
-          // Рейс занял грузовики — это видно в правой панели, а состав игроков клиент
-          // сам не пересчитывает: забираем его свежим у сервера.
-          const details = await gameApi.getGame(game.id);
+          /*
+            Рейс занял грузовики подвоза, и прирост на колониях уже другой — голод виден
+            сразу, а не только в итогах хода (п. 6, 21.12.2026). Грузовики — состояние
+            игрока, и их берём составом партии, а приросты — картой.
+          */
+          const [details, freshMap] = await Promise.all([
+            gameApi.getGame(game.id),
+            gameApi.getMap(game.id, credentials.accessToken),
+          ]);
           setLobby(details.game, details.players);
+          setMap(freshMap);
         }
         onClose();
       })
@@ -88,8 +132,14 @@ export function TransferDialog({ from, onClose }: { from: Planet; onClose: () =>
 
   return (
     <div className="absolute inset-0 z-50 flex items-center justify-center bg-space-950/90 p-6">
-      <div className="panel flex w-full max-w-lg flex-col">
-        <h2 className="border-b border-space-700 pb-2 text-sm uppercase tracking-[0.3em] text-ink-bright">
+      <div
+        className="panel flex w-full max-w-lg flex-col"
+        style={{ transform: `translate(${drag.offset.x}px, ${drag.offset.y}px)` }}
+      >
+        <h2
+          className={`border-b border-space-700 pb-2 text-sm uppercase tracking-[0.3em] text-ink-bright touch-none select-none ${drag.dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+          onPointerDown={drag.onHeaderPointerDown}
+        >
           {t('transfer.title', { name: from.name })}
         </h2>
 
@@ -144,7 +194,7 @@ export function TransferDialog({ from, onClose }: { from: Planet; onClose: () =>
                 }
               />
               <span className={figureLabelClass('note')}>
-                {sameSystem ? t('transfer.noFreightersNeeded') : tf('transfer.takesFreighters', { n: <Figure accent="note">{count}</Figure> })}{t('transfer.upTo')}{' '}
+                {sameSystem ? t('transfer.noFreightersNeeded') : tf('transfer.takesFreighters', { n: <Figure accent="note">{count * FREIGHTERS_PER_COLONIST}</Figure> })}{t('transfer.upTo')}{' '}
                 <Figure accent="note">{limit}</Figure>
                 {limit === maxByPopulation ? '' : t('transfer.noMoreFreighters')}
               </span>

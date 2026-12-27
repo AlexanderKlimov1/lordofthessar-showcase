@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { FleetGroup } from '../../api/types';
+import type { FleetGroup, FleetShip } from '../../api/types';
 import { gameEvents, type ScreenCourse } from '../../events/gameEvents';
 import { selectSelf, useGameStore } from '../../state/gameStore';
 import { CELL, shipSize } from '../battle/battleVisuals';
@@ -14,6 +14,7 @@ import { Figure } from '../Figure';
 import { figureLabelClass } from '../accent';
 import { ActionError } from '../feedback/ActionError';
 import { FleetName } from './FleetName';
+import { ShipCardDialog } from './ShipCardDialog';
 import { fleetReach } from './fleetShips';
 
 /**
@@ -73,6 +74,9 @@ export function FleetInFlightWindow({ fleet, course, onClose, onColonize }: {
   const canRedirect = useGameStore((state) =>
     (state.fleet?.fleets.find((group) => group.id === fleet.id) ?? fleet).orderable
     ?? state.fleet?.canRedirect ?? false);
+  // Полёт отдан на этом ходу и ещё не начался — его можно отменить (22.10.2026, `cancelable`).
+  const cancelable = useGameStore((state) =>
+    (state.fleet?.fleets.find((group) => group.id === fleet.id) ?? fleet).cancelable ?? false);
   const researchTree = useGameStore((state) => state.researchTree);
   const setTargetingFleet = useGameStore((state) => state.setTargetingFleet);
   /*
@@ -99,6 +103,7 @@ export function FleetInFlightWindow({ fleet, course, onClose, onColonize }: {
   const [sending, setSending] = useState(false);
   const [exploreBusy, setExploreBusy] = useState(false);
   const [exploreError, setExploreError] = useState<string | null>(null);
+  const [cardShip, setCardShip] = useState<FleetShip | null>(null);
   /*
     «Разведывать самим» — backlog-promo, пункт 24: разведчики, долетев, стояли без дела, и
     новичок не возвращался к ним по пять ходов. Разведывают боевые корабли: из смешанного
@@ -154,6 +159,35 @@ export function FleetInFlightWindow({ fleet, course, onClose, onColonize }: {
   }, [course]);
   // Сдвинутая карта возвращается, когда окно закрыто, — сколько бы раз её ни сдвигали.
   useEffect(() => () => gameEvents.emit('map:shift-back', undefined), []);
+
+  /*
+    Окно перетаскивают за плашку названия, как в оригинале (21.10.2026, решение хозяина проекта):
+    угол, выбранный `placeWindow`, хорош для пути флота, но может закрыть звезду, на которую
+    хотят указать. Перетащенное место держится, пока окно открыто, и перебивает выбранный угол.
+  */
+  const [dragged, setDragged] = useState<{ left: number; top: number } | null>(null);
+  useEffect(() => setDragged(null), [fleet.id]);
+  const startDrag = (event: React.PointerEvent<HTMLElement>) => {
+    const panel = panelRef.current;
+    const parent = panel?.offsetParent as HTMLElement | null;
+    if (!panel || !parent || event.button !== 0) {
+      return;
+    }
+    event.preventDefault();
+    const from = { x: event.clientX, y: event.clientY, left: panel.offsetLeft, top: panel.offsetTop };
+    const maxLeft = Math.max(0, parent.clientWidth - panel.offsetWidth);
+    const maxTop = Math.max(0, parent.clientHeight - panel.offsetHeight);
+    const move = (moved: PointerEvent) => setDragged({
+      left: Math.min(maxLeft, Math.max(0, from.left + moved.clientX - from.x)),
+      top: Math.min(maxTop, Math.max(0, from.top + moved.clientY - from.y)),
+    });
+    const stop = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', stop);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', stop);
+  };
 
   const slots = shipSlots(fleet);
   // Все ячейки на виду (сетка прокручивается): снять с отправки можно только видимый корабль.
@@ -234,7 +268,7 @@ export function FleetInFlightWindow({ fleet, course, onClose, onColonize }: {
     <div
       ref={panelRef}
       className="panel absolute left-3 top-3 z-30 flex w-[min(21rem,calc(100%-1.5rem))] flex-col gap-2 p-3 text-11"
-      style={place ?? undefined}
+      style={dragged ?? place ?? undefined}
     >
       {/*
         Плашка названия — «Human Fleet» оригинала: флот назван расой, своих имён у флотов нет.
@@ -242,8 +276,10 @@ export function FleetInFlightWindow({ fleet, course, onClose, onColonize }: {
         поэтому и здесь плашка и строка состояния — цветом своей империи.
       */}
       <h2
-        className="border border-space-600 bg-space-800 py-1 text-center text-14 tracking-[0.15em]"
+        className="cursor-move touch-none select-none border border-space-600 bg-space-800 py-1 text-center text-14 tracking-[0.15em]"
         style={{ color: self?.color }}
+        title={t('fleetFlight.drag')}
+        onPointerDown={startDrag}
       >
         {/* Имя флота, данное игроком (пункт 141), стоит на месте «флота расы». */}
         {fleet.name ?? t('fleetFlight.title', { race: self?.raceName ?? self?.name ?? '' })}
@@ -251,32 +287,44 @@ export function FleetInFlightWindow({ fleet, course, onClose, onColonize }: {
       <FleetName fleet={fleet} />
 
       <div className="grid max-h-[18rem] grid-cols-3 gap-1 overflow-y-auto border border-space-700 bg-space-950 p-1">
+        {/*
+          Подсказка — класс корабля и название проекта, щелчок — карточка корабля окном (05.11.2026, решение хозяина
+          проекта). Отбор в отправку переехал в квадратик в углу ячейки: щелчок по кораблю теперь открывает карточку.
+        */}
         {shown.map((slot) => (
-          <button
-            type="button"
-            key={slot.key}
-            disabled={flying}
-            aria-pressed={picked(slot.key)}
-            title={`${slot.ship.designName}${slot.ship.hullName ? ` · ${slot.ship.hullName}` : ''}${
-              flying ? '' : ' — ' + t(picked(slot.key) ? 'fleetFlight.slot.unpick' : 'fleetFlight.slot.pick')}`}
-            onClick={() => toggle(slot.key)}
-            className={`relative flex aspect-square items-center justify-center border disabled:cursor-default ${
-              picked(slot.key) ? 'border-accent bg-space-800' : 'border-space-700 bg-space-900/60 opacity-50'
-            }`}
-          >
-            {/* Отбор — не только цветом (пункт 173): у отобранной ячейки галочка в углу. */}
-            {picked(slot.key) && !flying ? (
-              <span aria-hidden className="absolute right-0.5 top-0 text-accent">✓</span>
-            ) : null}
-            {/* Силуэт корпуса того же размера, что в сетке экрана флота и на поле боя. */}
-            <svg aria-hidden="true" viewBox="-50 -50 100 100"
-                 style={{ width: `${(shipSize(slot.ship.hullSize ?? 1) / CELL) * 100}%`,
-                          height: `${(shipSize(slot.ship.hullSize ?? 1) / CELL) * 100}%` }}>
-              <defs><ShipDefs /></defs>
-              <ShipSprite hullCode={slot.ship.hullCode} hullSize={slot.ship.hullSize ?? 1} role={slot.ship.role}
-                          color={isCombat(slot.ship) ? '#7dd3fc' : '#94a3b8'} cx={0} cy={0} size={100} />
-            </svg>
-          </button>
+          <div key={slot.key} className="relative aspect-square">
+            <button
+              type="button"
+              title={`${slot.ship.hullName ?? t('shipCard.unknownHull')} · ${slot.ship.designName} — ${t('fleetFlight.slot.card')}`}
+              onClick={() => setCardShip(slot.ship)}
+              className={`flex h-full w-full items-center justify-center border ${
+                picked(slot.key) ? 'border-accent bg-space-800' : 'border-space-700 bg-space-900/60 opacity-50'
+              }`}
+            >
+              {/* Силуэт корпуса того же размера, что в сетке экрана флота и на поле боя. */}
+              <svg aria-hidden="true" viewBox="-50 -50 100 100"
+                   style={{ width: `${(shipSize(slot.ship.hullSize ?? 1) / CELL) * 100}%`,
+                            height: `${(shipSize(slot.ship.hullSize ?? 1) / CELL) * 100}%` }}>
+                <defs><ShipDefs /></defs>
+                <ShipSprite hullCode={slot.ship.hullCode} hullSize={slot.ship.hullSize ?? 1} role={slot.ship.role}
+                            color={isCombat(slot.ship) ? '#7dd3fc' : '#94a3b8'} cx={0} cy={0} size={100} />
+              </svg>
+            </button>
+            {/* Отбор — не только цветом (пункт 173): у отобранной ячейки галочка в квадратике. */}
+            {flying ? null : (
+              <button
+                type="button"
+                aria-pressed={picked(slot.key)}
+                title={t(picked(slot.key) ? 'fleetFlight.slot.unpick' : 'fleetFlight.slot.pick')}
+                onClick={() => toggle(slot.key)}
+                className={`absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center border text-11 leading-none ${
+                  picked(slot.key) ? 'border-accent bg-space-900 text-accent' : 'border-space-600 bg-space-950 text-ink-faint'
+                }`}
+              >
+                {picked(slot.key) ? '✓' : ''}
+              </button>
+            )}
+          </div>
         ))}
         {Array.from({ length: cells - shown.length }).map((_, index) => (
           <div key={`empty-${index}`} className="aspect-square border border-space-800/70" />
@@ -386,7 +434,22 @@ export function FleetInFlightWindow({ fleet, course, onClose, onColonize }: {
           {tf('fleetFlight.pickTarget', { n: <Figure accent="note">{rangeParsecs}</Figure> })}
         </p>
       ) : null}
-      {!flying || canRedirect ? null : (
+      {/*
+        Полёт, отданный на этом ходу, отменяют всегда (22.10.2026): флот ещё у звезды вылета. Цель ему
+        тоже меняют свободно (23.10.2026), а кнопка отмены — короткий путь «остаться дома».
+      */}
+      {flying && cancelable ? (
+        <>
+          <button
+            type="button"
+            disabled={sending}
+            className="border border-space-600 bg-space-800 py-1 uppercase tracking-[0.2em] text-ink hover:border-accent hover:text-accent disabled:opacity-50"
+            onClick={() => setFleetOrder({ fleetId: fleet.id, targetSystemId: fleet.starSystemId })}
+          >
+            {t('fleetFlight.cancel', { system: fleet.systemName })}
+          </button>
+        </>
+      ) : !flying || canRedirect ? null : (
         <p className="text-center text-ink-faint">{t('fleetFlight.noRedirect', { tech: redirectTech })}</p>
       )}
 
@@ -397,6 +460,7 @@ export function FleetInFlightWindow({ fleet, course, onClose, onColonize }: {
       >
         {t('common.close')}
       </button>
+      {cardShip ? <ShipCardDialog ship={cardShip} fleet={fleet} onClose={() => setCardShip(null)} /> : null}
     </div>
   );
 }

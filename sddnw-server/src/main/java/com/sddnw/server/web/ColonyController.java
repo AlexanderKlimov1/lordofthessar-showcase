@@ -109,6 +109,17 @@ public class ColonyController {
      * <p>
      * Признаки переключаются по одному: пустое поле значит «оставить как было».
      */
+    /**
+     * Жители колонии — минимум еды и грязи (22.10.2026): фермеров ровно на прокорм, рабочих, пока грязь не
+     * растёт, остальные учёные. Одно нажатие, а не режим: колония дальше живёт расстановкой игрока.
+     */
+    @PostMapping("/jobs/minimal")
+    public PlanetDto minimalJobs(@PathVariable UUID gameId,
+                                 @PathVariable UUID planetId,
+                                 @AccessToken String accessToken) {
+        return planetService.minimalJobs(gameId, planetId, accessToken);
+    }
+
     @PostMapping("/build-mode")
     public PlanetDto setBuildMode(@PathVariable UUID gameId,
                                   @PathVariable UUID planetId,

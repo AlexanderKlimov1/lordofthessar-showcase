@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Неприкосновенный администратор — 20.10.2026, решение хозяина проекта.
+
+        Запись администратора не удаляет никто: ни модератор, ни сам администратор, ни запрос мимо игры. Сервер
+        отказывает сам (AccountService), а база страхует его триггером — удаление строки с ролью ADMIN и снятие
+        этой роли падают отказом. Прежний путь «забыли пароль — удалите запись, следующий запуск заведёт новую»
+        закрыт: новый пароль администратору выдаёт ТОЛЬКО миграция, выставляющая password_renew (образец —
+        ниже; сама эта миграция отметку НЕ ставит, и действующий пароль остаётся прежним). Сервер при старте видит отметку, заводит случайный пароль, гасит пропуска администратора,
+        снимает отметку и шлёт пароль письмом на адреса sddnw.auth.admin-mails.
+
+        Следующий сброс — НОВЫЙ набор со своим id (Liquibase исполняет набор один раз):
+            <changeSet id="NNN-01-admin-password-renew" author="sddnw">
+                <update tableName="account">
+                    <column name="password_renew" valueBoolean="true"/>
+                    <where>role = 'ADMIN'</where>
+                </update>
+            </changeSet>
+    -->
+    <changeSet id="152-01-account-password-renew" author="sddnw">
+        <addColumn tableName="account">
+            <column name="password_renew" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+        </addColumn>
+    </changeSet>
+
+    <changeSet id="152-02-admin-undeletable" author="sddnw" dbms="postgresql">
+        <sql splitStatements="false"><![CDATA[
+            CREATE OR REPLACE FUNCTION account_admin_guard() RETURNS trigger AS $$
+            BEGIN
+                IF TG_OP = 'DELETE' AND OLD.role = 'ADMIN' THEN
+                    RAISE EXCEPTION 'administrator account cannot be deleted';
+                END IF;
+                IF TG_OP = 'UPDATE' AND OLD.role = 'ADMIN' AND NEW.role <> 'ADMIN' THEN
+                    RAISE EXCEPTION 'administrator role cannot be removed';
+                END IF;
+                IF TG_OP = 'DELETE' THEN
+                    RETURN OLD;
+                END IF;
+                RETURN NEW;
+            END;
+            $$ LANGUAGE plpgsql;
+
+            CREATE TRIGGER account_admin_guard
+                BEFORE DELETE OR UPDATE OF role ON account
+                FOR EACH ROW EXECUTE FUNCTION account_admin_guard();
+        ]]></sql>
+        <rollback>
+            DROP TRIGGER IF EXISTS account_admin_guard ON account;
+            DROP FUNCTION IF EXISTS account_admin_guard();
+        </rollback>
+    </changeSet>
+
+</databaseChangeLog>

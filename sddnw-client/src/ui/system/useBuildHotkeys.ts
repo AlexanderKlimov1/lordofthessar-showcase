@@ -88,3 +88,46 @@ export function useBuildHotkeys({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [active, onRepeat, onDelete, onTop, onStep, onShift]);
 }
+
+/** Что ставят наверх очереди клавиши H, F и S — коды проектов сервера. */
+export type QuickBuild = 'HOUSING' | 'FREIGHTER' | 'SPY';
+
+/** Клавиша → проект: место по раскладке US и буква на обеих раскладках (русская — р, а, ы). */
+const QUICK_KEYS: { code: string; keys: string[]; project: QuickBuild }[] = [
+  { code: 'KeyH', keys: ['h', 'р'], project: 'HOUSING' },
+  { code: 'KeyF', keys: ['f', 'а'], project: 'FREIGHTER' },
+  { code: 'KeyS', keys: ['s', 'ы'], project: 'SPY' },
+];
+
+/**
+ * Быстрая стройка — 21.10.2026, решение хозяина проекта: **H** — дома, **F** — грузовой флот,
+ * **S** — шпион встают НАВЕРХ очереди колонии (на экране колонии) или отмеченных колоний (в списке
+ * колоний). Правила клавиш — те же, что у {@link useBuildHotkeys}: место и буква разом, модификатор
+ * не наш, поле ввода забирает буквы, удержание — не второе нажатие. Клавиши карты (F — флот) в это
+ * время молчат сами: экран колонии модальный, а карта слушает только при закрытых окнах.
+ */
+export function useQuickBuildHotkeys(active: boolean, onQuick: (project: QuickBuild) => void) {
+  useEffect(() => {
+    if (!active) {
+      return undefined;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      const hit = QUICK_KEYS.find((one) => event.code === one.code || one.keys.includes(key));
+      if (hit) {
+        event.preventDefault();
+        onQuick(hit.project);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [active, onQuick]);
+}

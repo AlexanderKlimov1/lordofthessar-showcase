@@ -24,9 +24,14 @@ public record QueueProjectsRequest(
         @NotEmpty
         List<UUID> planetIds,
 
-        @NotBlank
         String projectCode,
 
-        Boolean top
+        Boolean top,
+
+        /**
+         * Несколько проектов по порядку — очередь окна стройки набора колоний (20.10.2026); пусто — один
+         * {@code projectCode}.
+         */
+        List<String> projectCodes
 ) {
 }

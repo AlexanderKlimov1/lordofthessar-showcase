@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Тестовая партия администратора (25.10.2026, решение хозяина проекта): сверка формул производства и населения с
+        оригиналом. Признак партии: при старте родная система переписывается под сверку (GameService.testHomeSystem) —
+        кроме родного мира в ней средний бесплодный мир (без еды) и средняя Гайя, обе со средними недрами. Пусто —
+        обычная партия.
+    -->
+    <changeSet id="162-01-game-test-system" author="sddnw">
+        <addColumn tableName="game">
+            <column name="test_system" type="BOOLEAN"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

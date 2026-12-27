@@ -31,7 +31,7 @@ export function ResearchAdviceLine({ advice, onTake, busy }: {
       {research.chosen ? (
         <span className="ml-2 text-good">✓ {t('advisor.chosen')}</span>
       ) : (
-        <button type="button" className="link ml-2 text-accent" disabled={busy}
+        <button type="button" className="link ml-2 text-accent" disabled={busy} data-tutorial="research-advice"
                 onClick={() => onTake(research.categoryCode, research.optionCode)}>
           ▸ {t('advisor.take')}
         </button>

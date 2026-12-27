@@ -150,10 +150,46 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiErrorDto> handleValidation(MethodArgumentNotValidException exception) {
         List<String> details = exception.getBindingResult().getFieldErrors().stream()
-                .map(error -> error.getField() + ": " + error.getDefaultMessage())
+                .map(error -> {
+                    jakarta.validation.ConstraintViolation<?> violation = error.contains(jakarta.validation.ConstraintViolation.class)
+                            ? error.unwrap(jakarta.validation.ConstraintViolation.class) : null;
+                    return describe(error.getField(), error.getCode(),
+                            violation == null ? java.util.Map.of() : violation.getConstraintDescriptor().getAttributes());
+                })
                 .toList();
         log.warn("Запрос не прошёл валидацию: {}", details);
-        return build(HttpStatus.BAD_REQUEST, messages.get("error.validation"), details);
+        return build(HttpStatus.BAD_REQUEST, details.isEmpty() ? messages.get("error.validation") : details.get(0), details);
+    }
+
+    /**
+     * Понятная строка вместо «Запрос не прошёл валидацию» (26.10.2026, ошибка, найденная хозяином проекта: игрок с
+     * коротким паролем при регистрации видел только «Request validation failed»). Поле называется словами
+     * ({@code validation.field.*}, иначе своим именем), правило — тоже, с границами из самого ограничения: «Пароль — не
+     * короче 8 символов». Первая такая строка становится сообщением ответа — её и показывает клиент.
+     */
+    String describe(String field, String code, java.util.Map<String, Object> attributes) {
+        String leaf = field.contains(".") ? field.substring(field.lastIndexOf('.') + 1) : field;
+        leaf = leaf.replaceAll("\\[\\d+]$", "");
+        String labelKey = "validation.field." + leaf;
+        String label = messages.get(labelKey);
+        String name = label.equals(labelKey) ? leaf : label;
+        Object min = attributes.get("min");
+        Object max = attributes.get("max");
+        Object value = attributes.get("value");
+        String key = switch (code == null ? "" : code) {
+            case "NotBlank", "NotNull", "NotEmpty" -> "validation.required";
+            case "Size" -> min instanceof Integer low && low > 0
+                    ? (max instanceof Integer high && high < Integer.MAX_VALUE ? "validation.size" : "validation.sizeMin")
+                    : "validation.sizeMax";
+            case "Email" -> "validation.email";
+            case "Pattern" -> "validation.pattern";
+            case "Min", "DecimalMin" -> "validation.min";
+            case "Max", "DecimalMax" -> "validation.max";
+            case "Positive" -> "validation.positive";
+            case "PositiveOrZero" -> "validation.positiveOrZero";
+            default -> "validation.invalid";
+        };
+        return messages.get(key, name, min != null ? min : value, max != null ? max : value);
     }
 
     /** Обязательный параметр запроса не передан — это ошибка клиента, а не сервера. */
@@ -167,10 +203,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ConstraintViolationException.class)
     public ResponseEntity<ApiErrorDto> handleConstraintViolation(ConstraintViolationException exception) {
         List<String> details = exception.getConstraintViolations().stream()
-                .map(violation -> violation.getPropertyPath() + ": " + violation.getMessage())
+                .map(violation -> describe(violation.getPropertyPath().toString(),
+                        violation.getConstraintDescriptor().getAnnotation().annotationType().getSimpleName(),
+                        violation.getConstraintDescriptor().getAttributes()))
                 .toList();
         log.warn("Запрос не прошёл валидацию: {}", details);
-        return build(HttpStatus.BAD_REQUEST, messages.get("error.validation"), details);
+        return build(HttpStatus.BAD_REQUEST, details.isEmpty() ? messages.get("error.validation") : details.get(0), details);
     }
 
     /**

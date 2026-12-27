@@ -1,6 +1,6 @@
 {
   "notes": "«Что нового» и объявления об изменениях — field-backlog, пункты 159 и 161: изменения, которые касаются игрока, не происходят молча. version — номер текущей версии игры: он стоит в главном меню и уходит с каждым сообщением о проблеме; поднимают его вместе с выкладкой, о которой есть что сказать игроку. Каждая запись — дата выкладки, версия, раздел (kind) и текст на двух языках. Разделы: loss — что потеряно или сдвинулось и что делать (пункт 161, обязательно при всякой потере данных или настроек), changed — изменилось в правилах, prices — сдвинулись цены сторон рас (и почему — из журнала цен balance-metrics-works.txt), new — новое, fixed — исправлено. Учётная запись видит запись один раз, при первом входе после её даты; записи, заведённые позже, её не видят — у них ничего не отняли. Весь список открывается по ссылке с номером версии в меню. Текст — правилом игры и словами игрока, а не «в коде поменяли».",
-  "version": "0.1.30",
+  "version": "0.1.62",
   "notices": [
     {
       "id": "2026-10-05-thessar",
@@ -720,6 +720,776 @@
       "text": {
         "en": "Androids can now be built beyond a colony's population limit: one on a tiny planet, two on a small one, up to five on a huge one. These androids take no resident's place; further ones do, as before.",
         "ru": "Андроидов теперь можно строить сверх потолка населения колонии: одного на крошечной планете, двух на малой — и до пяти на огромной. Такие андроиды места жителя не занимают; следующие, как и прежде, занимают."
+      }
+    },
+    {
+      "id": "2026-10-14-bio-bombs",
+      "date": "2026-10-14T00:00:00+03:00",
+      "version": "0.1.30",
+      "kind": "changed",
+      "text": {
+        "en": "Biological bombs as in the original: each Death Spores bomb kills a colonist and each Bio Terminator bomb two (before: a 10% and 20% chance); they now cost 15 and 25. Medicine of the victim still weakens them, and relations still suffer.",
+        "ru": "Биологические бомбы — как в оригинале: каждая бомба спор смерти убивает жителя, биотерминатора — двоих (прежде — с шансом 10 и 20 %); стоят они теперь 15 и 25. Медицина жертвы по-прежнему их ослабляет, а отношения по-прежнему страдают."
+      }
+    },
+    {
+      "id": "2026-10-15-tactical-by-default",
+      "date": "2026-10-15T00:00:00+03:00",
+      "version": "0.1.30",
+      "kind": "changed",
+      "text": {
+        "en": "Combat as in the original: Attack now opens the tactical battle by default; tick Auto in the encounter window to resolve it at once. The encounter window names the colony's defences, and the star system view shows them at the planet: the orbital station, ground batteries and the planetary shield.",
+        "ru": "Бой — как в оригинале: «атаковать» теперь по умолчанию открывает тактический бой, а сразу посчитать его можно галочкой «авто» в окне встречи. Окно встречи называет оборону колонии, а схема системы показывает её у самой планеты: орбитальную станцию, наземные батареи и планетарный щит."
+      }
+    },
+    {
+      "id": "2026-10-15-battle-auto",
+      "date": "2026-10-15T00:00:00+03:00",
+      "version": "0.1.30",
+      "kind": "new",
+      "text": {
+        "en": "The tactical battle has an Auto button, as in the original: the computer finishes the battle for you.",
+        "ru": "В тактическом бою появилась кнопка «авто», как в оригинале: компьютер доиграет бой за вас."
+      }
+    },
+    {
+      "id": "2026-10-15-older-weapons",
+      "date": "2026-10-15T00:00:00+03:00",
+      "version": "0.1.30",
+      "kind": "changed",
+      "text": {
+        "en": "Older weapons got their own strengths: the disruptor hits harder and does not weaken with distance, the gauss cannon is smaller and shoots down missiles by itself, the pulverizer hits twice as hard, and torpedoes hit twice as hard and can knock out the engine. Plasma and the nova lance no longer multiply damage: shields stop them only half as well. Ships already built carry the new numbers.",
+        "ru": "У старших стволов появились свои сильные стороны: дисраптор бьёт сильнее и не слабеет с расстоянием, гаусс-пушка меньше и сама сбивает ракеты, Дробитель бьёт вдвое сильнее, торпеды — вдвое сильнее и могут выбить двигатель. Плазма и Копьё новы больше не множат урон: щит гасит их вдвое слабее. У построенных кораблей — уже новые числа."
+      }
+    },
+    {
+      "id": "2026-10-16-bombard-missiles",
+      "date": "2026-10-16T00:00:00+03:00",
+      "version": "0.1.30",
+      "kind": "changed",
+      "text": {
+        "en": "Missiles and torpedoes now strike planets too: any fleet carrying them can bombard an undefended enemy colony, not only bombers. Beams and projectiles still do nothing to a planet. A colony leader now starts helping only after reaching the post: five turns after being assigned outside the home system.",
+        "ru": "Ракеты и торпеды теперь бьют и по планетам: беззащитную колонию врага может бомбить любой флот с ними, а не только бомбардировщики. Лучи и снаряды по планете по-прежнему не бьют. Губернатор начинает помогать, только добравшись до места: вне родной системы — через пять ходов после назначения."
+      }
+    },
+    {
+      "id": "2026-10-16-peace-loop",
+      "date": "2026-10-16T00:00:00+03:00",
+      "version": "0.1.30",
+      "kind": "fixed",
+      "text": {
+        "en": "A neighbour that stands with others against the strongest empire no longer asks it for peace only to declare war again the same turn. Peace you accept holds at least until the next turn.",
+        "ru": "Сосед, который вместе с другими стоит против сильнейшей империи, больше не просит у неё мира, чтобы тем же ходом снова объявить войну. Принятый вами мир держится хотя бы до следующего хода."
+      }
+    },
+    {
+      "id": "2026-10-16-ai-campaigns",
+      "date": "2026-10-16T00:00:00+03:00",
+      "version": "0.1.30",
+      "kind": "changed",
+      "text": {
+        "en": "Computer empires wage war more seriously: a gathered fleet now leaves for the enemy stronghold even when colony ships or transports stand with it, holds the orbit after breaking the defences, and transports follow it to land. They also retire outdated warships one at a time to make room for new designs, and research the gauss cannon against missiles and fighters and plasma torpedoes against heavy shields.",
+        "ru": "Компьютерные империи воюют всерьёз: собранный флот уходит к крепости врага, даже если с ним стоят колониальные корабли или транспорты, держит орбиту, сняв оборону, а транспорты идут следом на высадку. Устаревшие боевые корабли они списывают по одному, освобождая место новым проектам, а против ракет и истребителей изучают гаусс-пушку, против тяжёлых щитов — плазменные торпеды."
+      }
+    },
+    {
+      "id": "2026-10-17-torpedoes",
+      "date": "2026-10-17T00:00:00+03:00",
+      "version": "0.1.30",
+      "kind": "changed",
+      "text": {
+        "en": "Anti-matter and proton torpedoes hit half again as hard: 75 and 120. Ships already built carry the new numbers.",
+        "ru": "Аннигиляционные и протонные торпеды бьют в полтора раза сильнее: 75 и 120. У построенных кораблей — уже новые числа."
+      }
+    },
+    {
+      "id": "2026-10-19-orbit-before-landing",
+      "date": "2026-10-19T00:00:00+03:00",
+      "version": "0.1.30",
+      "kind": "changed",
+      "text": {
+        "en": "Troops can no longer land while enemy warships hold the orbit: as in the original, win the battle in the system first. This applies to everyone, including computer empires — a fleet left over a captured colony now protects it from being retaken.",
+        "ru": "Десант больше не садится, пока орбиту держат боевые корабли врага: как в оригинале, сперва выиграйте бой в системе. Правило общее, и для компьютерных империй тоже — флот, оставленный над взятой колонией, теперь бережёт её от обратного захвата."
+      }
+    },
+    {
+      "id": "2026-10-19-home-neighbourhood",
+      "date": "2026-10-19T00:00:00+03:00",
+      "version": "0.1.31",
+      "kind": "changed",
+      "text": {
+        "en": "New galaxies are larger and hold 40, 60, 80 and 100 stars. Every home star now has the same surroundings: starting fuel reaches one neighbouring star, extra fuel tanks one more, Deuterium Fuel Cells the second ring of two stars, and with tanks two further stars of that ring. Deuterium Fuel Cells now give 7 parsecs instead of 6. A small galaxy holds up to 4 empires, a medium one up to 6. Games started earlier keep their map.",
+        "ru": "Новые галактики крупнее, и звёзд в них 40, 60, 80 и 100. Окрестность у каждой родной звезды теперь одна и та же: стартовое топливо достаёт до одной соседней звезды, дополнительные баки — до ещё одной, дейтериевые элементы — до второго круга из двух звёзд, а с баками — до двух дальних звёзд этого круга. Дейтериевые элементы дают теперь 7 парсеков вместо 6. В малую галактику помещается до 4 империй, в среднюю — до 6. Партии, начатые раньше, остаются со своей картой."
+      }
+    },
+    {
+      "id": "2026-10-20-group-build",
+      "date": "2026-10-20T00:00:00+03:00",
+      "version": "0.1.32",
+      "kind": "new",
+      "text": {
+        "en": "Colonies list: check colonies (or all of them) and press Build — a build window with a queue for all checked colonies opens; a colony that already has the chosen building is framed in red and unchecked. The current construction of all checked colonies can be bought at once when the treasury covers them all. In the research breakthrough scene a new building can be made the current construction in every colony with the To build checkbox.",
+        "ru": "Список колоний: отметьте колонии (или все разом) и нажмите «Построить» — откроется окно стройки с очередью для всех отмеченных; колония, у которой выбранное здание уже есть, обводится красным и снимается с отметки. Текущую стройку всех отмеченных можно выкупить разом, если казны хватает на всех. В сцене прорыва в науке новое здание можно поставить текущей стройкой всем колониям галочкой «К постройке»."
+      }
+    },
+    {
+      "id": "2026-10-20-start-jobs",
+      "date": "2026-10-20T00:00:00+03:00",
+      "version": "0.1.33",
+      "kind": "changed",
+      "text": {
+        "en": "A new game now starts with the homeworld's colonists placed for you: just enough farmers to feed the colony, as many workers as the planet takes without pollution, the rest in research. In a guest game neighbours stand closer again, and you meet them sooner.",
+        "ru": "Новая партия начинается с расставленными жителями родного мира: фермеров ровно на прокорм, рабочих столько, сколько планета терпит без загрязнения, остальные — в науке. В гостевой партии соседи снова стоят ближе, и знакомство приходит раньше."
+      }
+    },
+    {
+      "id": "2026-10-21-freighters-starbase",
+      "date": "2026-10-21T00:00:00+03:00",
+      "version": "0.1.34",
+      "kind": "changed",
+      "text": {
+        "en": "Freighters and orbital defences now follow the original rules. One freighter order brings a fleet of five; a freighter carries one unit of food, and moving a colonist between systems takes five freighters. In a game already under way your freighters now carry five times less food — order more if colonies go hungry. A freighter at work (carrying food or colonists) costs half a gc per turn. A Star Base costs 400 and sells for 200, a Battle Station 1000, a Star Fortress 2500; a Planetary Flux Shield 200, a Barrier Shield 500, the Hunters' Net 1000. Upkeep per turn as in the original: Ground Batteries 2, Food Replicators 10, Pollution Processor 1, Atmosphere Renewer 3.",
+        "ru": "Грузовики и орбитальная оборона — по правилам оригинала. Заказ грузового флота приносит пять кораблей; грузовик везёт одну единицу еды, а перевозка жителя между системами занимает пять грузовиков. В уже идущей партии ваши грузовики теперь возят впятеро меньше еды — если колонии голодают, закажите ещё. Грузовик в работе (везёт еду или жителей) стоит полкредита за ход. Звёздная база стоит 400 и продаётся за 200, боевая станция — 1000, звёздная крепость — 2500; планетарное поле — 200, барьер — 500, Сеть охотников — 1000. Содержание за ход — как в оригинале: наземные батареи 2, пищевые репликаторы 10, переработчик загрязнений 1, обновитель атмосферы 3."
+      }
+    },
+    {
+      "id": "2026-10-21-build-orders",
+      "date": "2026-10-21T00:00:00+03:00",
+      "version": "0.1.34",
+      "kind": "new",
+      "text": {
+        "en": "A saved build order can be laid into a colony from its build panel. Mark a build order as the default for colonies founded by a colony ship, by a colony base or taken in battle — a new colony gets it on its own. The colony screen shows growth per turn, and its numbers follow the colonists as you move them. A fleet sent this turn can still be redirected or kept home until you end the turn, and the fleet window can be dragged by its title.",
+        "ru": "Сохранённый порядок стройки можно заложить в колонию с её панели стройки. Порядок можно отметить «по умолчанию» для колоний, основанных колониальным кораблём, колониальной базой или взятых в бою, — новая колония получит его сама. На экране колонии виден прирост за ход, а её числа меняются вместе с переставленными жителями. Флот, отправленный на этом ходу, до конца хода можно развернуть или оставить дома, а окно флота — перетащить за заголовок."
+      }
+    },
+    {
+      "id": "2026-10-21-food-replicators",
+      "date": "2026-10-21T00:00:00+03:00",
+      "version": "0.1.37",
+      "kind": "changed",
+      "text": {
+        "en": "Food Replicators now follow the original rules: each unit of food they make costs 2 production and 1 gc, and they make no more than the colony's production can pay for. A hungry colony with replicators builds slower than before — fertile farmland and freighters are the cheaper way to feed it.",
+        "ru": "Пищевые репликаторы теперь работают по правилам оригинала: каждая единица еды стоит им 2 производства и 1 gc, и делают они не больше, чем оплатит производство колонии. Голодающая колония с репликаторами строит медленнее прежнего — кормить её дешевле фермами и грузовиками."
+      }
+    },
+    {
+      "id": "2026-10-21-privacy-policy",
+      "date": "2026-10-21T00:00:00+03:00",
+      "version": "0.1.36",
+      "kind": "new",
+      "text": {
+        "en": "The game now has a privacy policy (link on the sign-in screen): what we store about you, who receives it and for how long. New registrations ask you to accept it. Deleting your account now also removes your game feedback, rule sets and the record of games played with your races.",
+        "ru": "У игры появилась политика конфиденциальности (ссылка на экране входа): что мы о вас храним, кому это передаётся и сколько живёт. Новая регистрация просит её принять. Удаление записи теперь уносит и ваши отзывы о партиях, наборы правил и записи о партиях, сыгранных вашими расами."
+      }
+    },
+    {
+      "id": "2026-10-21-retention",
+      "date": "2026-10-21T00:00:00+03:00",
+      "version": "0.1.36",
+      "kind": "loss",
+      "text": {
+        "en": "Data now has storage limits: a registration not confirmed within 7 days is deleted (just register again); a guest account is deleted 30 days after it can no longer be entered; guests who want to keep their games can register from the main menu.",
+        "ru": "У данных появились сроки хранения: регистрация, не подтверждённая за 7 дней, удаляется (просто зарегистрируйтесь снова); гостевая запись удаляется через 30 дней после того, как в неё стало нельзя войти — гостю, который хочет сохранить партии, стоит зарегистрироваться из главного меню."
+      }
+    },
+    {
+      "id": "2026-10-21-spectator-details",
+      "date": "2026-10-21T22:00:00+03:00",
+      "version": "0.1.38",
+      "kind": "new",
+      "text": {
+        "en": "Spectators now see everything, not just the galaxy map: click a star to open its system with planets and colonies (population, jobs, buildings, what is being built) and the monster guarding it with its strength; click a fleet to see its ships; click an empire to see its numbers, colonies and fleets. A spectator still cannot change anything or write to the players, and still watches five turns behind.",
+        "ru": "Зритель теперь видит всё, а не одну карту галактики: щелчок по звезде открывает систему с планетами и колониями (население, занятия жителей, постройки, что строится) и сторожащим её чудищем с его силой; щелчок по флоту — его корабли; по империи — её числа, колонии и флоты. Править партию и писать игрокам зритель по-прежнему не может и смотрит всё так же на пять ходов позади."
+      }
+    },
+    {
+      "id": "2026-10-21-build-order-front",
+      "date": "2026-10-21T22:30:00+03:00",
+      "version": "0.1.38",
+      "kind": "changed",
+      "text": {
+        "en": "A build order applied to a colony now goes in front instead of at the end of the queue: its first project the colony can build becomes the current build (already built ones are skipped), the rest follow, and the previous build and the whole queue move down — nothing is removed. When founding a colony — in the star system window, in the fleet landing window and on the Planets screen — you can now choose which saved build order the new colony gets, keep the default one, or none.",
+        "ru": "Порядок стройки, применённый к колонии, теперь встаёт впереди, а не в конец очереди: первый проект, который колония может построить, становится текущей стройкой (уже построенное пропускается), остальные идут следом, а прежняя стройка и вся очередь сдвигаются вниз — ничего не удаляется. При заселении — в окне звёздной системы, в окне высадки флота и на экране «Планеты» — теперь можно выбрать, какой из сохранённых порядков получит новая колония, оставить порядок по умолчанию или не закладывать никакого."
+      }
+    },
+    {
+      "id": "2026-10-21-storage",
+      "date": "2026-10-22T10:00:00+03:00",
+      "version": "0.1.38",
+      "kind": "changed",
+      "text": {
+        "en": "New build option «Storage»: the colony stores its production for a later building or ship. A colony with nothing chosen now stores instead of selling Trade Goods — after finishing its last item, when newly founded or captured, and your homeworld at the start. Changing a colony's build now costs part of the stored production: 80% is lost, 70% when leaving Storage (50% with the new technology Improved Storage), and a spy gets nothing from Storage without Marine Barracks. Before a change you are told how much will be lost. Production carried over from a finished item to the next one in the queue is not affected.",
+        "ru": "Новая стройка «Накопление»: колония копит производство под будущее здание или корабль. Колония, которой ничего не выбрано, теперь копит, а не продаёт товары, — достроив последнее, новая или взятая в бою, и родной мир в начале партии. Смена стройки теперь стоит части запаса: теряется 80%, при уходе из «Накопления» — 70% (50% с новой технологией «Улучшенное накопление»), а шпиону из «Накопления» без казарм морской пехоты не достаётся ничего. Перед сменой игра говорит, сколько пропадёт. Остаток достроенного переходит к следующему в очереди без потерь."
+      }
+    },
+    {
+      "id": "2026-10-22-sociology-logistics",
+      "date": "2026-10-22T10:00:00+03:00",
+      "version": "0.1.38",
+      "kind": "loss",
+      "text": {
+        "en": "Sociology has a new first level, «Production Logistics» (80 RP): Improved Storage (Storage keeps 50% instead of 30%) or Construction Cost Efficiency (buildings cost 5% less). In games already under way the levels of Sociology moved down by one; whoever has already studied Sociology goes on from where they were and cannot take the new level in that game.",
+        "ru": "У Социологии новый первый уровень — «Логистика производства» (80 ОИ): «Улучшенное накопление» (из «Накопления» переходит 50% вместо 30%) или «Экономичное строительство» (здания дешевле на 5%). В идущих партиях уровни Социологии сдвинулись на один; кто уже изучал Социологию, продолжает с того же места, а новый уровень в этой партии взять не сможет."
+      }
+    },
+    {
+      "id": "2026-10-22-build-order-sale-fleet",
+      "date": "2026-10-22T10:00:00+03:00",
+      "version": "0.1.38",
+      "kind": "changed",
+      "text": {
+        "en": "A build order laid into a colony now stays active: a building from it that needed a technology joins the queue as soon as the technology is discovered — at its place in the order, or right after the current build if that place has passed. Selling a building now gives only money, as in the original: half its price to the treasury and no production. A fleet sent this turn can be given another target before the turn ends only if your star base (or its upgrade) is at the departure star; without it the flight can still be cancelled. The colonies list shows pollution barrels next to the workers, as the colony screen does.",
+        "ru": "Порядок стройки, заложенный колонии, теперь остаётся активным: здание из него, которому не хватало технологии, встаёт в очередь сразу после её открытия — на своё место в порядке, а если это место уже пройдено, то сразу за текущей стройкой. Продажа здания теперь даёт только деньги, как в оригинале: половину цены в казну и никакого производства. Флоту, отправленному на этом ходу, сменить цель до конца хода можно, только если у звезды вылета ваша звёздная база (или её улучшение); без неё полёт по-прежнему можно отменить. В списке колоний рядом с рабочими теперь видны бочки загрязнения, как на экране колонии."
+      }
+    },
+    {
+      "id": "2026-10-22-moo2-monsters",
+      "date": "2026-10-22T14:00:00+03:00",
+      "version": "0.1.39",
+      "kind": "changed",
+      "text": {
+        "en": "Space monsters now fight as in the classic original: the same hull strength, combat speed, beam attack and defence, weapons and special systems. The amoeba burns with caustic slime, the eel flares all around itself and burns missiles with a lightning field, the crystal fires a continuous ray, the hydra's three heads and the dragon's breath never miss, and the Guardian is a titan in xentronium armour behind a class V shield. They are much stronger than before — bring a real fleet. In games already under way every guardian keeps its share of wounds; a wounded monster now comes out with less body, but with all its weapons.",
+        "ru": "Космические чудища теперь дерутся, как в классическом оригинале: та же прочность тела, боевая скорость, меткость и защита, то же оружие и особые системы. Амёба жжёт едкой слизью, угорь вспыхивает вокруг себя и жжёт ракеты полем молний, кристалл бьёт непрерывным лучом, три головы гидры и дыхание дракона не промахиваются, а Страж — титан в ксентрониевой броне за щитом V класса. Они намного сильнее прежнего — идите на них настоящим флотом. В идущих партиях каждый сторож сохранил свою долю ран; раненое чудище теперь выходит на бой с урезанным телом, но со всем оружием."
+      }
+    },
+    {
+      "id": "2026-10-22-battle-auto-research",
+      "date": "2026-10-22T18:00:00+03:00",
+      "version": "0.1.39",
+      "kind": "changed",
+      "text": {
+        "en": "Tactical battle: «Auto» is now a switch — the computer plays your ships and the battle is shown step by step until you press «Auto» again; «Quick combat» resolves the whole battle at once. A battle ends with a result window: the winner, your losses, enemy ships destroyed and why the battle was lost. A ship whose engine was wrecked explodes when destroyed and hurts its neighbours; any other ship breaks apart without harming them, and monsters each die in their own way. Colony ships, outpost ships and transports no longer take the field: if their side is wiped out, they are lost with it. Fast (FST) missiles fly faster but no farther. The Guardian now has the original's +175 beam attack and 125% missile evasion. In new games monsters guard only systems richer than average. Switching on auto build picks the next project at once. A turn cannot be ended without research chosen; after a breakthrough you are asked whether to stay in the same branch.",
+        "ru": "Тактический бой: «Авто» теперь переключатель — компьютер ведёт ваши корабли, и бой показывается по шагам, пока вы снова не нажмёте «Авто»; «Быстрый бой» досчитывает бой разом. В конце боя — окно итога: победитель, ваши потери, уничтоженные корабли противника и почему бой проигран. Корабль с разбитым двигателем при гибели взрывается и задевает соседей, прочие разваливаются на куски, никого не задевая, а чудища гибнут каждое по-своему. Колониальные корабли, корабли-заставы и транспорты на поле больше не выходят: если их сторона разбита наголову, они гибнут вместе с ней. Быстрые ракеты (FST) летят быстрее, но не дальше. У Стража теперь боевые надбавки оригинала: атака лучом +175 и уклонение от ракет 125 %. В новых партиях чудища стерегут только системы богаче средних. Включённый автострой сразу выбирает, что строить. Ход нельзя передать, не выбрав исследование; после прорыва игра спрашивает, оставаться ли в той же ветке."
+      }
+    },
+    {
+      "id": "2026-10-22-gnn",
+      "date": "2026-10-22T18:20:00+03:00",
+      "version": "0.1.39",
+      "kind": "new",
+      "text": {
+        "en": "Galactic News Network is on the air, as in the original: about once every twenty turns, on a random turn, GNN shows one of four rankings of all the galaxy's empires — production, population, technology or fleets — and the headlines of recent turns: wars and peace, fallen empires, slain monsters, captured colonies, visits to Thessar.",
+        "ru": "В эфире Галактические новости (GNN), как в оригинале: примерно раз в двадцать ходов, в случайный ход, GNN показывает один из четырёх рейтингов всех империй галактики — производство, население, технологии или флоты — и заголовки последних ходов: войны и мир, павшие империи, убитые чудища, захваченные колонии, визиты к Тессару."
+      }
+    },
+    {
+      "id": "2026-10-22-galactic-events",
+      "date": "2026-10-22T18:30:00+03:00",
+      "version": "0.1.39",
+      "kind": "new",
+      "text": {
+        "en": "More galactic events from the original, in games with events switched on: a population boom (double growth for ten turns), plague (a colony stops growing until a cure is found), a comet heading for a colony (station a warship in the system within ten turns), a hyperspace flux (no fleet jumps for five turns), a supernova, a space-time anomaly (the system's colonies build nothing for five turns), a warp beast hunting ships in flight, and monster raids on colonies other than your home world — an eel raid also blockades the system.",
+        "ru": "Больше галактических событий из оригинала — в партиях с включёнными событиями: демографический бум (рост вдвое десять ходов), чума (колония не растёт, пока не найдут лекарство), комета на подлёте к колонии (поставьте в систему боевой корабль за десять ходов), гиперпространственный шторм (пять ходов флоты не уходят в прыжок), сверхновая, пространственно-временная аномалия (пять ходов колонии системы ничего не строят), варп-зверь, охотящийся на корабли в полёте, и налёты чудищ на колонии, кроме родного мира, — налёт угря к тому же блокирует систему."
+      }
+    },
+    {
+      "id": "2026-10-22-colony-diplomacy-leaders",
+      "date": "2026-10-22T18:30:00+03:00",
+      "version": "0.1.39",
+      "kind": "changed",
+      "text": {
+        "en": "The colony screen and the colonies list have a «Minimum food and pollution» button: farmers just enough to feed the colony, workers while pollution does not grow, everyone else to science. Hovering over a star with your colony shows how many of its habitable planets you have colonized. A leader who offers their services now announces it in a window, as in the original: hire or refuse at once. Computer empires no longer sign every treaty the moment you meet: they wait to get to know you first, a proposal left unanswered counts as refused, and a refused offer is not repeated for 25 turns unless relations change. An empire you meet is now shown on the map: its system nearest to you appears under the fog of war. Fixed: «+» on a weapon with modifications in the ship designer no longer adds a new weapon row.",
+        "ru": "На экране колонии и в списке колоний — кнопка «Минимум еды и грязи»: фермеров ровно на прокорм колонии, рабочих — пока не растёт загрязнение, остальные — в науку. При наведении на звезду с вашей колонией видно, сколько пригодных планет системы вы уже заселили. Лидер, предлагающий службу, теперь объявляет о себе окном, как в оригинале: нанять или отказать сразу. Компьютерные империи больше не подписывают все договоры в первый же ход знакомства: сперва присматриваются, неотвеченное предложение считают отказом, а отвергнутое не повторяют 25 ходов, если отношения не изменились. Империя, с которой вы познакомились, теперь видна на карте: её ближайшая к вам система открывается под туманом войны. Исправлено: «+» на оружии с модификациями в дизайне кораблей больше не добавляет новую строку оружия."
+      }
+    },
+    {
+      "id": "2026-10-22-war-espionage-blockade",
+      "date": "2026-10-22T20:25:00+03:00",
+      "version": "0.1.39",
+      "kind": "changed",
+      "text": {
+        "en": "War now means something, as in the original. A computer empire declares war only when its fleet is no weaker than yours, sends its spare warships against you, and no longer throws them at a clearly stronger fleet or defence. When it attacks your fleet or colony, the battle opens on the tactical field and your colony defences fight in it; if you attack first, they stay out. Enemy warships standing in a system where you have none blockade it: freighters cannot get through, and its colonies grow half the food and production until a warship of yours arrives. Espionage uses the original dice: each turn spies roll once against your defence, agents on defence make thefts rare and can kill enemy spies, and a spy can be caught or kill one of your agents. A ship officer with Operations now adds command points. The Missile Base and Fighter Garrison are drawn on orbit. On a Huge galaxy the starting positions are spread wider.",
+        "ru": "Война теперь значит то же, что в оригинале. Компьютерная империя объявляет войну, только если её флот не слабее вашего, шлёт против вас лишние боевые корабли и больше не бросает их на заведомо сильнейший флот или оборону. Когда она нападает на ваш флот или колонию, бой открывается на тактическом поле, и оборона колонии дерётся в нём; если первыми нападаете вы, она остаётся в стороне. Вражеские боевые корабли в системе, где нет ваших, блокируют её: грузовики не проходят, а колонии дают вдвое меньше еды и производства, пока туда не придёт ваш боевой корабль. Шпионаж идёт по костям оригинала: каждый ход шпионы бросают против вашей защиты, агенты на защите делают кражу редкой и могут убить чужого шпиона, а шпион может попасться или убить вашего агента. Офицер корабля со способностью «Штабист» (Operations) теперь прибавляет командные очки. Ракетная база и гарнизон истребителей нарисованы на орбите. На огромной галактике стартовые позиции разнесены шире."
+      }
+    },
+    {
+      "id": "2026-10-22-spy-points",
+      "date": "2026-10-22T20:25:00+03:00",
+      "version": "0.1.39",
+      "kind": "loss",
+      "text": {
+        "en": "Spies sent to other empires no longer save up points for an operation: each turn they roll against the target's defence instead, so the points they had saved are gone. Nothing to do — they keep working; the tooltip of a spy now shows its chance of success per turn.",
+        "ru": "Шпионы у других империй больше не копят очки на операцию: теперь каждый ход они бросают кости против защиты цели, и накопленные очки пропали. Делать ничего не нужно — они продолжают работать; подсказка шпиона теперь показывает удачу операции за ход."
+      }
+    },
+    {
+      "id": "2026-10-22-default-placement",
+      "date": "2026-10-22T21:10:00+03:00",
+      "version": "0.1.40",
+      "kind": "changed",
+      "text": {
+        "en": "The «Minimum food and pollution» button is now called «Default placement» and has a caption on the colony screen. It places colonists as on the home world at the start of the game: farmers just enough to feed the colony, workers up to the first barrel of pollution — the home world now starts with two workers instead of one — and everyone else in science.",
+        "ru": "Кнопка «Минимум еды и грязи» теперь называется «Расстановка по умолчанию», и на экране колонии у неё есть подпись. Она расставляет жителей, как на родном мире в начале игры: фермеров ровно на прокорм, рабочих — до первой бочки загрязнения (родной мир теперь начинает с двумя рабочими вместо одного), остальных — в науку."
+      }
+    },
+    {
+      "id": "2026-10-22-safe-start",
+      "date": "2026-10-22T21:15:00+03:00",
+      "version": "0.1.40",
+      "kind": "changed",
+      "text": {
+        "en": "Bad galactic events no longer strike an empire that has not yet built both an Automated Factory and a Research Laboratory, on any difficulty: a virus that wipes out your first research is a catastrophe at the start, not a challenge. Good events still come.",
+        "ru": "Галактические беды больше не трогают империю, пока у неё не построены и автоматизированная фабрика, и исследовательская лаборатория, — на любой сложности: вирус, обнуливший первое исследование, на старте не испытание, а катастрофа. Удачи приходят по-прежнему."
+      }
+    },
+    {
+      "id": "2026-10-23-raids-spies-retreat",
+      "date": "2026-10-23T11:00:00+03:00",
+      "version": "0.1.41",
+      "kind": "changed",
+      "text": {
+        "en": "A space monster raid now comes with a warning: the monster is spotted heading for a colony and strikes three turns later — station a fleet stronger than it in the system, or pay off a dragon for 500 gc on the colony screen. Ongoing galactic events now survive saving and loading. Spies have the original's missions: steal and frame, sabotage and frame (harder to pull off, the blame falls on a third empire) and hide (stay with the rival without operations, +20 in duels of spies); the old «lie low» button that recalled agents home is now «recall». A blockade now halves food and production exactly. A computer fleet that is too weak to attack withdraws to its colony; computer empires now weigh your colony defences before declaring war. Wars and conquests between computer empires make GNN headlines. A ship hit by a neighbour's explosion now flashes on the battlefield.",
+        "ru": "Налёт космического чудища теперь приходит с предупреждением: чудище замечают на подлёте к колонии, и бьёт оно через три хода — поставьте в систему флот сильнее него или откупитесь от дракона за 500 gc на экране колонии. Действующие галактические события теперь переживают сохранение и загрузку. У шпионов — задания оригинала: кража и саботаж с подставой (удаются реже, вина ложится на третью империю) и «затаиться» (остаться у соперника без операций, +20 в стычке шпионов); прежняя кнопка «затаиться», отзывавшая агентов домой, теперь называется «отозвать». Блокада теперь делит еду и производство ровно пополам. Компьютерный флот, которому не хватает сил напасть, отходит к своей колонии; перед объявлением войны компьютерные империи теперь учитывают оборону ваших колоний. Войны и захваты между компьютерными империями попадают в заголовки GNN. Корабль, задетый взрывом соседа, теперь вспыхивает на поле боя."
+      }
+    },
+    {
+      "id": "2026-10-23-ai-answers-events",
+      "date": "2026-10-23T15:30:00+03:00",
+      "version": "0.1.42",
+      "kind": "changed",
+      "text": {
+        "en": "Computer empires now answer galactic events: they send a fleet to a colony threatened by a comet or a monster raid, pay off a dragon when they cannot fight it and can afford it, and hold their fleets during a hyperspace flux. They also refit their ship designs against the defences they have seen every ten turns, not only after a research breakthrough. Monster raids are now the rarest of the bad events. Races with the Lucky trait are never struck by bad events, even when they lead the galaxy.",
+        "ru": "Компьютерные империи теперь отвечают на галактические события: шлют флот к колонии под ударом кометы или налёта чудища, откупаются от дракона, если отбиться нечем, а казна позволяет, и не отправляют флоты в гиперпространственный шторм. Свои проекты кораблей они теперь пересматривают под увиденную у врагов оборону раз в десять ходов, а не только после открытия. Налёт чудища стал самой редкой из бед. Везучие расы беды не находят никогда, даже будучи первыми в галактике."
+      }
+    },
+    {
+      "id": "2026-10-23-blog-visitors-privacy",
+      "date": "2026-10-23T20:15:00+03:00",
+      "version": "0.1.43",
+      "kind": "changed",
+      "text": {
+        "en": "The privacy policy has changed: the developer blog (lordofthessar.com/blog) now counts its readers itself — which post was opened, which site brought you, device type, language, time zone, whether you read to the end and clicked Play. It is our own count, kept on our server under the same random browser number as the game's path; no IP address, no third-party counters. A browser set to \"do not track\" sends nothing. Details are in the privacy policy.",
+        "ru": "Изменилась политика конфиденциальности: блог разработчика (lordofthessar.com/blog) теперь сам считает читателей — какую запись открыли, с какого сайта пришли, тип устройства, язык, часовой пояс, дочитали ли и нажали ли «Играть». Это наш собственный счёт, он хранится на нашем сервере под тем же случайным номером браузера, что и путь по игре; ни IP-адреса, ни чужих счётчиков. Браузер с настройкой «не отслеживать» не шлёт ничего. Подробно — в политике конфиденциальности."
+      }
+    },
+    {
+      "id": "2026-10-24-economy-moo2",
+      "date": "2026-10-24T09:50:00+03:00",
+      "version": "0.1.44",
+      "kind": "loss",
+      "text": {
+        "en": "Food and production now follow the original's numbers, and this changes games already in progress. A worker gives 1 / 2 / 3 / 5 / 8 production on Ultra poor / Poor / Average / Rich / Ultra rich planets (before: Rich gave 3, Average 4, Ultra rich 5), so an ordinary home world now gives 3 per worker instead of 4, and a Rich Home World is Rich (5), not Ultra rich. Poor Farmers lose half a unit of food per farmer instead of a quarter of it. Good and Great Farmers no longer farm on toxic, radiated and barren worlds without Biomorphic Fungi. Government, morale and leader bonuses are added together and the colony total is rounded, not cut down: Unification on a rich world gives 7.5 per worker. Low-gravity races no longer lose a quarter of their production on their own home world. If a colony now runs short of food or production, move a colonist between farmers and workers.",
+        "ru": "Еда и производство теперь считаются по числам оригинала, и это меняет уже идущие партии. Рабочий даёт 1 / 2 / 3 / 5 / 8 производства на очень бедных / бедных / средних / богатых / очень богатых недрах (прежде богатые давали 3, средние 4, очень богатые 5), поэтому обычный родной мир даёт теперь 3 с рабочего вместо 4, а «Богатый мир» расы — богатые недра (5), а не очень богатые. «Плохие фермеры» теряют полъединицы еды с фермера, а не четверть. «Хорошие» и «Великие» фермеры больше не кормятся на токсичных, облучённых и бесплодных мирах без биоморфных грибов. Прибавки строя, морали и лидера складываются, а итог колонии округляется, а не обрезается: объединение на богатом мире даёт 7,5 с рабочего. Расы малой тяжести больше не теряют четверть производства на собственном родном мире. Если колонии теперь не хватает еды или производства, переставьте колониста между фермерами и рабочими."
+      }
+    },
+    {
+      "id": "2026-10-24-fixes",
+      "date": "2026-10-24T09:50:00+03:00",
+      "version": "0.1.44",
+      "kind": "fixed",
+      "text": {
+        "en": "Fixed: hiring a leader and selling a building change the treasury at once, not next turn. Leaders now offer service only if you can save up their fee within twenty turns, and wait twenty-five turns. Changing a colony's build costs stored production only once per turn — change it again the same turn and everything carries over. A fleet sent this turn can be given a new target freely, and a fleet in flight hears orders within base fuel range of your home world. GNN calls every empire by its race. New: the colony screen and the colony list show the colony's earnings, building upkeep and net balance, and in brackets — turns until the next colonist; Housing shows the colony's growth and how much of it the houses give.",
+        "ru": "Исправлено: наём лидера и продажа здания меняют казну сразу, а не со следующим ходом. Лидеры теперь предлагают службу, только если их плату можно накопить за двадцать ходов, и ждут двадцать пять ходов. Смена стройки колонии стоит запаса только раз за ход — смените её ещё раз в тот же ход, и всё перейдёт целиком. Флоту, отправленному в этот ход, можно свободно сменить цель, а флот в пути слышит приказ в пределах дальности базовых баков от родного мира. GNN называет все империи по расе. Новое: на экране колонии и в списке колоний — заработок колонии, содержание зданий и чистый баланс, а в скобках — ходов до следующего колониста; у домов видно прирост колонии и долю домов в нём."
+      }
+    },
+    {
+      "id": "2026-10-24-start-jobs-ai-economy",
+      "date": "2026-10-24T11:55:00+03:00",
+      "version": "0.1.45",
+      "kind": "changed",
+      "text": {
+        "en": "A new game starts with two scientists on an ordinary home world again: workers are placed just below the first unit of pollution (4 farmers, 2 workers, 2 scientists). The Default placement button still puts workers up to the first unit of pollution. Computer empires now place workers and scientists by weighing every option in every colony: workers go to rich and clean worlds, scientists to laboratories and to colonies where another worker would only feed the cleanup.",
+        "ru": "Новая партия снова начинается с двух учёных на обычном родном мире: рабочих ставится на одного меньше первой бочки грязи (4 фермера, 2 рабочих, 2 учёных). Кнопка «Расстановка по умолчанию» по-прежнему ставит рабочих до первой бочки. Компьютерные империи теперь расставляют рабочих и учёных, просчитывая все варианты в каждой колонии: рабочие уходят на богатые и чистые миры, учёные — к лабораториям и туда, где ещё один рабочий кормил бы только уборку."
+      }
+    },
+    {
+      "id": "2026-10-25-planet-capacity-moo2",
+      "date": "2026-10-25T12:00:00+03:00",
+      "version": "0.1.46",
+      "kind": "changed",
+      "text": {
+        "en": "In games started from now on, planet capacity follows the original's tables: a Gaia world holds 5 / 10 / 15 / 20 / 25 colonists by size (it was 6 / 12 / 18 / 24 / 30), and the climate share is 25% for Toxic, Radiated, Barren, Desert, Tundra and Ocean, 40% Swamp, 60% Arid, 80% Terran, 100% Gaia. Aquatic races live on Tundra and Swamp as on Terran and on Ocean and Terran as on Gaia. Population growth depends on free space, so it now matches the original too. Games already in progress keep their planets' capacity.",
+        "ru": "В партиях, начатых с этого дня, вместимость планет — по таблицам оригинала: райский мир вмещает 5 / 10 / 15 / 20 / 25 колонистов по размеру (было 6 / 12 / 18 / 24 / 30), а доля климата — 25% у токсичного, облучённого, бесплодного мира, пустыни, тундры и океана, 40% у болота, 60% у засушливого, 80% у земного, 100% у Гайи. Водные расы живут на тундре и болоте как на земном мире, на океане и земном — как на Гайе. Прирост населения зависит от свободного места, поэтому теперь и он совпадает с оригиналом. В уже идущих партиях вместимость планет остаётся прежней."
+      }
+    },
+    {
+      "id": "2026-10-25-gravity-androids-moo2",
+      "date": "2026-10-25T12:00:00+03:00",
+      "version": "0.1.46",
+      "kind": "changed",
+      "text": {
+        "en": "Gravity and androids now follow the original, in all games. A planet's gravity depends on both its size and its minerals: rich worlds are heavier, poor ones lighter. Unaccustomed gravity now costs its percentage of food and research too, not only of production, and a High-G race loses a quarter (not half) on a Low-G world. An android works like a colonist of its job plus 3 — by the planet's minerals or climate, buildings and government bonus — and an android worker pollutes like any worker.",
+        "ru": "Тяжесть планет и андроиды теперь как в оригинале, во всех партиях. Тяжесть мира зависит и от размера, и от недр: богатые миры тяжелее, бедные легче. Непривычная тяжесть стоит своего процента и еды, и науки, а не одного производства, а раса большой тяжести на лёгком мире теряет четверть, а не половину. Андроид работает как житель своего дела и ещё на 3 лучше — по недрам или климату, зданиям и прибавке строя, — и рабочий-андроид пачкает, как всякий рабочий."
+      }
+    },
+    {
+      "id": "2026-10-25-natives-confederation",
+      "date": "2026-10-25T12:00:00+03:00",
+      "version": "0.1.46",
+      "kind": "changed",
+      "text": {
+        "en": "Natives now farm like farmers of their planet plus 2 each, by its climate and your farming buildings: three natives bring a surplus of 6 on a desert, 9 on a terran world and more with Soil Enrichment (it used to be 6 anywhere). Confederation now loses a quarter of research, not half — as in the original.",
+        "ru": "Туземцы теперь пашут как фермеры своей планеты и ещё на 2 лучше каждый — по её климату и вашим зданиям для земледелия: трое туземцев дают излишек 6 на пустыне, 9 на земном мире и больше с почвенным обогащением (прежде — ровно 6 где угодно). Конфедерация теперь теряет четверть науки, а не половину — как в оригинале."
+      }
+    },
+    {
+      "id": "2026-10-25-leader-prices",
+      "date": "2026-10-25T12:00:00+03:00",
+      "version": "0.1.46",
+      "kind": "prices",
+      "text": {
+        "en": "Leaders' hiring fees now follow the original: each ability costs its own price times 10 gc for every rank (a superior ability twice as much), Megawealth doubles the abilities' price, and each technology a leader brings adds 10 to 40 gc by its research cost. Early leaders now cost from 30 gc instead of 200; the median fell from 500 to 220 gc; only top-rank leaders with several superior abilities became more expensive. Offers already made keep their price.",
+        "ru": "Цена найма лидеров теперь как в оригинале: каждая способность стоит своё число × 10 gc за каждое звание (выдающаяся — вдвое), «Богач» удваивает цену способностей, а каждая принесённая технология прибавляет от 10 до 40 gc по её цене в очках. Первые лидеры стоят теперь от 30 gc вместо 200, середина подешевела с 500 до 220 gc; дороже стали только лидеры высших званий с несколькими выдающимися способностями. Уже сделанные предложения сохраняют свою цену."
+      }
+    },
+    {
+      "id": "2026-10-25-browser-string-privacy",
+      "date": "2026-10-25T20:55:00+03:00",
+      "version": "0.1.47",
+      "kind": "changed",
+      "text": {
+        "en": "The privacy policy has changed: to tell living people from search engines and other robots, the site now records your browser string (User-Agent — the name and version of the browser and operating system that your browser reports to every site), whether the browser is driven by a program, and whether there was mouse, touch or keyboard input on the page — never what was pressed. It is kept under the same random browser number as your path through the game, for 180 days after your last visit, and deleting your account deletes it too. No IP address is collected. Details are in the privacy policy.",
+        "ru": "Изменилась политика конфиденциальности: чтобы отличать живых людей от поисковых и других роботов, сайт теперь записывает строку браузера (User-Agent — название и версию браузера и системы, которые браузер сам сообщает каждому сайту), признак, что браузером управляет программа, и был ли на странице ввод мышью, касанием или клавишами — но не что именно нажато. Хранится это под тем же случайным номером браузера, что и путь по игре, 180 дней после последнего визита; удаление записи удаляет и это. IP-адрес не собирается. Подробно — в политике конфиденциальности."
+      }
+    },
+    {
+      "id": "2026-10-25-access-tiers",
+      "date": "2026-10-25T21:00:00+03:00",
+      "version": "0.1.47",
+      "kind": "changed",
+      "text": {
+        "en": "Access tiers have arrived. Every account registered before this update has the Player tier — free and for good, nothing changes for you: any galaxy, any save, your ship designs and build orders in the library. New accounts start as Novices: Small and Medium galaxies for free, without saving to the library; the Player tier opens the rest. Alpha testers, Co-Founders and Founders have everything. Your tier is shown in your profile.",
+        "ru": "Появились ступени доступа. У каждой записи, заведённой до этого обновления, — ступень «Игрок», бесплатно и навсегда: для вас ничего не меняется — любые галактики, любые сохранения, проекты кораблей и порядки стройки в библиотеке. Новые записи начинают «Новичком»: малая и средняя галактика бесплатно, без сохранения в библиотеку; остальное открывает ступень «Игрок». Альфа-тестерам, сооснователям и отцам-основателям открыто всё. Ступень видна в личном кабинете."
+      }
+    },
+    {
+      "id": "2026-10-25-tier-marks-explored-placement",
+      "date": "2026-10-25T23:00:00+03:00",
+      "version": "0.1.48",
+      "kind": "new",
+      "text": {
+        "en": "Next to a player's name there is now the mark of their access tier — in the menu, the lobby, the council, the empire profiles and the rating: a hollow ring for a guest, one chevron for a Novice, two for a Player, a star for an Alpha tester, an outlined crown for a Co-Founder and a filled crown for a Founder; hover it to read the name. When your ships explore new systems, the screen of every such system now opens by itself, one after another, as if you clicked the star — even when the turn also brought a scene. The Colonies screen has a button for default placement in all colonies at once (two presses, since it rewrites placements set by hand).",
+        "ru": "Рядом с именем игрока теперь знак его ступени доступа — в меню, лобби, совете, профилях империй и рейтинге: пустое кольцо у гостя, одна нашивка у новичка, две — у игрока, звезда — у альфа-тестера, венец контуром — у сооснователя, залитый венец — у отца-основателя; наведите курсор, чтобы прочесть название. Когда ваши корабли разведывают новые системы, экран каждой такой системы теперь открывается сам, по очереди, как по щелчку на звезду, — даже если в тот же ход случилась сцена. В сцене «Колонии» появилась кнопка расстановки по умолчанию сразу во всех колониях (в два нажатия: она переписывает расстановку, выставленную руками)."
+      }
+    },
+    {
+      "id": "2026-10-25-issue-tracker",
+      "date": "2026-10-25T23:30:00+03:00",
+      "version": "0.1.49",
+      "kind": "new",
+      "text": {
+        "en": "There is now an issue and bug tracker at /issues — the link is in the bottom right corner of the main menu, and a new issue can be created right from a game through the Game menu. An issue has a title, a description, the expected and the actual result and files — up to five, 2 MB each, pictures and plain text only; a screenshot can be pasted with Ctrl+V. Every registered player sees all issues; Founders, Co-Founders, Alpha testers and the administrator set priorities and statuses.",
+        "ru": "Появился трекер задач и ошибок по адресу /issues — ссылка в правом нижнем углу главного меню, а новую задачу можно завести прямо из партии через меню «Игра». У задачи заголовок, описание, ожидаемый и фактический результат и файлы — до пяти, по 2 МБ, только картинки и простой текст; снимок экрана вставляется через Ctrl+V. Все задачи видны каждому зарегистрированному игроку; приоритет и статус выставляют отцы-основатели, сооснователи, альфа-тестеры и администратор."
+      }
+    },
+    {
+      "id": "2026-10-26-tutorial-pointer",
+      "date": "2026-10-26T10:00:00+03:00",
+      "version": "0.1.50",
+      "kind": "new",
+      "text": {
+        "en": "The tutorial now leads you step by step: every step is split into single clicks numbered like 2.1 and 2.2, and an animated cursor shows where to click — a frame around the button, star or planet, a click or a double click. The tutorial card lists all steps with check marks. Also fixed: a double click on a planet in the system window sometimes switched the window to a star that lay under it on the map.",
+        "ru": "Обучение теперь ведёт по шагам: каждый шаг разбит на действия по одному щелчку с номерами 2.1, 2.2, а анимированный курсор показывает, куда нажать, — рамка вокруг кнопки, звезды или планеты, щелчок или двойной щелчок. В карточке обучения — список всех шагов с галочками. Исправлено: двойной щелчок по планете в окне системы иногда переключал окно на звезду, лежавшую под ним на карте."
+      }
+    },
+    {
+      "id": "2026-11-05-save-designs",
+      "date": "2026-11-05T12:00:00+03:00",
+      "version": "0.1.51",
+      "kind": "loss",
+      "text": {
+        "en": "A game loaded from a save could mix up ship designs: if a space monster had fought in it, every ship got the neighbouring design in the list — sometimes another empire's. Such a ship showed a code instead of its name and could not explore on its own. Loading is fixed. A game already loaded with this error keeps the mixed-up ships: load it again from the same save — the save itself is intact.",
+        "ru": "Партия, поднятая из сохранения, могла перепутать проекты кораблей: если в ней уже был бой с космическим чудищем, каждый корабль получал соседний проект по списку — порой чужой империи. Такой корабль показывал код вместо названия и не мог разведывать сам. Загрузка исправлена. В партии, уже поднятой с этой ошибкой, корабли так и остались перепутанными: поднимите её из того же сохранения ещё раз — само сохранение цело."
+      }
+    },
+    {
+      "id": "2026-11-05-ship-card",
+      "date": "2026-11-05T12:00:00+03:00",
+      "version": "0.1.51",
+      "kind": "changed",
+      "text": {
+        "en": "In the fleet window, hovering a ship shows its class and design, and clicking it opens the ship card. Which ships to send is now chosen with the small box in the corner of each cell. Under Game on the galaxy map you now see the name of the game; the sound icons have moved to the right panel above the Turn button, next to a new gear that opens the settings in your profile. The separate Settings item in the Game menu is gone — it opened the same profile.",
+        "ru": "В окне флота подсказка корабля называет его класс и проект, а щелчок по кораблю открывает его карточку. Какие корабли отправить, теперь отмечается квадратиком в углу ячейки. Под «Игрой» на карте галактики — название партии; значки звука переехали на правую панель над кнопкой хода, рядом новая шестерёнка — настройки в личном кабинете. Отдельного пункта «Настройки» в меню «Игра» больше нет: он открывал тот же кабинет."
+      }
+    },
+    {
+      "id": "2026-11-05-registration",
+      "date": "2026-11-05T12:00:00+03:00",
+      "version": "0.1.51",
+      "kind": "fixed",
+      "text": {
+        "en": "Registration now says plainly what is wrong with a field — for example, that the password must be from 8 to 100 characters — instead of a technical message. If confirmation letters are not going out, the registration screen warns about it before you fill in the form.",
+        "ru": "Регистрация теперь говорит прямо, что не так с полем, — например, что пароль должен быть от 8 до 100 символов, — а не служебной фразой. Если письма с подтверждением не уходят, экран регистрации предупреждает об этом до того, как вы заполните форму."
+      }
+    },
+    {
+      "id": "2026-12-07-leader-offer-stays",
+      "date": "2026-12-07T12:00:00+03:00",
+      "version": "0.1.52",
+      "kind": "changed",
+      "text": {
+        "en": "A leader who offers service now waits for your decision for the whole 30 turns from the moment they appear — as in Master of Orion II. Answering \"not now\" no longer sends them away: they stay in the Leaders window until the term shown on their card, and you can hire them later for the same price.",
+        "ru": "Лидер, предложивший службу, теперь ждёт вашего решения все 30 ходов с момента появления — как в Master of Orion II. Ответ «не сейчас» больше не отсылает его: лидер остаётся в окне «Лидеры» до срока, указанного в его карточке, и нанять его можно позже по той же цене."
+      }
+    },
+    {
+      "id": "2026-12-20-switch-at-turn-end",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.53",
+      "kind": "fixed",
+      "text": {
+        "en": "Changing the build no longer cuts the stored production the moment you click: the stock is cut once, at the end of the turn — and only if the build is really different by then. Change your mind and return the previous build before the end of the turn, and nothing is lost. Housing and Trade Goods no longer take part in this mechanic at all: switching to them and back never touches the stock. The warning before a change is still there and explains the rule.",
+        "ru": "Смена стройки больше не срезает накопленную продукцию в момент нажатия: запас срезается один раз и только в конце хода — и лишь если к концу хода стройка действительно другая. Передумать и вернуть прежнюю стройку до конца хода можно без потерь. «Дома» и «Товары» в этой механике больше не участвуют вовсе: переход на них и обратно запаса не трогает. Предупреждение перед сменой осталось и объясняет правило."
+      }
+    },
+    {
+      "id": "2026-12-20-lobby",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.54",
+      "kind": "fixed",
+      "text": {
+        "en": "Joining a multiplayer game no longer races against the start: you enter the lobby right away, choose your race, banner and names there, and the creator can start only when everyone at the table is ready. If you take longer than 3 minutes, the server asks whether you need 2 more minutes; silence for 15 seconds marks you as away, and the creator may remove you from the lobby. Everyone sees the same table with the status of every player.",
+        "ru": "Вход в многопользовательскую партию больше не гонка со стартом: вы попадаете в лобби сразу, выбираете расу, знамя и имена уже там, а создатель может начать лишь тогда, когда за столом все готовы. Если выбор затянулся дольше трёх минут, сервер спросит, нужны ли вам ещё две минуты; молчание в течение пятнадцати секунд пометит вас ушедшим, и создатель сможет удалить вас из лобби. Все видят один и тот же стол со статусом каждого игрока."
+      }
+    },
+    {
+      "id": "2026-12-20-taxes",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.55",
+      "kind": "new",
+      "text": {
+        "en": "Empire taxes, as in Master of Orion II: a switcher right under the Treasury segment on the galaxy map sets your tax rate in steps of 10%, up to 50%. The share is taken from all your colonies' production and goes to the treasury one to one, at the end of the same turn — the rest still goes into builds. The row shows the rate and how much the treasury will get per turn.",
+        "ru": "Налоги империи, как в Master of Orion II: переключателем сразу под сегментом казны на карте галактики задаётся ставка — ступени по 10%, до 50%. Доля забирается из производства всех ваших колоний и уходит в казну один к одному, концом того же хода — остальное по-прежнему идёт в стройку. Строка показывает ставку и сколько казна получит за ход."
+      }
+    },
+    {
+      "id": "2026-12-20-prominent-defaults",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.55",
+      "kind": "changed",
+      "text": {
+        "en": "The «Default placement — all colonies» button in the header of the Colonies screen is now prominent: accent border and fill, larger — it was easy to miss among the quiet header rows.",
+        "ru": "Кнопка «Расстановка по умолчанию — всем колониям» в шапке сцены «Колонии» стала заметной: рамка и заливка акцента, крупнее — прежде её легко было не заметить среди тихих строк шапки."
+      }
+    },
+    {
+      "id": "2026-12-20-famine-named",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.56",
+      "kind": "fixed",
+      "text": {
+        "en": "When a colony loses people to famine, the turn report now says so in the line itself: how much food it lacked. And when you send colonists to another system, the Colonies screen recounts the growth of all your colonies at once — the freighters you sent are already carrying, and the famine they cause is visible before the turn is counted, not only in its results.",
+        "ru": "Когда колония теряет жителей от голода, итоги хода теперь называют это в самой строке: сколько единиц еды не хватило. А после отправки жителей в другую систему сцена «Колонии» сразу пересчитывает прирост всех колоний: отправленные грузовики уже заняны подвозом, и голод от этого виден до конца хода, а не только в его итогах."
+      }
+    },
+    {
+      "id": "2026-12-20-leader-salary-in-income",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.56",
+      "kind": "fixed",
+      "text": {
+        "en": "The Income/Treasury figure on the galaxy screen now includes the leaders' salary: the number promised by the Leaders screen and the one shown under the treasury are the same money.",
+        "ru": "Число Income/Treasury на сцене «Галактика» теперь учитывает жалованье лидеров: то, что обещает экран «Лидеры», и то, что стоит под казной, — одни и те же деньги."
+      }
+    },
+    {
+      "id": "2026-12-20-system-drag-colonists",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.56",
+      "kind": "new",
+      "text": {
+        "en": "In the Star System window, colonists now travel from planet to planet by dragging: press your colony and drag it onto another — the familiar transfer window opens with the target already chosen. Within one system this is free and instant, as in Master of Orion II.",
+        "ru": "В окне «Звёздная система» жители переезжают с планеты на планету тащением: зажмите свою колонию и тяните её до другой — откроется знакомое окно переноса с уже выбранной целью. Внутри одной системы это бесплатно и сразу, как в Master of Orion II."
+      }
+    },
+    {
+      "id": "2026-12-20-system-population-marks",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.56",
+      "kind": "new",
+      "text": {
+        "en": "The Star System diagram now shows population and growth under every colony: «12 · +4k» — growth in the red when the colony is losing people.",
+        "ru": "Схема звёздной системы теперь показывает у каждой колонии её жителей и прирост: «12 · +4 тыс.» — убыль подсвечена красным."
+      }
+    },
+    {
+      "id": "2026-12-20-log-screen",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.56",
+      "kind": "new",
+      "text": {
+        "en": "A new Log screen keeps every event of yours turn by turn: what grew, what was built, what was lost. Search by event kind, jump to a turn, filters, pages of 10 turns. Good events wear their shades of green, losses — of red, and neutral news — of grey; each kind keeps its own shade. The Log link stands under the notes on the right panel; the log lives for 3 days after the game ends.",
+        "ru": "Новая сцена «Журнал» хранит все ваши события по ходам: что выросло, что построено, что потеряно. Поиск по типу события, прыжок к ходу, фильтры, страницы по 10 ходов. Хорошие события носят свои оттенки зелёного, потери — красного, нейтральные вести — серого; у каждого типа оттенок один и тот же. Ссылка «Журнал» стоит под заметками правой панели; журнал живёт ещё 3 дня после конца партии."
+      }
+    },
+    {
+      "id": "2026-12-20-replay",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.56",
+      "kind": "new",
+      "text": {
+        "en": "Every game now records a replay: snapshots of all turns and your log travel in one file to your machine (Game menu → Replay). Bring the file back — and the game rises from any turn you choose, with its log in place. On the server the replay lives for 3 days after the game ends.",
+        "ru": "Каждая партия теперь пишет реплей: снапшоки всех ходов и ваш журнал одним файлом уходят на локальную машину (меню «Игра» → «Реплей»). Верните файл — и партия поднимется с любого выбранного хода, журнал при ней. На сервере реплей живёт ещё 3 дня после конца партии."
+      }
+    },
+    {
+      "id": "2026-12-20-draggable-windows",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.56",
+      "kind": "new",
+      "text": {
+        "en": "Windows standing over the galaxy map — the star system, colonist transfer, notes, the ship card, saves, the replay — now drag by their title bar: hold the title and move the window aside to look at the map underneath.",
+        "ru": "Окна, что стоят поверх карты галактики, — система, перенос жителей, заметки, карточка корабля, сохранения, реплей — теперь тащатся за заголовок: придержите заголовок и отодвиньте окно, чтобы заглянуть на карту."
+      }
+    },
+    {
+      "id": "2026-12-20-library-button-hidden",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.56",
+      "kind": "changed",
+      "text": {
+        "en": "The ship design screen no longer shows the \"To library\" button to free-tier players: the library is part of the Player tier, and a greyed-out button only invited a refusal. The build-order editor follows the same rule.",
+        "ru": "Окно проекта корабля больше не показывает кнопку «в библиотеку» игрокам бесплатной ступени: библиотека проектов открывается ступенью «Игрок», а погашенная кнопка лишь звала нажать и получить отказ. То же правило — у редактора порядка стройки."
+      }
+    },
+    {
+      "id": "2026-12-20-food-summary-with-delivery",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.57",
+      "kind": "fixed",
+      "text": {
+        "en": "The food balance on the galaxy map now agrees with the Colonies screen: it counts the food that freighters are carrying to hungry colonies that very turn. The old mismatch (+1 in Colonies, −2 on the map) was one number shown with the delivery and without it.",
+        "ru": "Баланс еды на карте галактики теперь сходится со сценой «Колонии»: в него входит и еда, которую грузовики везут голодающим колониям в этот же ход. Прежнее расхождение (+1 в «Колониях», −2 на карте) было одним числом, показанным с подвозом и без него."
+      }
+    },
+    {
+      "id": "2026-12-20-battle-scan-pick",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.57",
+      "kind": "fixed",
+      "text": {
+        "en": "Scan in a tactical battle now picks its target: press Scan and click any ship — a monster too. Before, the button always looked at the ship you were steering, and a monster could not be scanned at all.",
+        "ru": "Scan в тактическом бою теперь выбирает цель: нажмите Scan и щёлкните по любому кораблю — чудище в том числе. Прежде кнопка осматривала корабль, которым вы ходили, и просканировать чудище было нечем."
+      }
+    },
+    {
+      "id": "2026-12-20-fleet-upkeep",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.57",
+      "kind": "new",
+      "text": {
+        "en": "The fleet costs upkeep, as in the original: command points over your limit at 10 credits a point, and freighters busy with food runs and colonist transfers at half a credit each. The sum is named in the turn report and already taken out of the empire income everywhere — the treasury on the map, the Income/Treasury figure and the Info budget.",
+        "ru": "Флот стоит содержания, как в оригинале: командные очки сверх лимита — по 10 кредитов за очко, грузовики, занятые подвозом еды и рейсами жителей, — по половине кредита за штуку. Сумма названа в отчёте хода и уже вычтена из дохода империи везде: казна на карте, число Income/Treasury и бюджет «Инфо»."
+      }
+    },
+    {
+      "id": "2026-12-20-swamp-surface-swap",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.57",
+      "kind": "changed",
+      "text": {
+        "en": "The swamp behind a colony is a new photograph: a sunset over the Okefenokee wetlands — water with lilies and cypress silhouettes at the horizon, instead of water shot up close. The photo is in the public domain; the source is named in CREDITS, as for every surface.",
+        "ru": "Болото за колонией теперь другой снимок: закат над болотами Окефеноки — вода с лилиями и силуэты кипарисов у горизонта, а не вода в упор. Снимок в общественном достоянии, источник назван в CREDITS, как у всякой поверхности."
+      }
+    },
+    {
+      "id": "2026-12-20-waiting-names",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.57",
+      "kind": "fixed",
+      "text": {
+        "en": "Above the End Turn button the game now waits for NAMES: \"Waiting for: Wolf\", not a string of digits. Waiting for a stranger reads easier when you know whom you are waiting for.",
+        "ru": "Над кнопкой хода партия теперь ждёт ИМЕНА: «ждём: Wolf», а не набор цифр. Ждать человека проще, когда знаешь, кого именно ждёшь."
+      }
+    },
+    {
+      "id": "2026-12-20-transfer-by-distance",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.57",
+      "kind": "fixed",
+      "text": {
+        "en": "A colonist transfer between systems is no longer instant: it takes as many turns as the distance and the best engines of your empire give — the same mechanics as fleet flights, star gates included. Colonists leave at once and arrive by the end of the arrival turn.",
+        "ru": "Рейс жителей между системами больше не мгновенный: он идёт столько ходов, сколько выходит по расстоянию и лучшим двигателям вашей империи — той же механикой, что перелёты флотов, звёздные врата в том числе. Жители уходят сразу, а на новом месте их ждут концом хода прибытия."
+      }
+    },
+    {
+      "id": "2026-12-20-food-freighters-reserved",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.57",
+      "kind": "fixed",
+      "text": {
+        "en": "Freighters needed to carry food to starving colonies are reserved before anything else: a colonist transfer no longer takes the very trucks that were about to feed the hungry. With a food surplus and free freighters the starving now get their food, and the transfer window shows the trucks that are truly free.",
+        "ru": "Грузовики, нужные для подвоза еды голодающим колониям, занимаются раньше всего остального: рейс жителей больше не забирает машины, которые вот-вот повезли бы еду. При излишке еды и свободных грузовиках голодающие получают своё, а окно переноса показывает по-настоящему свободные машины."
+      }
+    },
+    {
+      "id": "2026-12-20-useless-buildings",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.57",
+      "kind": "new",
+      "text": {
+        "en": "Buildings that give THIS colony nothing no longer appear in its build list: farming buildings where a farmer grows no food, the radiation shield off a radiated world, the gravity generator on a world with no gravity penalty. If such a building already stands in the queue from earlier times, its line is violet — you see what your production is paying for.",
+        "ru": "Здания, которые этой колонии ничего не дают, больше не попадают в её список стройки: фермерские — там, где фермер не растит еду, радиационный щит — вне облучённой планеты, гравитационный генератор — на мире без штрафа тяжести. Стоящее в очереди с прежних времён такое здание подсвечено фиолетовым — видно, за что платит производство."
+      }
+    },
+    {
+      "id": "2026-12-20-save-rises-lobby",
+      "date": "2026-12-20T00:00:00+03:00",
+      "version": "0.1.57",
+      "kind": "fixed",
+      "text": {
+        "en": "A save of a multiplayer game now rises as a lobby, like a new game. Everyone who played it sees it among the open games; any of them may load it — the one who loads gathers the table and starts when everyone confirms readiness. The old players take their own empires, strangers have nothing to do at that table, and the start does not regenerate the galaxy: the game continues from the turn it was saved.",
+        "ru": "Сохранение мультиплеерной партии теперь поднимается лобби, как новая партия. В списке открытых её видят все, кто в ней играл; поднять может любой из них — поднявший собирает стол и стартует, когда все подтвердят готовность. Прежние игроки входят за свои империи, посторонним за этим столом делать нечего, а старт не пересоздаёт галактику: партия продолжается с хода сохранения."
+      }
+    },
+    {
+      "id": "2026-12-22-social-panel",
+      "date": "2026-12-22T00:00:00+03:00",
+      "version": "0.1.58",
+      "kind": "new",
+      "text": {
+        "en": "The entry screen now has a social panel: the player list with online statuses, friends, mute and a chat — to the left of the cover. Three tabs: Friends (the default), All (friends on top, online or not) and Online (friends on top while they are online). Online means the player was active within the last 3 minutes; otherwise the line shows how long ago — minutes, hours or days. You can add anyone as a friend and mute anyone, so their lines no longer reach your chat.",
+        "ru": "На входной сцене теперь есть соцблок: список игроков с онлайн-статусами, друзья, мьют и чат — слева от заставки. Три вкладки: «Друзья» (по умолчанию), «Все» (друзья сверху, онлайн или нет) и «Онлайн» (друзья сверху, пока сами в сети). Онлайн — игрок был активен последние 3 минуты; иначе в строке видно, как давно, — минутами, часами или днями. Любого можно добавить в друзей и замьютить, чтобы его сообщения больше не приходили в ваш чат."
+      }
+    },
+    {
+      "id": "2026-12-22-direct-messages",
+      "date": "2026-12-22T00:00:00+03:00",
+      "version": "0.1.59",
+      "kind": "new",
+      "text": {
+        "en": "Right-click a player in the entry-screen list to open a private talk with them. The talk history lives for a year — come back a month later and you will still see what was said; a muted player does not reach your private talk either. The general chat is now titled General, to tell it from private talks.",
+        "ru": "Щёлкните по игроку в списке входной сцены правой кнопкой — откроется личная переписка с ним. История переписки живёт год: вернувшись через месяц, вы увидите, о чём говорили; замьюченный игрок не приходит и в личку. Общий чат получил заголовок «Общий», чтобы отличать его от личных переписок."
+      }
+    },
+    {
+      "id": "2026-12-24-social-all-offline",
+      "date": "2026-12-24T00:00:00+03:00",
+      "version": "0.1.59",
+      "kind": "fixed",
+      "text": {
+        "en": "The All tab of the player list now really shows all the players: an offline player who is not your friend also has a line there, with how long ago they were last active. Players who have not been seen since the list appeared are shown as \"not yet seen\". The Friends and Online tabs work as before.",
+        "ru": "Вкладка «Все» в списке игроков теперь показывает и вправду всех: офлайн-игрок, не записанный у вас в друзьях, тоже стоит там строкой — с пометкой, как давно он был активен. Тех, кого список ещё ни разу не видел в деле, помечает «ещё не заходил(а)». Вкладки «Друзья» и «Онлайн» работают, как прежде."
+      }
+    },
+    {
+      "id": "2026-12-27-build-switch-paid",
+      "date": "2026-12-27T00:00:00+03:00",
+      "version": "0.1.60",
+      "kind": "fixed",
+      "text": {
+        "en": "The build window no longer promises \"already paid — it completes at the end of the turn\" right after you switch projects: switching cuts part of the stock at the end of the turn, and the promise is now made only about the stock that truly survives it. Before, moving from stockpiling to a freshly researched building claimed a free completion, while the turn's switching penalty ate it and the building had to be bought anew.",
+        "ru": "Окно стройки больше не обещает «уже оплачено — завершится концом хода» сразу после перестановки: смена стройки концом хода срезает часть запаса, и обещание теперь даётся только о запасе, который этот штраф правда переживёт. Прежде перестановка с накопления на только что изученное здание обещала бесплатную достройку, а штраф смены её съедал — и здание приходилось выкупать заново."
+      }
+    },
+    {
+      "id": "2026-12-27-races-to-original",
+      "date": "2026-12-27T00:00:00+03:00",
+      "version": "0.1.61",
+      "kind": "changed",
+      "text": {
+        "en": "Two race powers now match the original exactly. Tolerant populations no longer treat every world as Terran: instead, any climate suits them 25 points better, so hostile worlds hold fewer of them and Terran ones hold more. The Federation assimilates conquered subjects four times faster instead of twice.",
+        "ru": "Две способности рас теперь в точности как в оригинале. Неприхотливые больше не считают любой мир земным: вместо этого любой климат пригоднее им на 25 пунктов — враждебные миры вмещают их меньше, а земные больше. Федерация обращает завоёванных подданных в своих вчетверо быстрее, а не вдвое."
+      }
+    },
+    {
+      "id": "2026-12-27-economics-and-government",
+      "date": "2026-12-27T00:00:00+03:00",
+      "version": "0.1.62",
+      "kind": "changed",
+      "text": {
+        "en": "The empire's economy grows a ladder of its own. Seven new technologies: Ship Construction Cost (-5% to every ship) and Military Storage in Military Tactics; Supreme Cost Efficiency (-10% to buildings and ships, +10% trade goods and housing) in Macro Economics; Improved Marketplaces (+20% storage) in Teaching Methods; Ultimate Work Process (-20%, +20%, +20%) and Ultimate Storage Logistics (+50%) in Advanced Government; Galactic Logistics (+100%) in Galactic Economics. The storage share now adds up past 100% (up to 200%): the excess of the banked production flows into the next build, and past 100% the Storage project leaves the build menu. Advanced Government now shows each empire only its own government upgrade. Assimilation runs at the original's pace: 8 turns per colonist, 20 for Unification. Cybernetic crews repair knocked-out systems in battle (5% a round), and Warlord's barracks hold twice the troops.",
+        "ru": "Экономика империи отращивает свою лестницу. Семь новых технологий: «Стоимость кораблестроения» (−5% на любой корабль) и «Военное накопление» в Военной тактике; «Высшая экономичность» (−10% на здания и корабли, +10% товары и дома) в Макроэкономике; «Улучшенные рынки» (+20% к накоплению) в Методах обучения; «Совершенный производственный процесс» (−20%, +20%, +20%) и «Совершенная логистика накопления» (+50%) в Развитом правлении; «Галактическая логистика» (+100%) в Галактической экономике. Доля накопления теперь складывается и за 100% (до 200%): излишек накопленного уходит в следующую постройку, а за 100% «Накопление» исчезает из списка стройки. «Развитое правление» показывает империи только её собственный апгрейд строя. Ассимиляция идёт в темпе оригинала: 8 ходов на подданного, объединению — 20. Кибернетические команды чинят выбитые системы прямо в бою (5% за круг), а казармы военачальника держат вдвое больше бойцов."
       }
     }
   ]

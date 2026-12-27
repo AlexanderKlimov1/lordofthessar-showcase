@@ -332,6 +332,11 @@ public class BalanceRunService {
         if (!repository.findAllByStatus(RUNNING).isEmpty()) {
             throw new ConflictException("balance.runInProgress");
         }
+        // Империй не больше, чем помещается в галактику (GalaxySize.getMaxEmpires): партия получила
+        // бы предел молча, и места заказа сверх него мерили бы пустоту.
+        if (request.empires() != null && request.empires() > galaxySize(request).getMaxEmpires()) {
+            throw new ConflictException("balance.tooManyEmpires", galaxySize(request).getMaxEmpires());
+        }
 
         long seed = request.seed() == null ? System.nanoTime() : request.seed();
         String kind = kind(request);

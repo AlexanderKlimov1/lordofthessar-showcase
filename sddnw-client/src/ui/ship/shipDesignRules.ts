@@ -118,20 +118,10 @@ function sum(picks: Pick[], type: string): number {
 }
 
 /**
- * Во сколько раз обволакивающий удар сильнее обычного — то же число, что на сервере
- * (`ShipDesignRules.ENVELOPING_SIDES`): в бою он приходится на цель четыре раза.
- */
-const ENVELOPING_SIDES = 4;
-
-/** Обволакивает ли этот ствол цель — сам собой (плазма, Копьё новы) или модификацией ENV. */
-const pickEnvelops = (pick: Pick): boolean =>
-  pick.component.envelops === true || pick.modifications.some((mod) => mod.envelops);
-
-/**
  * Залп проекта: урон всех стволов за заход, без приборов и расы.
  *
- * Обволакивающий удар входит вчетверо — правилом оригинала и сервера: он приходится на
- * цель четыре раза, по разу на каждую сторону.
+ * Обволакивающий удар входит своим уроном, как на сервере (15.10.2026): его сила — против щита
+ * (`ShipDesignRules.ENVELOPING_SHIELD_FACTOR`), а щиты в залп не входят.
  */
 /** Запас щита на единицу класса — число MOO II, как на сервере (`ShipDesignRules`). */
 const SHIELD_POOL_PER_CLASS = 5;
@@ -149,8 +139,7 @@ function salvo(picks: Pick[]): number {
   return picks
     // Бомбы в залп не входят — пункт 25: по кораблям они не бьют (так же считает сервер).
     .filter((pick) => pick.component.slot === 'WEAPON' && pick.component.weaponKind !== 'BOMB')
-    .reduce((total, pick) => total + focused(pick, pickDamage(pick)) * pickShots(pick) * pick.count
-      * (pickEnvelops(pick) ? ENVELOPING_SIDES : 1), 0);
+    .reduce((total, pick) => total + focused(pick, pickDamage(pick)) * pickShots(pick) * pick.count, 0);
 }
 
 /**

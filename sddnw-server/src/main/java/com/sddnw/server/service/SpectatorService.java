@@ -2,7 +2,14 @@ package com.sddnw.server.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sddnw.server.domain.Building;
+import com.sddnw.server.domain.ColonyProject;
 import com.sddnw.server.domain.entity.EmpireHistoryEntity;
+import com.sddnw.server.domain.entity.PlanetBuildingEntity;
+import com.sddnw.server.domain.enums.PlanetFind;
+import com.sddnw.server.domain.enums.PlanetGravity;
+import com.sddnw.server.domain.enums.SpaceMonster;
+import com.sddnw.server.repository.PlanetBuildingRepository;
 import com.sddnw.server.domain.entity.FleetEntity;
 import com.sddnw.server.domain.entity.FleetShipEntity;
 import com.sddnw.server.domain.entity.GameEntity;
@@ -36,6 +43,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -56,6 +64,10 @@ import java.util.stream.Collectors;
  * </ul>
  * Прошлое партии пересчитать нечем, поэтому кадр ({@link SpectatorFrameEntity}) пишется в начале
  * каждого хода, после фиксации, и живёт, пока не станет старше отставания.
+ * <p>
+ * <b>Видно всё, править нечего</b> (21.10.2026, решение хозяина проекта): зритель проваливается в
+ * системы, видит планеты и колонии, состав флотов империй и силу чудищ. Править и писать игрокам
+ * ему нечем — у него нет ни места за столом, ни пропуска партии, только этот ответ для чтения.
  */
 @Service
 public class SpectatorService {
@@ -76,6 +88,12 @@ public class SpectatorService {
     private final SpectatorFrameRepository frames;
     private final AccountService accountService;
     private final ObjectMapper json;
+    private final PlanetBuildingRepository planetBuildings;
+    private final BuildingCatalog buildingCatalog;
+    private final IntelService intelService;
+    private final ColonyService colonyService;
+    private final ShipCatalog shipCatalog;
+    private final Messages messages;
 
     public SpectatorService(GameRepository gameRepository,
                             PlayerRepository playerRepository,
@@ -87,7 +105,19 @@ public class SpectatorService {
                             EmpireMightRules mightRules,
                             SpectatorFrameRepository frames,
                             AccountService accountService,
-                            ObjectMapper json) {
+                            ObjectMapper json,
+                            PlanetBuildingRepository planetBuildings,
+                            BuildingCatalog buildingCatalog,
+                            IntelService intelService,
+                            ColonyService colonyService,
+                            ShipCatalog shipCatalog,
+                            Messages messages) {
+        this.planetBuildings = planetBuildings;
+        this.buildingCatalog = buildingCatalog;
+        this.intelService = intelService;
+        this.colonyService = colonyService;
+        this.shipCatalog = shipCatalog;
+        this.messages = messages;
         this.gameRepository = gameRepository;
         this.playerRepository = playerRepository;
         this.starSystemRepository = starSystemRepository;
@@ -166,9 +196,69 @@ public class SpectatorService {
             SpectatorFrameDto stored = json.readValue(frame.getFrame(), SpectatorFrameDto.class);
             // Ход партии — нынешний, а не того кадра: зритель видит, насколько отстаёт.
             return new SpectatorFrameDto(stored.gameId(), stored.name(), stored.turn(), game.getTurn(),
-                    stored.widthParsecs(), stored.heightParsecs(), stored.empires(), stored.stars(), stored.fleets());
+                    stored.widthParsecs(), stored.heightParsecs(),
+                    stored.empires().stream().map(this::shown).toList(),
+                    stored.stars().stream().map(this::shown).toList(),
+                    stored.fleets().stream().map(this::shown).toList());
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Кадр зрителя не читается: " + e.getMessage(), e);
+        }
+    }
+
+    /*
+     * Подписи на языке зрителя. Кадр в базе один на ход и хранит коды: переведи его при записи,
+     * и язык того, кто считал ход, достался бы всем зрителям.
+     */
+
+    private SpectatorFrameDto.EmpireDto shown(SpectatorFrameDto.EmpireDto empire) {
+        return new SpectatorFrameDto.EmpireDto(empire.slot(), messages.empire(empire.name()), empire.raceName(),
+                empire.color(), empire.ai(), empire.colonies(), empire.populationK(), empire.might(), empire.alive(),
+                empire.production(), empire.research(), empire.technologies(), empire.fleetPower(), empire.credits());
+    }
+
+    private SpectatorFrameDto.StarDto shown(SpectatorFrameDto.StarDto star) {
+        String monster = star.monster() == null ? null : messages.label(SpaceMonster.valueOf(star.monster()));
+        List<SpectatorFrameDto.PlanetDto> planets = star.planets() == null ? null
+                : star.planets().stream().map(this::shown).toList();
+        return new SpectatorFrameDto.StarDto(star.id(), star.name(), star.x(), star.y(), star.starColor(),
+                star.special(), star.owners(), star.monster(), star.monsterStrength(), star.monsterHull(),
+                monster, planets);
+    }
+
+    private SpectatorFrameDto.PlanetDto shown(SpectatorFrameDto.PlanetDto planet) {
+        Map<String, Building> catalog = buildingCatalog.byCode();
+        List<String> names = planet.buildings() == null ? null : planet.buildings().stream()
+                .map(code -> catalog.containsKey(code) ? catalog.get(code).name() : code)
+                .toList();
+        return new SpectatorFrameDto.PlanetDto(planet.id(), planet.orbit(), planet.name(), planet.size(),
+                planet.climate(), planet.minerals(), planet.gravity(), planet.find(),
+                planet.find() == null ? null : messages.label(PlanetFind.valueOf(planet.find())),
+                planet.ownerSlot(), planet.population(), planet.maxPopulation(), planet.homeworld(),
+                planet.farmers(), planet.workers(), planet.scientists(), planet.buildings(), names,
+                planet.defenceCodes(), planet.project(), planet.projectDesign(),
+                colonyService.projectTitle(planet.project(), planet.projectDesign()));
+    }
+
+    private SpectatorFrameDto.FleetDto shown(SpectatorFrameDto.FleetDto fleet) {
+        List<SpectatorFrameDto.ShipsDto> composition = fleet.composition() == null ? null
+                : fleet.composition().stream()
+                        .map(row -> new SpectatorFrameDto.ShipsDto(messages.shown(row.design()), row.hull(),
+                                hullName(row.hull()), row.role(), row.armed(), row.ships()))
+                        .toList();
+        return new SpectatorFrameDto.FleetDto(fleet.slot(), fleet.systemId(), fleet.originId(), fleet.targetId(),
+                fleet.departureTurn(), fleet.arrivalTurn(), fleet.ships(), fleet.armed(), fleet.id(),
+                messages.shown(fleet.name()), composition);
+    }
+
+    /** Корпус по коду; корпус, которого справочник больше не знает (снятый мод), — своим кодом. */
+    private String hullName(String code) {
+        if (code == null) {
+            return null;
+        }
+        try {
+            return shipCatalog.hull(code).name();
+        } catch (NotFoundException e) {
+            return code;
         }
     }
 
@@ -192,12 +282,25 @@ public class SpectatorService {
         List<StarSystemEntity> systems = starSystemRepository.findAllByGameIdWithPlanets(gameId).stream()
                 .sorted(GameOrder.SYSTEMS)
                 .toList();
+        Map<UUID, ShipDesignEntity> designs = shipDesignService.designsOfGame(gameId);
+        // Постройки всех колоний — одной выборкой на партию, а не на планету (см. «Грабли»).
+        Map<String, Building> catalog = buildingCatalog.byCode();
+        Map<UUID, List<String>> builtOn = planetBuildings.findAllByPlanetIdIn(systems.stream()
+                        .flatMap(system -> system.getPlanets().stream())
+                        .filter(planet -> planet.getOwnerPlayerId() != null)
+                        .map(PlanetEntity::getId)
+                        .toList()).stream()
+                .collect(Collectors.groupingBy(PlanetBuildingEntity::getPlanetId,
+                        Collectors.mapping(PlanetBuildingEntity::getBuildingCode, Collectors.toList())));
         Map<UUID, Integer> colonies = new HashMap<>();
         Map<UUID, Integer> population = new HashMap<>();
         List<SpectatorFrameDto.StarDto> stars = new ArrayList<>(systems.size());
         for (StarSystemEntity system : systems) {
             List<Integer> owners = new ArrayList<>();
-            for (PlanetEntity planet : system.getPlanets()) {
+            List<SpectatorFrameDto.PlanetDto> planets = new ArrayList<>(system.getPlanets().size());
+            for (PlanetEntity planet : system.getPlanets().stream()
+                    .sorted(Comparator.comparing(PlanetEntity::getOrbit)).toList()) {
+                planets.add(planet(planet, slotOf, builtOn, catalog, designs));
                 UUID owner = planet.getOwnerPlayerId();
                 if (owner == null || !slotOf.containsKey(owner)) {
                     continue;
@@ -214,20 +317,31 @@ public class SpectatorService {
             stars.add(new SpectatorFrameDto.StarDto(system.getId(), system.getName(), system.getXParsec(),
                     system.getYParsec(), system.getStarColor() == null ? null : system.getStarColor().name(),
                     system.getSpecial(), owners,
-                    system.getMonster() == null ? null : system.getMonster().name()));
+                    Boolean.TRUE.equals(system.hasLiveMonster()) ? system.getMonster().name() : null,
+                    Boolean.TRUE.equals(system.hasLiveMonster()) ? system.getMonsterStrength() : null,
+                    Boolean.TRUE.equals(system.hasLiveMonster()) ? system.getMonster().getHullCode() : null,
+                    null, planets));
         }
 
         // Мощь — последний замер летописи: её пишет фаза хода, и зрителю незачем считать заново.
         Map<UUID, Integer> might = new HashMap<>();
+        Map<UUID, EmpireHistoryEntity> history = new HashMap<>();
         for (EmpireHistoryEntity row : historyRepository.findAllByGameIdAndTurn(gameId, game.getTurn() - 1)) {
+            history.put(row.getPlayerId(), row);
             might.put(row.getPlayerId(), mightRules.might(row.getFleetPower(), row.getPopulationK(),
                     row.getProduction(), row.getResearch(), row.getTechnologies()));
         }
         List<SpectatorFrameDto.EmpireDto> empires = players.stream()
-                .map(player -> new SpectatorFrameDto.EmpireDto(player.getSlot(), player.getName(), player.getRaceName(),
-                        player.getColor(), player.getPlayerType() != PlayerType.HUMAN,
-                        colonies.getOrDefault(player.getId(), 0), population.getOrDefault(player.getId(), 0),
-                        might.get(player.getId()), colonies.getOrDefault(player.getId(), 0) > 0))
+                .map(player -> {
+                    EmpireHistoryEntity row = history.get(player.getId());
+                    return new SpectatorFrameDto.EmpireDto(player.getSlot(), player.getName(), player.getRaceName(),
+                            player.getColor(), player.getPlayerType() != PlayerType.HUMAN,
+                            colonies.getOrDefault(player.getId(), 0), population.getOrDefault(player.getId(), 0),
+                            might.get(player.getId()), colonies.getOrDefault(player.getId(), 0) > 0,
+                            row == null ? null : row.getProduction(), row == null ? null : row.getResearch(),
+                            row == null ? null : row.getTechnologies(), row == null ? null : row.getFleetPower(),
+                            player.getCredits());
+                })
                 .toList();
 
         List<FleetEntity> fleets = fleetRepository.findAllByGameId(gameId).stream()
@@ -237,7 +351,6 @@ public class SpectatorService {
         Map<UUID, List<FleetShipEntity>> composition = fleetShipRepository
                 .findAllByFleetIdIn(fleets.stream().map(FleetEntity::getId).toList()).stream()
                 .collect(Collectors.groupingBy(FleetShipEntity::getFleetId));
-        Map<UUID, ShipDesignEntity> designs = shipDesignService.designsOfGame(gameId);
         Set<UUID> combat = designs.values().stream()
                 .filter(design -> Boolean.TRUE.equals(design.getRole().isCombat()))
                 .map(ShipDesignEntity::getId)
@@ -245,15 +358,29 @@ public class SpectatorService {
         List<SpectatorFrameDto.FleetDto> fleetRows = fleets.stream()
                 .map(fleet -> {
                     boolean flying = Boolean.TRUE.equals(fleet.isInFlight());
-                    boolean armed = composition.getOrDefault(fleet.getId(), List.of()).stream()
+                    List<FleetShipEntity> rows = composition.getOrDefault(fleet.getId(), List.of());
+                    boolean armed = rows.stream()
                             .anyMatch(row -> row.getShips() > 0 && combat.contains(row.getDesignId()));
+                    // Состав по проектам: боевые вперёд, затем по числу кораблей и по имени — порядок
+                    // строк не должен зависеть от случайных UUID.
+                    List<SpectatorFrameDto.ShipsDto> ships = rows.stream()
+                            .filter(row -> row.getShips() > 0 && designs.containsKey(row.getDesignId()))
+                            .map(row -> {
+                                ShipDesignEntity design = designs.get(row.getDesignId());
+                                return new SpectatorFrameDto.ShipsDto(design.getName(), design.getHullCode(), null,
+                                        design.getRole().name(), combat.contains(design.getId()), row.getShips());
+                            })
+                            .sorted(Comparator.comparing((SpectatorFrameDto.ShipsDto row) -> !row.armed())
+                                    .thenComparing(SpectatorFrameDto.ShipsDto::ships, Comparator.reverseOrder())
+                                    .thenComparing(SpectatorFrameDto.ShipsDto::design))
+                            .toList();
                     return new SpectatorFrameDto.FleetDto(slotOf.get(fleet.getOwnerPlayerId()),
                             flying ? null : fleet.getStarSystemId(),
                             flying ? fleet.getOriginSystemId() : null,
                             flying ? fleet.getTargetSystemId() : null,
                             flying ? fleet.getDepartureTurn() : null,
                             flying ? fleet.getArrivalTurn() : null,
-                            fleet.getShips(), armed);
+                            fleet.getShips(), armed, fleet.getId(), fleet.getName(), ships);
                 })
                 .sorted(Comparator.comparing(SpectatorFrameDto.FleetDto::slot)
                         .thenComparing(row -> String.valueOf(row.systemId() == null ? row.originId() : row.systemId())))
@@ -261,5 +388,31 @@ public class SpectatorService {
 
         return new SpectatorFrameDto(gameId, game.getName(), game.getTurn(), game.getTurn(),
                 game.getWidthParsecs(), game.getHeightParsecs(), empires, stars, fleetRows);
+    }
+
+    /**
+     * Планета глазами всевидящего: колония целиком, кроме того, что зрителю ни к чему (очередь
+     * стройки, ручные настройки хозяина). Хозяин — место империи, а не номер игрока: номер
+     * игрока зрителю ничего не говорит.
+     */
+    private SpectatorFrameDto.PlanetDto planet(PlanetEntity planet, Map<UUID, Integer> slotOf,
+                                               Map<UUID, List<String>> builtOn, Map<String, Building> catalog,
+                                               Map<UUID, ShipDesignEntity> designs) {
+        Integer owner = planet.getOwnerPlayerId() == null ? null : slotOf.get(planet.getOwnerPlayerId());
+        boolean colony = owner != null;
+        List<String> built = colony ? builtOn.getOrDefault(planet.getId(), List.of()) : List.of();
+        ShipDesignEntity design = colony && ColonyProject.isShip(planet.getProjectCode())
+                ? designs.get(planet.getProjectDesignId()) : null;
+        return new SpectatorFrameDto.PlanetDto(planet.getId(), planet.getOrbit(), planet.getName(),
+                planet.getPlanetSize().name(), planet.getClimate().name(), planet.getMinerals().name(),
+                PlanetGravity.of(planet.getPlanetSize(), planet.getMinerals(), planet.getHomeworld()).name(),
+                planet.getFind() == null ? null : planet.getFind().name(), null,
+                owner, planet.getPopulation(), planet.getMaxPopulation(),
+                colony ? planet.getHomeworld() : Boolean.FALSE,
+                colony ? planet.getFarmers() : null, colony ? planet.getWorkers() : null,
+                colony ? planet.getScientists() : null,
+                colony ? built : null, null,
+                colony ? intelService.defences(built.stream().map(catalog::get).filter(Objects::nonNull).toList()) : null,
+                colony ? planet.getProjectCode() : null, design == null ? null : design.getName(), null);
     }
 }

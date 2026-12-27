@@ -45,7 +45,7 @@ class PlanetFindRewardTest {
             playerEvents, choices, Mockito.mock(com.sddnw.server.repository.StarSystemRepository.class), presence,
             Mockito.mock(GameAccess.class));
     private final ResearchCatalog.TechnologyPlace colonyShip = new ResearchCatalog.TechnologyPlace("power", 2, 50,
-            new com.sddnw.server.dto.ResearchOptionDto("colony-ship", "Colony Ship", "", Boolean.TRUE, null, null));
+            new com.sddnw.server.dto.ResearchOptionDto("colony-ship", "Colony Ship", "", Boolean.TRUE, null, null, null));
 
     private final GameEntity game = new GameEntity();
     private final PlayerEntity player = new PlayerEntity();

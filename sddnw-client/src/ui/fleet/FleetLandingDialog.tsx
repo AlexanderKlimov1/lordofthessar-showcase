@@ -11,6 +11,7 @@ import { figureLabelClass } from '../accent';
 import { climateName, planetSizeName } from '../planetLabels';
 import { ActionError } from '../feedback/ActionError';
 import { bondRefusal, useBoundEmpires } from '../diplomacy/useBoundEmpires';
+import { ColonyOrderChoice, colonyOrderParams, useColonyOrder } from '../system/ColonyOrderChoice';
 
 /**
  * Высадка с флота — п. 4.1, п. 8 и п. 12.
@@ -74,13 +75,14 @@ export function FleetLandingDialog({
   // Союзники и соседи по пакту (field-backlog, пункт 206): нападать на них нельзя по договору.
   const bound = useBoundEmpires();
   const self = useGameStore(selectSelf);
+  const [order] = useColonyOrder();
 
   const act = (what: 'colonize' | 'outpost' | 'invade' | 'mind-control', planet: Planet) => {
     setBusy(true);
     setError(null);
     const call =
       what === 'colonize'
-        ? gameApi.colonizeWithFleet(gameId, fleet.id, accessToken, planet.id).then(() => t('landing.colonized', { name: planet.name }))
+        ? gameApi.colonizeWithFleet(gameId, fleet.id, accessToken, planet.id, colonyOrderParams(order)).then(() => t('landing.colonized', { name: planet.name }))
         : what === 'outpost'
           ? gameApi.outpostWithFleet(gameId, fleet.id, accessToken, planet.id).then(() => t('landing.outposted', { name: planet.name }))
           : what === 'mind-control'
@@ -169,6 +171,9 @@ export function FleetLandingDialog({
             );
           })}
         </div>
+
+        {/* Порядок стройки новой колонии — до кнопки «заселить» (21.10.2026). */}
+        {carries('COLONY') ? <ColonyOrderChoice kind="SHIP" className="mt-2" /> : null}
 
         <p className="mt-2 text-11 leading-tight">
           {error ? (

@@ -22,13 +22,16 @@ import { ActionError } from '../feedback/ActionError';
  * приказ шпионам над полосой». Варианты там: Espionage (сбор данных), Sabotage (порча
  * целей в колониях соперника) и Hide (затаиться, пока обстановка не успокоится).
  *
- * <i>Отступление:</i> «затаиться» у нас отзывает агента домой. Промежуточного состояния
- * «сидит у соперника, но ничего не делает» игра не знает: дома агент приносит очки
- * разведки империи (п. 13), и держать его без дела в чужой империи было бы просто хуже.
+ * С 22.10.2026 (журнал, пункт 46) «затаиться» — настоящее задание оригинала: шпион остаётся у соперника, операций
+ * не ведёт и в стычке шпионов получает +20. Есть и подстава оригинала — кража и саботаж с подставой (порог броска
+ * выше, вина ложится на третью империю), а «отозвать» возвращает агента домой, к очкам разведки империи.
  */
 const MISSIONS: { code: SpyMissionCode; label: Key; hint: Key }[] = [
   { code: 'STEAL_TECH', label: 'races.mission.STEAL_TECH', hint: 'races.mission.STEAL_TECH.hint' },
   { code: 'SABOTAGE', label: 'races.mission.SABOTAGE', hint: 'races.mission.SABOTAGE.hint' },
+  { code: 'STEAL_FRAME', label: 'races.mission.STEAL_FRAME', hint: 'races.mission.STEAL_FRAME.hint' },
+  { code: 'SABOTAGE_FRAME', label: 'races.mission.SABOTAGE_FRAME', hint: 'races.mission.SABOTAGE_FRAME.hint' },
+  { code: 'HIDE', label: 'races.mission.HIDE', hint: 'races.mission.HIDE.hint' },
   { code: 'HOME', label: 'races.mission.HOME', hint: 'races.mission.HOME.hint' },
 ];
 
@@ -145,8 +148,10 @@ export function RaceRelationsScreen({ onClose }: { onClose: () => void }) {
   const tipOf = (spy: Spy): string =>
     spy.mission === 'HOME' || spy.mission === 'COUNTER'
       ? t(`races.agent.${spy.mission}` as Key)
-      : t('races.agent.abroad.tip', { mission: spy.missionLabel, target: spy.targetName ?? '?',
-          points: spy.points, cost: spy.missionCost });
+      // Затаившийся операций не ведёт — удачи у него нет, только задание и цель.
+      : spy.points === undefined
+        ? `${spy.missionLabel} — ${spy.targetName ?? '?'}`
+        : t('races.agent.abroad.tip', { mission: spy.missionLabel, target: spy.targetName ?? '?', points: spy.points });
 
   const assignMany = async (spies: Spy[], mission: SpyMissionCode, targetPlayerId?: string) => {
     if (!game || !credentials) {
@@ -498,7 +503,7 @@ function EmpireRow({
       {/* Шпионы этой империи — полосой под областью сведений, как в оригинале: сюда их и кладут. */}
       <div className="mt-2" onPointerDown={(event) => event.stopPropagation()}>{lane}</div>
 
-      {/* Полоса заданий разведки — три кнопки оригинала. */}
+      {/* Полоса заданий разведки — задания оригинала и «отозвать». */}
       <div className="mt-1 flex flex-wrap gap-2">
         {MISSIONS.map((mission) => (
           <button

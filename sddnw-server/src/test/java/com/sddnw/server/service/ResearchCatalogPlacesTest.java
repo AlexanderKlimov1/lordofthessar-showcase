@@ -82,4 +82,45 @@ class ResearchCatalogPlacesTest {
                     .isGreaterThan(1);
         }
     }
+
+    @Test
+    @DisplayName("Апгрейды «Развитого правления» помечены строями, и строй каждый — настоящий")
+    void governmentUpgradesNameRealGovernments() {
+        // Строй, который апгрейд заменяет, — мерило «свой—чужой» (27.12.2026): чужие
+        // апгрейды не показываются и не изучаются. Ссылка в дереве обязана звать
+        // настоящую особенность конструктора — иначе уровень остался бы без своего
+        // апгрейда у кого-нибудь молча.
+        Map<String, String> expected = Map.of(
+                "confederation", "gov-feudal",
+                "imperium", "gov-dictatorship",
+                "federation", "gov-democracy",
+                "galactic-unification", "gov-unification");
+        for (ResearchOptionDto option : catalog.level("sociology", 5).options()) {
+            if (expected.containsKey(option.code())) {
+                assertThat(option.replaces())
+                        .as("апгрейд %s заменяет свой строй", option.code())
+                        .isEqualTo(expected.get(option.code()));
+            } else {
+                assertThat(option.replaces())
+                        .as("технология %s — не апгрейд строя", option.code())
+                        .isNull();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("Лестница накопления в дереве сходится: вся сразу — 230%, потолок режет до 200%")
+    void storageLadderOfTheTree() {
+        // Базовые 30% и прибавки технологий: Improved Storage 20, Military Storage 10,
+        // Improved Marketplaces 20, Ultimate Storage Logistics 50, Galactic Logistics 100.
+        int bonus = catalog.effectsOf(java.util.List.of(
+                "improved-storage", "military-storage", "improved-marketplaces",
+                "ultimate-storage-logistics", "galactic-logistics"))
+                .amount(com.sddnw.server.domain.enums.BuildingEffectType.STORAGE_KEEP_PERCENT);
+        assertThat(bonus).isEqualTo(200);
+        assertThat(com.sddnw.server.service.ProductionSwitchRules
+                .keepPercent("STORAGE", "automated-factory", bonus, false))
+                .isEqualTo(200);
+        assertThat(com.sddnw.server.service.ProductionSwitchRules.storageSatisfied(bonus)).isTrue();
+    }
 }

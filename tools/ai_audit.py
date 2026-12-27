@@ -18,12 +18,17 @@ import sys
 import urllib.request
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-BASE = 'http://localhost:8080'
+# Сервер, его база и файл администратора задаются так же, как у сквозного прогона: проверить ИИ
+# приходится и на сервере разработки, пока 8080 занят.
+BASE = os.environ.get('SDDNW_BASE', 'http://localhost:8080')
+DB = os.environ.get('SDDNW_DB', 'sddnw')
+ADMIN_FILE = os.environ.get('SDDNW_ADMIN_FILE', r'C:\stellar-dominion\admin.txt')
 TURNS = int(sys.argv[1]) if len(sys.argv) > 1 else 200
 STEP = 25
 SEED = 900001
 PSQL = r'C:\PostgreSQL15\bin\psql.exe'
-REPORT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ai-audit.txt')
+REPORT = os.environ.get('SDDNW_REPORT') or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                          'ai-audit.txt')
 out = []
 
 
@@ -45,7 +50,7 @@ def call(method, path, body=None, token=None):
 
 def sql(query):
     env = dict(os.environ, PGPASSWORD='sddnw', PGCLIENTENCODING='UTF8')
-    done = subprocess.run([PSQL, '-h', 'localhost', '-p', '5433', '-U', 'sddnw', '-d', 'sddnw',
+    done = subprocess.run([PSQL, '-h', 'localhost', '-p', '5433', '-U', 'sddnw', '-d', DB,
                            '-t', '-A', '-F', '|', '-c', query],
                           capture_output=True, text=True, encoding='utf-8', env=env)
     if done.returncode != 0:
@@ -55,7 +60,7 @@ def sql(query):
 
 def admin_token():
     # Пароль один на оба режима сервера: учётные записи живут в постоянном источнике данных.
-    for path in (r'C:\stellar-dominion\admin.txt',):
+    for path in (ADMIN_FILE,):
         try:
             found = re.search(r'пароль:\s*(\S+)', io.open(path, encoding='utf-8').read())
         except OSError:
@@ -100,10 +105,16 @@ WARS = ("select count(*)::text from diplomacy_relation r join player pl on pl.id
 TECHS = ("select coalesce(round(avg(c)::numeric,1)::text,'0') from (select count(*) c "
          "from player_technology t join player pl on pl.id=t.player_id "
          "where pl.game_id='{0}' group by pl.id) x")
+# Казна и грузовики империй ИИ — что сдвинули правила 21.10.2026: занятый грузовик стоит полкредита
+# в ход, заказ даёт пять кораблей, оборона подорожала, а репликаторы берут кредит за единицу еды.
+TREASURY = ("select coalesce(min(credits),0)::text, coalesce(round(avg(credits))::int,0)::text, "
+            "coalesce(sum(freighters),0)::text from player "
+            "where game_id='{0}' and player_type='AI'")
 FIRST_WAR = None
 
 say('')
-say('%5s %8s %7s %6s %8s %9s %9s' % ('ход', 'колоний', 'голых', 'войн', 'технол.', 'зданий', 'обороны'))
+say('%5s %8s %7s %6s %8s %9s %9s %9s %9s %10s' % ('ход', 'колоний', 'голых', 'войн', 'технол.', 'зданий',
+                                                'обороны', 'казна-мин', 'казна-ср', 'грузовики'))
 timeline = []
 for turn in range(STEP, TURNS + 1, STEP):
     call('POST', '/api/games/%s/turn/advance' % GAME, {'accessToken': ACCESS, 'turns': STEP})
@@ -113,11 +124,12 @@ for turn in range(STEP, TURNS + 1, STEP):
     wars = int(sql(WARS.format(GAME))[0][0])
     techs = float(sql(TECHS.format(GAME))[0][0])
     defence = sum(n for code, n in built.items() if code in DEFENCE)
+    poorest, average, freighters = (int(v) for v in sql(TREASURY.format(GAME))[0])
     if wars > 0 and FIRST_WAR is None:
         FIRST_WAR = turn
     timeline.append((turn, colonies, bare, wars, techs, sum(built.values()), defence, dict(built)))
-    say('%5d %8d %7d %6d %8.1f %9d %9d'
-        % (turn, colonies, bare, wars, techs, sum(built.values()), defence))
+    say('%5d %8d %7d %6d %8.1f %9d %9d %9d %9d %10d'
+        % (turn, colonies, bare, wars, techs, sum(built.values()), defence, poorest, average, freighters))
 
 last = timeline[-1][-1]
 say('')

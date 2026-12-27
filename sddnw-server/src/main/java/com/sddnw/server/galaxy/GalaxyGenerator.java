@@ -1,6 +1,7 @@
 package com.sddnw.server.galaxy;
 
 import com.sddnw.server.config.GameProperties;
+import com.sddnw.server.domain.enums.GalaxySize;
 import com.sddnw.server.domain.entity.GameEntity;
 import com.sddnw.server.domain.entity.PlanetEntity;
 import com.sddnw.server.domain.entity.StarSystemEntity;
@@ -16,26 +17,31 @@ import com.sddnw.server.domain.enums.GalaxyFeature;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 
 /**
  * Генерация карты галактики — п. 3, п. 4.2, п. 4.2.1.
  * <p>
- * Галактика — прямоугольник {@code widthParsecs × heightParsecs}. Чтобы звёзды не сбивались
- * в кучи, поле режется на сетку клеток по числу звёзд, клетки перемешиваются, и в каждой
- * выбранной клетке звезда встаёт в случайную точку с отступом от границ клетки
- * (стратифицированная выборка). Отступ держит соседей на расстоянии не меньше
- * {@link GameProperties#minStarDistanceParsecs()} парсека, а на деле около трети клетки,
- * поэтому подписи на карте почти не налезают друг на друга.
+ * Галактика — прямоугольник {@code widthParsecs × heightParsecs}. Звёзды ставятся в три приёма:
+ * <ol>
+ *   <li>особая звезда — в центральной области (п. 4.2.1);</li>
+ *   <li>родные звёзды империй, и вокруг каждой — один и тот же узор соседей
+ *       ({@link HomeNeighbourhood}, 19.10.2026): узор задан дальностями топлива и поворачивается
+ *       целиком, так что первые перелёты у всех империй одинаковы;</li>
+ *   <li>остальные звёзды — бросками в случайные точки вне пустой округи родных звёзд и не ближе
+ *       {@link GameProperties#minStarDistanceParsecs()} друг к другу.</li>
+ * </ol>
+ * Прежде звёзды ставились сеткой клеток, а родные выбирались потом из готовой галактики; узор так
+ * не получить — у случайной звезды окрестность какая выпадет. Поэтому родные звёзды теперь
+ * заготовлены генератором (отметка {@code homeSlot}), а распределитель раздаёт именно их.
  * <p>
- * Пустые клетки — их столько, на сколько сетка превысила число звёзд — оставляют карте
- * неравномерность, из-за которой расположение по-прежнему выглядит случайным.
- * <p>
- * Дополнительно к обычным звёздам ставится специальная звезда Wardenhold — она размещается
- * в центральной области галактики.
+ * Всё тянется из одного {@code Random} от зерна партии: галактика обязана повторяться.
  */
 @Component
 public class GalaxyGenerator {
@@ -45,20 +51,47 @@ public class GalaxyGenerator {
     /** Доля стороны галактики, в пределах которой от центра размещается особая звезда. */
     private static final double SPECIAL_STAR_CENTRAL_FRACTION = 0.1;
 
-    /** Минимальный отступ звезды от границ своей клетки — доля стороны клетки. */
-    private static final double MIN_CELL_INSET = 0.15;
-
-    /** Предельный отступ: при большем звёзды выстроились бы ровно по центрам клеток. */
-    private static final double MAX_CELL_INSET = 0.4;
-
     /**
      * Доля высоты галактики, которую нижний ряд звёзд оставляет свободной под свои подписи:
      * подпись рисуется под звездой и не должна выходить за нижнюю границу поля (п. 11.3).
      */
     private static final double BOTTOM_LABEL_ROOM = 0.05;
 
-    /** Запас попыток на одну звезду, чтобы не зациклиться на совпадающих координатах. */
-    private static final Integer ATTEMPTS_PER_STAR = 16;
+    /** Отступ звезды от левого, правого и верхнего края поля в парсеках. */
+    private static final double EDGE_PARSECS = 0.5;
+
+    /**
+     * Сколько раз заново раскладывать особую и родные звёзды, если узоры встали не все. Жребий у
+     * каждой попытки свой, а выходит раскладка почти всегда с первой: карты рассчитаны на предел
+     * империй ({@code GalaxySize.getMaxEmpires()}) с запасом.
+     */
+    private static final int LAYOUT_ATTEMPTS = 30;
+
+    /** Сколько поворотов узора пробовать у одной точки, прежде чем перейти к следующей. */
+    private static final int ROTATIONS = 24;
+
+    /** Шаг точек-кандидатов под родную звезду в парсеках. */
+    private static final double HOME_CANDIDATE_STEP = 1.0;
+
+    /**
+     * Ближе этого родные звёзды тесного старта не встают (гостевая партия, backlog-promo, пункт 5).
+     * Тесный старт ставит каждую следующую родную звезду БЛИЖАЙШЕЙ, где её узор ещё встаёт, а пустая
+     * округа у него узкая ({@link HomeNeighbourhood#CLOSE_CLEAR_PARSECS}, 20.10.2026, решение хозяина
+     * проекта): с широкой дома расходились на двенадцать с лишним парсеков, и гость знакомился с
+     * соседом к 83–102-му ходу вместо 33–67-го. Восемь — чуть больше ближнего соседа узора и узкой
+     * округи вместе (3,4 + 4,5).
+     */
+    static final double CLOSE_START_MIN_PARSECS = 8.0;
+
+    /**
+     * Желанные промежутки между случайными звёздами, от широкого к узкому: сперва звёзды
+     * разносятся широко, чтобы карта не сбивалась в кучи, а где места не хватило, промежуток
+     * сужается до наименьшего законного ({@link GameProperties#minStarDistanceParsecs()}).
+     */
+    private static final double[] FILL_SPACINGS = {4.0, 3.0, 2.2};
+
+    /** Бросков на звезду при каждом промежутке. */
+    private static final int FILL_THROWS_PER_STAR = 300;
 
     /**
      * Шаг координатной сетки — десятая доля парсека (п. 4.2).
@@ -89,16 +122,29 @@ public class GalaxyGenerator {
      * Планеты создаются вместе с системами; сохранение — на вызывающей стороне.
      */
     public List<StarSystemEntity> generate(GameEntity game) {
+        return generate(game, game.getTotalPlayers());
+    }
+
+    /**
+     * То же, с числом империй: столько родных звёзд с узором окрестности заготовит генератор
+     * ({@link HomeNeighbourhood}). Тесный старт гостевой партии ({@code game.close_start}) ставит
+     * их ближе друг к другу.
+     */
+    public List<StarSystemEntity> generate(GameEntity game, Integer empires) {
         Random random = new Random(game.getSeed());
         StarNameCatalog.NamePicker names = starNameCatalog.picker(random);
 
-        List<Point> positions = placeStars(game, random);
+        Layout layout = placeStars(game, empires, Boolean.TRUE.equals(game.getCloseStart()), random);
+        List<Point> positions = layout.points();
         List<StarSystemEntity> systems = new ArrayList<>(positions.size());
+        List<StarSystemEntity> lairCandidates = new ArrayList<>();
 
-        // Особая звезда занимает первую позицию — она выбрана в центральной области галактики.
+        // Особая звезда занимает первую позицию — она выбрана в центральной области галактики,
+        // за ней родные звёзды по местам.
         for (int i = 0; i < positions.size(); i++) {
             Point point = positions.get(i);
             boolean orion = i == 0;
+            Integer homeSlot = i >= 1 && i <= layout.homes() ? i - 1 : null;
 
             StarSystemEntity system = new StarSystemEntity();
             system.setName(orion ? StarNameCatalog.SPECIAL_STAR : names.next());
@@ -106,6 +152,7 @@ public class GalaxyGenerator {
             system.setYParsec(point.y());
             system.setStarColor(STAR_COLORS[random.nextInt(STAR_COLORS.length)]);
             system.setSpecial(orion);
+            system.setHomeSlot(homeSlot);
 
             String feature = game.getGalaxyFeature();
             planetGenerator.populate(system, random,
@@ -117,14 +164,25 @@ public class GalaxyGenerator {
             if (orion && Boolean.TRUE.equals(game.getWardenholdVictory())) {
                 settleableWardenhold(system);
             }
-            settleMonster(system, orion, random,
-                    GalaxyFeature.is(feature, GalaxyFeature.LAIRS) ? GalaxyFeature.LAIRS_MONSTER_PERCENT
-                            : MONSTER_SHARE_PERCENT);
+            // Первый круг окрестности и сами родные звёзды чудищ не получают: звезда, до которой
+            // долетает стартовое топливо, не должна оказаться логовом (HomeNeighbourhood).
+            if (homeSlot == null && !layout.firstRing().contains(i)) {
+                settleMonster(system, orion, random,
+                        GalaxyFeature.is(feature, GalaxyFeature.LAIRS) ? GalaxyFeature.LAIRS_MONSTER_PERCENT
+                                : MONSTER_SHARE_PERCENT);
+                if (!orion && !system.getPlanets().isEmpty()) {
+                    lairCandidates.add(system);
+                }
+            }
             // Связь ставим напрямую: коллекция game.starSystems ленивая, а добавление
             // в неё уже управляемой игры привело бы к merge-копиям вместо persist.
             system.setGame(game);
             systems.add(system);
         }
+
+        // Чудища стерегут только ценное (п. 11.1, 22.10.2026): выпавшее бедной системе уходит в
+        // богатую. Жребий свой, от зерна: розыгрыш галактики выше он не трогает.
+        LairRules.relocate(lairCandidates, new Random(game.getSeed() ^ LAIR_SEED_SALT));
 
         log.debug("Сгенерирована галактика {}×{} парсеков: {} систем, {} планет",
                 game.getWidthParsecs(), game.getHeightParsecs(), systems.size(),
@@ -141,6 +199,9 @@ public class GalaxyGenerator {
      * достаточно чистых звёзд, чтобы партия не встала на первом же ходу.
      */
     private static final int MONSTER_SHARE_PERCENT = 20;
+
+    /** Соль жребия переселения чудищ ({@link LairRules#relocate}): свой поток чисел, от того же зерна. */
+    private static final long LAIR_SEED_SALT = 0x4C414952L;
 
     /**
      * Ставит в систему чудище — п. 11.1.
@@ -227,79 +288,245 @@ public class GalaxyGenerator {
     }
 
     /**
-     * Раскладывает координаты звёзд. Первая точка — особая звезда в центральной области,
-     * остальные — по одной в случайно выбранных клетках сетки.
+     * Раскладка звёзд: точки по порядку (особая, родные, их узоры, случайные), сколько из них
+     * родных и номера звёзд первого круга узоров.
      */
-    private List<Point> placeStars(GameEntity game, Random random) {
+    record Layout(List<Point> points, Integer homes, Set<Integer> firstRing) {
+    }
+
+    /** Родная звезда с поставленным узором. */
+    private record Home(Point point, List<Point> ring) {
+    }
+
+    /**
+     * Раскладывает координаты звёзд: особая звезда в центре, родные с узором окрестности, потом
+     * случайные. Узоры, вставшие не все, — повод разложить заново с новым жребием; не вышло и за
+     * {@link #LAYOUT_ATTEMPTS} — берётся лучшая попытка, и в журнал ложится предупреждение.
+     */
+    Layout placeStars(GameEntity game, Integer empires, Boolean closeStart, Random random) {
         int width = game.getWidthParsecs();
         int height = game.getHeightParsecs();
         int starCount = game.getStarCount() + 1;
+        double minDistance = gameProperties.minStarDistanceParsecs();
+        int wanted = Math.max(0, Math.min(empires == null ? 0 : empires,
+                (starCount - 1) / HomeNeighbourhood.starsPerEmpire()));
 
-        Grid grid = Grid.forGalaxy(width, height, starCount, gameProperties.minStarDistanceParsecs());
-        List<Cell> cells = grid.cells();
-
-        // Особая звезда идёт первой: его клетка выбрана в центре, остальные перемешаны.
-        Cell orionCell = takeCentralCell(cells, grid, random);
-        Collections.shuffle(cells, random);
-        cells.add(0, orionCell);
-
-        List<Point> placed = new ArrayList<>(starCount);
-        Set<Point> occupied = new HashSet<>();
-        for (Cell cell : cells) {
-            if (placed.size() == starCount) {
+        // На огромной галактике (22.10.2026, решение хозяина проекта: «стартовые позиции должны быть распределены
+        // равномерно и не слишком близко») перебираются ВСЕ попытки, и берётся та, где две ближайшие родные звезды
+        // дальше всего друг от друга: первая звезда ставится жребием, и одна неудачная могла прижать к себе соседей.
+        // На прочих размерах — первая полная, как прежде: их партии и прогоны держатся за свои зёрна.
+        boolean spread = !Boolean.TRUE.equals(closeStart) && game.getGalaxySize() == GalaxySize.HUGE;
+        Point special = null;
+        List<Home> homes = List.of();
+        double best = -1;
+        for (int attempt = 0; attempt < LAYOUT_ATTEMPTS; attempt++) {
+            Point candidate = specialPoint(width, height, random);
+            List<Home> placed = placeHomes(candidate, wanted, closeStart, width, height, minDistance, random);
+            double gap = spread ? closestHomes(placed) : 0;
+            if (special == null || placed.size() > homes.size()
+                    || (spread && placed.size() == homes.size() && gap > best)) {
+                special = candidate;
+                homes = placed;
+                best = gap;
+            }
+            if (homes.size() == wanted && !spread) {
                 break;
             }
-            Point point = pointInCell(cell, grid, width, height, random, occupied);
-            if (point != null) {
-                placed.add(point);
-                occupied.add(point);
+        }
+        if (homes.size() < wanted) {
+            log.warn("Галактика {}×{} парсеков вместила узоры {} родных звёзд из {}",
+                    width, height, homes.size(), wanted);
+        }
+
+        List<Point> points = new ArrayList<>(starCount);
+        Set<Integer> firstRing = new HashSet<>();
+        points.add(special);
+        homes.forEach(home -> points.add(home.point()));
+        for (Home home : homes) {
+            for (int i = 0; i < home.ring().size(); i++) {
+                if (HomeNeighbourhood.RING.get(i).ring() == 1) {
+                    firstRing.add(points.size());
+                }
+                points.add(home.ring().get(i));
             }
         }
-
-        if (placed.size() < starCount) {
-            log.warn("Галактика {}×{} парсеков вместила {} звёзд из {}: сетка {}×{} клеток",
-                    width, height, placed.size(), starCount, grid.columns(), grid.rows());
+        List<Point> homePoints = homes.stream().map(Home::point).toList();
+        fill(points, homePoints, starCount, width, height, minDistance, HomeNeighbourhood.clearParsecs(closeStart), random);
+        if (points.size() < starCount) {
+            log.warn("Галактика {}×{} парсеков вместила {} звёзд из {}", width, height, points.size(), starCount);
         }
-        return placed;
+        return new Layout(points, homes.size(), firstRing);
+    }
+
+    /** Расстояние между двумя ближайшими родными звёздами раскладки; одна звезда и меньше — ноль. */
+    private static double closestHomes(List<Home> homes) {
+        double closest = Double.MAX_VALUE;
+        for (int i = 0; i < homes.size(); i++) {
+            for (int j = i + 1; j < homes.size(); j++) {
+                closest = Math.min(closest, distance(homes.get(i).point(), homes.get(j).point()));
+            }
+        }
+        return homes.size() < 2 ? 0 : closest;
+    }
+
+    /** Особая звезда — в центральной области галактики (п. 4.2.1). */
+    private Point specialPoint(int width, int height, Random random) {
+        double halfX = width * SPECIAL_STAR_CENTRAL_FRACTION;
+        double halfY = height * SPECIAL_STAR_CENTRAL_FRACTION;
+        return new Point(round(width / 2.0 - halfX + random.nextDouble() * halfX * 2, width),
+                round(height / 2.0 - halfY + random.nextDouble() * halfY * 2, height));
     }
 
     /**
-     * Клетка для особой звезды — из центральной области галактики (п. 4.2.1). Выбранная клетка
-     * уходит из общего списка, чтобы вторая звезда в неё не попала.
+     * Родные звёзды с узорами. Обычная расстановка — наибольшего удаления: каждая следующая там,
+     * где до ближайшей занятой родной звезды дальше всего (восемь империй не сбиваются в угол).
+     * Тесная — наоборот, ближайшая, но не ближе {@link #CLOSE_START_MIN_PARSECS}. Первая —
+     * случайная. Точка годится, если узор вокруг неё встаёт хоть при одном повороте
+     * ({@link #fitRing}); спор равных решает порядок кандидатов — он задан, а не выпал.
      */
-    private Cell takeCentralCell(List<Cell> cells, Grid grid, Random random) {
-        double centerX = grid.width() / 2.0;
-        double centerY = grid.height() / 2.0;
-        double halfBoxX = Math.max(grid.cellWidth(), grid.width() * SPECIAL_STAR_CENTRAL_FRACTION);
-        double halfBoxY = Math.max(grid.cellHeight(), grid.height() * SPECIAL_STAR_CENTRAL_FRACTION);
-
-        List<Cell> central = cells.stream()
-                .filter(cell -> Math.abs(grid.centerX(cell) - centerX) <= halfBoxX
-                        && Math.abs(grid.centerY(cell) - centerY) <= halfBoxY)
-                .toList();
-        List<Cell> candidates = central.isEmpty() ? cells : central;
-
-        Cell orionCell = candidates.get(random.nextInt(candidates.size()));
-        cells.remove(orionCell);
-        return orionCell;
+    private List<Home> placeHomes(Point special, int wanted, Boolean closeStart, int width, int height,
+                                  double minDistance, Random random) {
+        List<Point> candidates = new ArrayList<>();
+        for (double x = EDGE_PARSECS; x < width - EDGE_PARSECS; x += HOME_CANDIDATE_STEP) {
+            for (double y = EDGE_PARSECS; y < labelFloor(height); y += HOME_CANDIDATE_STEP) {
+                candidates.add(new Point(round(x, width), round(y, height)));
+            }
+        }
+        List<Point> stars = new ArrayList<>(List.of(special));
+        List<Home> homes = new ArrayList<>();
+        while (homes.size() < wanted) {
+            List<Point> order = new ArrayList<>(candidates);
+            if (homes.isEmpty()) {
+                Collections.shuffle(order, random);
+            } else {
+                Map<Point, Double> nearest = new HashMap<>();
+                for (Point point : order) {
+                    nearest.put(point, homes.stream()
+                            .mapToDouble(home -> distance(home.point(), point)).min().orElse(0));
+                }
+                if (closeStart) {
+                    order.removeIf(point -> nearest.get(point) < CLOSE_START_MIN_PARSECS);
+                    order.sort(Comparator.comparingDouble(nearest::get));
+                } else {
+                    order.sort(Comparator.comparingDouble((Point point) -> -nearest.get(point)));
+                }
+            }
+            Home home = null;
+            for (Point point : order) {
+                home = fitRing(point, homes, stars, width, height, minDistance,
+                        HomeNeighbourhood.clearParsecs(closeStart), random);
+                if (home != null) {
+                    break;
+                }
+            }
+            if (home == null) {
+                return homes;
+            }
+            homes.add(home);
+            stars.add(home.point());
+            stars.addAll(home.ring());
+        }
+        return homes;
     }
 
     /**
-     * Случайная точка внутри клетки с отступом от её границ. Координаты округляются до
-     * десятых долей парсека, поэтому соседние клетки изредка дают одну и ту же точку —
-     * такую перевыбираем, а если не вышло, клетка остаётся пустой.
+     * Узор вокруг точки — {@link HomeNeighbourhood}: случайный поворот и отражение, пока не встанет.
+     * Встал — значит, все звёзды узора на поле, ни одна не ближе законного к уже поставленным, и
+     * пустая округа не нарушена ни у новой родной звезды, ни у прежних.
      */
-    private Point pointInCell(Cell cell, Grid grid, Integer width, Integer height,
-                              Random random, Set<Point> occupied) {
-        for (int attempt = 0; attempt < ATTEMPTS_PER_STAR; attempt++) {
-            double x = grid.minX(cell) + random.nextDouble() * grid.spanX();
-            double y = grid.minY(cell) + random.nextDouble() * grid.spanY(cell);
-            Point point = new Point(round(x, width), round(y, height));
-            if (!occupied.contains(point)) {
-                return point;
+    private Home fitRing(Point home, List<Home> homes, List<Point> stars, int width, int height,
+                         double minDistance, double clear, Random random) {
+        for (Point star : stars) {
+            if (distance(star, home) < clear) {
+                return null;
+            }
+        }
+        for (int turn = 0; turn < ROTATIONS; turn++) {
+            double rotation = random.nextDouble() * 360;
+            boolean mirrored = random.nextBoolean();
+            List<Point> ring = new ArrayList<>(HomeNeighbourhood.RING.size());
+            for (HomeNeighbourhood.Star star : HomeNeighbourhood.RING) {
+                double angle = Math.toRadians(rotation + (mirrored ? -star.degrees() : star.degrees()));
+                double x = home.x() + star.parsecs() * Math.cos(angle);
+                double y = home.y() + star.parsecs() * Math.sin(angle);
+                if (x < EDGE_PARSECS || x > width - EDGE_PARSECS || y < EDGE_PARSECS || y > labelFloor(height)) {
+                    ring = null;
+                    break;
+                }
+                ring.add(new Point(round(x, width), round(y, height)));
+            }
+            if (ring != null && ringFits(ring, homes, stars, minDistance, clear)) {
+                return new Home(home, ring);
             }
         }
         return null;
+    }
+
+    private boolean ringFits(List<Point> ring, List<Home> homes, List<Point> stars, double minDistance,
+                             double clear) {
+        for (Point star : ring) {
+            for (Home other : homes) {
+                if (distance(other.point(), star) < clear) {
+                    return false;
+                }
+            }
+            for (Point other : stars) {
+                if (distance(other, star) < minDistance) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Остальные звёзды — бросками в случайные точки: вне пустой округи родных звёзд, на поле и не
+     * ближе промежутка к поставленным. Промежуток сперва широкий и сужается, только если места не
+     * хватило ({@link #FILL_SPACINGS}).
+     */
+    private void fill(List<Point> points, List<Point> homes, int starCount, int width, int height,
+                      double minDistance, double clear, Random random) {
+        List<Double> spacings = new ArrayList<>();
+        for (double spacing : FILL_SPACINGS) {
+            if (spacing > minDistance) {
+                spacings.add(spacing);
+            }
+        }
+        spacings.add(minDistance);
+        for (double spacing : spacings) {
+            int throwsLeft = FILL_THROWS_PER_STAR * Math.max(1, starCount - points.size());
+            while (points.size() < starCount && throwsLeft-- > 0) {
+                Point point = new Point(
+                        round(EDGE_PARSECS + random.nextDouble() * (width - 2 * EDGE_PARSECS), width),
+                        round(EDGE_PARSECS + random.nextDouble() * (labelFloor(height) - EDGE_PARSECS), height));
+                if (free(point, points, homes, spacing, clear)) {
+                    points.add(point);
+                }
+            }
+        }
+    }
+
+    private boolean free(Point point, List<Point> points, List<Point> homes, double spacing, double clear) {
+        for (Point home : homes) {
+            if (distance(home, point) < clear) {
+                return false;
+            }
+        }
+        for (Point other : points) {
+            if (distance(other, point) < spacing) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Нижняя граница звёзд: под нижним рядом остаётся кромка под подписи (п. 11.3). */
+    private static double labelFloor(int height) {
+        return height * (1 - BOTTOM_LABEL_ROOM);
+    }
+
+    static double distance(Point a, Point b) {
+        return Math.hypot(a.x() - b.x(), a.y() - b.y());
     }
 
     /** Округляет до шага сетки и не выпускает звезду за край поля. */
@@ -309,85 +536,6 @@ public class GalaxyGenerator {
         return Math.round(clamped * 10.0) / 10.0;
     }
 
-    /**
-     * Сетка клеток по числу звёзд: пропорции клетки повторяют пропорции галактики,
-     * поэтому звёзды расходятся одинаково по обеим осям.
-     *
-     * @param insetX отступ от вертикальных границ клетки в парсеках
-     * @param insetY отступ от горизонтальных границ клетки в парсеках
-     */
-    private record Grid(Integer width, Integer height, Integer columns, Integer rows,
-                        Double cellWidth, Double cellHeight, Double insetX, Double insetY) {
-
-        private static Grid forGalaxy(Integer width, Integer height, Integer starCount, Double minDistance) {
-            int columns = Math.min(width, Math.max(1,
-                    (int) Math.ceil(Math.sqrt((double) starCount * width / height))));
-            int rows = Math.min(height, Math.max(1, (int) Math.ceil((double) starCount / columns)));
-
-            double cellWidth = (double) width / columns;
-            double cellHeight = (double) height / rows;
-            return new Grid(width, height, columns, rows, cellWidth, cellHeight,
-                    inset(cellWidth, minDistance), inset(cellHeight, minDistance));
-        }
-
-        /**
-         * Отступ от границ клетки. Между звёздами соседних клеток остаётся не меньше
-         * двух отступов, поэтому берём как минимум половину требуемой дистанции.
-         */
-        private static Double inset(Double cellSide, Double minDistance) {
-            double inset = Math.max(cellSide * MIN_CELL_INSET, minDistance / 2.0);
-            return Math.min(inset, cellSide * MAX_CELL_INSET);
-        }
-
-        private List<Cell> cells() {
-            List<Cell> cells = new ArrayList<>(columns * rows);
-            for (int column = 0; column < columns; column++) {
-                for (int row = 0; row < rows; row++) {
-                    cells.add(new Cell(column, row));
-                }
-            }
-            return cells;
-        }
-
-        private Double minX(Cell cell) {
-            return cell.column() * cellWidth + insetX;
-        }
-
-        private Double minY(Cell cell) {
-            return cell.row() * cellHeight + insetY;
-        }
-
-        private Double spanX() {
-            return cellWidth - insetX * 2;
-        }
-
-        /**
-         * Высота полосы, в которой ставится звезда. У нижнего ряда полоса короче: под
-         * подпись остаётся свободная кромка поля.
-         */
-        private Double spanY(Cell cell) {
-            double span = cellHeight - insetY * 2;
-            if (cell.row() < rows - 1) {
-                return span;
-            }
-            double limited = height * (1 - BOTTOM_LABEL_ROOM) - minY(cell);
-            return limited > 0 ? Math.min(span, limited) : span;
-        }
-
-        private Double centerX(Cell cell) {
-            return (cell.column() + 0.5) * cellWidth;
-        }
-
-        private Double centerY(Cell cell) {
-            return (cell.row() + 0.5) * cellHeight;
-        }
-    }
-
-    /** Клетка сетки. */
-    private record Cell(Integer column, Integer row) {
-    }
-
-    /** Координата в ГРЕ. */
     /** Точка карты в парсеках — с шагом в десятую долю (см. {@link #COORDINATE_STEP}). */
     public record Point(Double x, Double y) {
     }

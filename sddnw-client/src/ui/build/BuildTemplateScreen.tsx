@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { gameApi, GameApiError } from '../../api/client';
-import type { BuildingRef, BuildTemplate } from '../../api/types';
+import type { BuildingRef, BuildTemplate, ColonyAcquisition } from '../../api/types';
 import { useModalEscape } from '../useModalEscape';
 import { t, useT } from '../../i18n';
 import { Figure } from '../Figure';
 import { ACCENTS, figureLabelClass } from '../accent';
 import { ActionError } from '../feedback/ActionError';
+import { savesLibrary } from '../../state/access';
 
 /**
  * Шаблоны стройки — п. 10, миграция 079: порядок развития, который закладывают колониям
@@ -29,6 +30,9 @@ import { ActionError } from '../feedback/ActionError';
  * до партии, где никакой колонии нет вовсе. Поэтому сбыточность шаблона здесь не
  * проверяется — несбыточное отсеется при закладке, и это сказано на самом экране.
  */
+/** Случаи порядка по умолчанию — в порядке, в каком их встречает партия. */
+const ACQUISITIONS: ColonyAcquisition[] = ['SHIP', 'BASE', 'CAPTURED'];
+
 export function BuildTemplateScreen({ onClose, embedded = false }: {
   onClose: () => void;
   /** Раздел «Порядки стройки» личного кабинета: без своей рамки, заголовка и Esc — их держит кабинет. */
@@ -76,10 +80,16 @@ export function BuildTemplateScreen({ onClose, embedded = false }: {
         name: editing.name.trim() || t('template.new.name'),
         tier: editing.tier,
         projects: editing.projects,
+        defaultFor: editing.defaultFor ?? [],
       })
       .then((saved) => {
+        // Случай у записи один на шаблон: отданный сохранённому, у прочих он снят и сервером.
+        const taken = saved.defaultFor ?? [];
         setTemplates((current) => {
-          const rest = (current ?? []).filter((one) => one.id !== saved.id);
+          const rest = (current ?? []).filter((one) => one.id !== saved.id).map((one) => ({
+            ...one,
+            defaultFor: (one.defaultFor ?? []).filter((kind) => !taken.includes(kind)),
+          }));
           return [...rest, saved].sort((a, b) => a.tier - b.tier || a.name.localeCompare(b.name));
         });
         setEditing(null);
@@ -149,6 +159,13 @@ export function BuildTemplateScreen({ onClose, embedded = false }: {
                 >
                   {t('template.tier.short', { n: template.tier })} {template.name}
                   <span className={figureLabelClass('value')}>{' · '}</span><Figure accent="value">{template.projects.length}</Figure>
+                  {(template.defaultFor ?? []).length ? (
+                    <span className="block truncate text-15 text-accent">
+                      {t('template.defaultFor.short', {
+                        list: (template.defaultFor ?? []).map((kind) => t(`template.defaultFor.${kind}` as const)).join(', '),
+                      })}
+                    </span>
+                  ) : null}
                 </button>
                 <button type="button" className="link text-18 text-ink-faint" disabled={saving}
                         title={t('template.delete')} onClick={() => remove(template)}>
@@ -191,6 +208,32 @@ export function BuildTemplateScreen({ onClose, embedded = false }: {
                     ))}
                   </select>
                 </label>
+              </div>
+
+              {/*
+                Порядок по умолчанию (21.10.2026, решение хозяина проекта): новая колония получает
+                этот шаблон сама — по тому, как она досталась. Отметка у записи одна на случай.
+              */}
+              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-19 text-ink-dim">
+                <span>{t('template.defaultFor')}</span>
+                {ACQUISITIONS.map((kind) => {
+                  const on = (editing.defaultFor ?? []).includes(kind);
+                  return (
+                    <label key={kind} className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={() => setEditing({
+                          ...editing,
+                          defaultFor: on
+                            ? (editing.defaultFor ?? []).filter((one) => one !== kind)
+                            : [...(editing.defaultFor ?? []), kind],
+                        })}
+                      />
+                      {t(`template.defaultFor.${kind}` as const)}
+                    </label>
+                  );
+                })}
               </div>
 
               <div className="mt-3 grid min-h-0 flex-1 grid-cols-2 gap-3">
@@ -248,10 +291,18 @@ export function BuildTemplateScreen({ onClose, embedded = false }: {
                 <button type="button" className="link text-20" onClick={() => setEditing(null)}>
                   {t('common.cancel')}
                 </button>
-                <button type="button" className="link text-20 text-accent" disabled={saving}
-                        onClick={save}>
-                  {t('template.save')}
-                </button>
+                {/*
+                  Библиотека открыта ступенью «Игрок» и выше, новичку кнопки НЕТ (21.12.2026,
+                  решение хозяина проекта по п. 12): погашенная кнопка с подписью звала
+                  нажать и получить отказ — опции, которой нет, не показывают.
+                */}
+                {savesLibrary() ? (
+                  <button type="button" className="link text-20 text-accent disabled:opacity-40"
+                          disabled={saving}
+                          onClick={save}>
+                    {t('template.save')}
+                  </button>
+                ) : null}
               </div>
             </>
           )}

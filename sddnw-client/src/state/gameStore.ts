@@ -37,7 +37,10 @@ export type OverlayPanel =
   | 'races'
   | 'info'
   | 'research'
-  | 'diplomacy';
+  | 'diplomacy'
+  // Журнал и реплей — п. 10 (21.12.2026): события игрока по ходам и файл реплея партии.
+  | 'log'
+  | 'replay';
 
 /** Открытое окно флота в полёте: какой флот и где на экране лежит его путь. */
 export interface FlightFleet {

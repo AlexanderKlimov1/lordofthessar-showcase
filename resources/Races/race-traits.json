@@ -127,7 +127,7 @@
             },
             {
               "type": "ASSIMILATION_PERCENT",
-              "amount": 100
+              "amount": 300
             }
           ]
         },
@@ -161,7 +161,7 @@
             },
             {
               "type": "ASSIMILATION_PERCENT",
-              "amount": -50
+              "amount": -60
             }
           ]
         }
@@ -252,14 +252,14 @@
             "ru": "Плохие фермеры"
           },
           "description": {
-            "en": "A farmer gives a quarter less food: two units turn into one and a half.",
-            "ru": "Фермер даёт на четверть меньше еды: две единицы обращаются в полторы."
+            "en": "A farmer gives half a unit of food less: two units turn into one and a half.",
+            "ru": "Фермер даёт на полъединицы еды меньше: две единицы обращаются в полторы."
           },
           "picks": -3,
           "effects": [
             {
-              "type": "FOOD_PERCENT",
-              "amount": -25
+              "type": "FOOD_HALF_PER_FARMER",
+              "amount": -1
             }
           ]
         },
@@ -1197,7 +1197,7 @@
             },
             {
               "type": "TRADE_TREATY_PERCENT",
-              "amount": 25
+              "amount": 50
             }
           ]
         }
@@ -1374,7 +1374,7 @@
         },
         {
           "type": "RESEARCH_PERCENT",
-          "amount": -50
+          "amount": -25
         },
         {
           "type": "SHIP_COST_PERCENT",
@@ -1424,8 +1424,8 @@
         "ru": "Федерация"
       },
       "description": {
-        "en": "A democracy grown into a federation: the scientists and the treasury get three quarters on top instead of a half.",
-        "ru": "Демократия, доросшая до федерации: учёные и казна получают три четверти сверху вместо половины."
+        "en": "A democracy grown into a federation: the scientists and the treasury get three quarters on top instead of a half, and conquered subjects become their own four times sooner.",
+        "ru": "Демократия, доросшая до федерации: учёные и казна получают три четверти сверху вместо половины, а завоёванные подданные становятся своими вчетверо скорее."
       },
       "replaces": "gov-democracy",
       "required_tech": "federation",

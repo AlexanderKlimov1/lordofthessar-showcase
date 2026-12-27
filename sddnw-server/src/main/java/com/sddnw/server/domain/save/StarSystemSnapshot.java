@@ -12,6 +12,9 @@ import java.util.List;
  *                       было вовсе, и поднятая партия теряла ВСЕХ чудищ разом, включая
  *                       Стража особой звезды: клад оказывался открыт без боя
  * @param monsterStrength здоровье чудища: раненый сторож должен оставаться раненым
+ * @param monsterFullStrength полная сила такого чудища, когда слепок снимали: сила меряется
+ *                       составом (22.10.2026), и подъём переводит рану в нынешнюю меру. У слепков
+ *                       прежних версий поля нет — пусто, мера прежняя
  * @param specialClaimed клад особой звезды уже взят — п. 4.2.1. У слепков прошлых версий
  *                       поля нет, и приходит {@code null}: читается как «не взят»
  */
@@ -24,6 +27,7 @@ public record StarSystemSnapshot(
         SpaceMonster monster,
         Integer monsterStrength,
         Boolean specialClaimed,
-        List<PlanetSnapshot> planets
+        List<PlanetSnapshot> planets,
+        Integer monsterFullStrength
 ) {
 }

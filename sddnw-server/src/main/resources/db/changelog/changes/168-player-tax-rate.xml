@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+                            http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.29.xsd">
+
+    <!--
+        Ставка налогов империи (20.12.2026, решение хозяина проекта): перенос MOO II — там ставка
+        открывается щелчком по окну казны на карте галактики и забирает долю ПРОИЗВОДСТВА всех
+        колоний в казну (HELP.LBX патча 1.50, «Change Tax Rates»). У нас — переключатель под
+        сегментом Income/Treasury, ступени по десять процентов, ноль…половина; пусто — не
+        облагается (у ИИ ставки нет, его экономика меряна без неё).
+    -->
+    <changeSet id="168-01-player-tax-rate" author="sddnw">
+        <addColumn tableName="player">
+            <column name="tax_rate" type="INT"/>
+        </addColumn>
+    </changeSet>
+
+</databaseChangeLog>

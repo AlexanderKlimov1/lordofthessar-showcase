@@ -73,4 +73,26 @@ public class BattleController {
         return battleService.playOpponents(gameId, battleId, accessToken);
     }
 
+    /**
+     * Кнопка {@code AUTO} оригинала — п. 8: компьютер доигрывает бой за игрока до конца или до хода другого
+     * живого игрока. В ответе — все события, экран проигрывает их подряд.
+     */
+    @PostMapping("/{battleId}/auto")
+    public BattleDto autoPlay(@PathVariable UUID gameId,
+                              @PathVariable UUID battleId,
+                              @AccessToken String accessToken) {
+        return battleService.autoPlay(gameId, battleId, accessToken);
+    }
+
+    /**
+     * Один шаг режима {@code AUTO} — п. 8: компьютер ходит одним кораблём игрока, следом ходят ИИ и
+     * чудища. Экран зовёт шаг за шагом и рисует каждый, пока игрок не выключит режим.
+     */
+    @PostMapping("/{battleId}/auto-step")
+    public BattleDto autoTurn(@PathVariable UUID gameId,
+                              @PathVariable UUID battleId,
+                              @AccessToken String accessToken) {
+        return battleService.autoTurn(gameId, battleId, accessToken);
+    }
+
 }

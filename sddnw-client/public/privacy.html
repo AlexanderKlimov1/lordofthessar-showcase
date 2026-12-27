@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Политика конфиденциальности — Lord of Thessar</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<!--
+  Политика конфиденциальности — отдельная страница, а не экран игры: её читают ДО входа, по ссылке
+  из формы регистрации, письма или поиска (policy.html, «Данные игроков»). Язык — из адреса
+  (?lang=ru|en), иначе из браузера. Текст составлен по тому, что сервер действительно хранит
+  (docs/privacy-policy-draft.md); меняя хранимое, сроки или службы — меняй и эту страницу, и дату.
+-->
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #12100c; color: #e6dccb; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 28px; margin: 0 0 4px; color: #f3ead9; }
+  h2 { font-size: 19px; margin: 32px 0 8px; color: #f0c674; }
+  p, li { color: #d9cfbd; }
+  .muted { color: #a89d89; font-size: 14px; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 15px; }
+  th, td { border: 1px solid #3a3226; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { color: #f3ead9; background: #1c1812; }
+  a { color: #f0c674; }
+  .lang { float: right; font-size: 14px; }
+  .lang a { margin-left: 10px; }
+  [data-lang] { display: none; }
+  html[lang="ru"] [data-lang="ru"], html[lang="en"] [data-lang="en"] { display: block; }
+  @media (max-width: 600px) { table, thead, tbody, tr, th, td { display: block; } th { display: none; } td { border: 0; border-top: 1px solid #3a3226; } }
+</style>
+<script>
+  (function () {
+    var q = new URLSearchParams(location.search).get('lang');
+    var lang = q === 'en' || q === 'ru' ? q : ((navigator.language || 'en').toLowerCase().indexOf('ru') === 0 ? 'ru' : 'en');
+    document.documentElement.lang = lang;
+    document.title = lang === 'ru' ? 'Политика конфиденциальности — Lord of Thessar' : 'Privacy policy — Lord of Thessar';
+  })();
+</script>
+</head>
+<body>
+<main>
+<div class="lang"><a href="?lang=ru">Русский</a><a href="?lang=en">English</a></div>
+
+<section data-lang="ru">
+<h1>Политика конфиденциальности</h1>
+<p class="muted">Lord of Thessar (https://lordofthessar.com). Редакция от 25 октября 2026 года.</p>
+
+<h2>1. Кто обрабатывает данные</h2>
+<p>Игру Lord of Thessar ведёт <b>ИП Климов Александр Юрьевич</b> (далее — «мы»). По всем вопросам о
+ваших данных пишите на <a href="mailto:lordofthessar@yandex.ru">lordofthessar@yandex.ru</a>.</p>
+
+<h2>2. Что мы собираем и зачем</h2>
+<table>
+<tr><th>Что</th><th>Зачем</th></tr>
+<tr><td>Адрес почты</td><td>Вход в игру (почта — ваш логин), подтверждение регистрации, сброс пароля; письма о ходах — только если вы их включили</td></tr>
+<tr><td>Имя в игре</td><td>Показывается другим игрокам</td></tr>
+<tr><td>Пароль</td><td>Хранится только необратимым хешем (BCrypt) — сам пароль мы не знаем</td></tr>
+<tr><td>Настройки — язык, размер текста, клавиши, громкость, подсказки, знамя</td><td>Чтобы игра выглядела одинаково на любом вашем устройстве</td></tr>
+<tr><td>Созданное вами — расы, проекты кораблей, порядки стройки, наборы правил</td><td>Чтобы вы могли ими пользоваться</td></tr>
+<tr><td>Партии и их история — ходы, исход, место, сохранения</td><td>Сама игра; история — для званий, рейтинга и подбора соперников</td></tr>
+<tr><td>Сообщения другим игрокам</td><td>Доставка собеседнику; на сообщение можно пожаловаться модератору</td></tr>
+<tr><td>Сообщения о проблемах и отзывы</td><td>Исправление ошибок; к сообщению прикладывается короткий список ошибок, случившихся в игре</td></tr>
+<tr><td>Путь по игре — какие экраны открывались, на каком шаге обучения ушли</td><td>Понять, где новичкам трудно; привязан к случайному номеру браузера, а у вошедших — к записи</td></tr>
+<tr><td>Чтение блога — какую запись открыли, с какого сайта и по какой метке ссылки пришли, тип устройства (компьютер, телефон, планшет), язык, часовой пояс, дочитали ли, нажали ли «Играть», сколько пробыли на странице</td><td>Понять, какие записи читают и приводят ли они в игру; привязано к тому же случайному номеру браузера. IP-адрес не собирается; браузер с настройкой «не отслеживать» (Do Not Track, Global Privacy Control) не шлёт ничего</td></tr>
+<tr><td>Строка браузера (User-Agent) — название и версия браузера и операционной системы, которые браузер сам сообщает каждому сайту; признак, что браузером управляет программа; был ли на странице ввод мышью, касанием или клавишами (что именно нажато — не записывается)</td><td>Отличать живых людей от поисковых и других роботов, чтобы статистика посещений и путь по игре показывали людей; привязано к тому же случайному номеру браузера</td></tr>
+<tr><td>Подписка на уведомления браузера</td><td>Присылать «ваш ход», если вы их включили</td></tr>
+<tr><td>IP-адрес, адрес страницы, время запроса</td><td>Журнал веб-сервера: защита от подбора паролей, массовых регистраций и злоупотреблений</td></tr>
+<tr><td>Права записи — ранний доступ, пакет основателя</td><td>Открыть то, что куплено</td></tr>
+</table>
+<p>Мы <b>не</b> собираем настоящее имя, телефон, адрес и платёжные данные (оплату проводит платёжный
+посредник — у нас остаётся только отметка о покупке). Игра <b>не</b> ставит cookie и не подключает
+рекламу, счётчики и аналитику третьих сторон: счёт посетителей блога — свой и хранится на нашем сервере.
+В браузере хранятся только пропуск входа, настройки и случайный номер браузера — их стирает очистка
+данных сайта.</p>
+<p>Можно играть <b>гостем</b> — без почты и пароля: тогда о вас известно только то, что нужно самой
+партии, и путь по игре.</p>
+
+<h2>3. Кому данные передаются</h2>
+<p>Мы не продаём данные и не передаём их для рекламы. Их обрабатывают только службы, без которых игра
+не работает:</p>
+<table>
+<tr><th>Кто</th><th>Что получает</th><th>Где</th></tr>
+<tr><td>AdminVPS — хостинг сервера</td><td>Всё, что хранит сервер</td><td>Россия</td></tr>
+<tr><td>Google (Gmail) — отправка писем игры</td><td>Ваш адрес почты и текст письма</td><td>США и другие страны, где у Google есть серверы</td></tr>
+<tr><td>Яндекс (Яндекс Диск) — хранение резервных копий</td><td>Только зашифрованные копии: без нашего ключа их не прочитать</td><td>Россия</td></tr>
+<tr><td>Служба уведомлений вашего браузера (Google, Mozilla, Apple или Microsoft)</td><td>Зашифрованное уведомление «ваш ход» без имён</td><td>У поставщика браузера</td></tr>
+</table>
+<p>Данные могут быть раскрыты по законному требованию государственных органов.</p>
+
+<h2>4. Сколько храним</h2>
+<table>
+<tr><th>Что</th><th>Срок</th></tr>
+<tr><td>Учётная запись и всё, что в ней</td><td>Пока вы её не удалите</td></tr>
+<tr><td>Неподтверждённая регистрация</td><td>7 дней</td></tr>
+<tr><td>Гостевая запись</td><td>30 дней после того, как в неё стало нельзя войти (истёк пропуск)</td></tr>
+<tr><td>Путь по игре и чтение блога посетителя, так и не вошедшего</td><td>180 дней</td></tr>
+<tr><td>Строка браузера</td><td>180 дней после последнего визита с этого браузера; удаление записи удаляет и строки браузеров, в которых в неё входили</td></tr>
+<tr><td>Журнал веб-сервера (IP-адреса)</td><td>14 дней</td></tr>
+<tr><td>Резервные копии базы, зашифрованные</td><td>На сервере 14 дней, на Яндекс Диске и у владельца проекта — 30 дней</td></tr>
+</table>
+<p>После удаления записи её данные исчезают из резервных копий по истечении их срока — не позже чем
+через 30 дней.</p>
+
+<h2>5. Ваши права</h2>
+<ul>
+<li><b>Удалить запись</b> — «Личный кабинет» → «Учётная запись» → удалить (нужен ваш пароль). Вместе с
+записью удаляются шаблоны, подписки, путь по игре, сообщения о проблемах, отзывы, права и история
+партий. Сообщения, отправленные другим игрокам, остаются в их партиях.</li>
+<li><b>Изменить почту и пароль</b> — там же.</li>
+<li><b>Узнать, что о вас хранится, исправить или получить копию</b> — написать на
+<a href="mailto:lordofthessar@yandex.ru">lordofthessar@yandex.ru</a>; ответим в течение 30 дней.</li>
+<li><b>Отказаться от писем и уведомлений</b> — в личном кабинете или ссылкой в любом письме.</li>
+<li><b>Отозвать согласие</b> — удалив запись или написав нам.</li>
+</ul>
+
+<h2>6. Безопасность</h2>
+<p>Соединение с игрой — только по HTTPS. Пароли хранятся хешем. Пропуска входа живут 30 дней и гаснут
+при смене пароля. Журнал веб-сервера не хранит заголовков запросов и одноразовых кодов из ссылок.
+Резервные копии шифруются (AES-256) до того, как покидают сервер. Вход на сервер — только по ключу.</p>
+
+<h2>7. Дети</h2>
+<p>Игра имеет возрастную маркировку <b>6+</b>. Гостем можно играть без почты. Регистрироваться — то есть
+сообщать нам адрес почты — лица младше 14 лет могут только с согласия родителя или законного
+представителя. Если вы узнали, что ребёнок завёл запись без такого согласия, напишите нам — мы её
+удалим.</p>
+
+<h2>8. Изменения</h2>
+<p>О существенных изменениях политики мы сообщаем в игре — окном «Что нового» при первом входе после
+изменения.</p>
+</section>
+
+<section data-lang="en">
+<h1>Privacy policy</h1>
+<p class="muted">Lord of Thessar (https://lordofthessar.com). Version of 25 October 2026.</p>
+
+<h2>1. Who processes the data</h2>
+<p>Lord of Thessar is run by <b>sole proprietor Aleksandr Yurievich Klimov</b> ("we"). For any question
+about your data write to <a href="mailto:lordofthessar@yandex.ru">lordofthessar@yandex.ru</a>.</p>
+
+<h2>2. What we collect and why</h2>
+<table>
+<tr><th>What</th><th>Why</th></tr>
+<tr><td>Email address</td><td>Signing in (your email is your login), confirming registration, password reset; turn emails only if you turn them on</td></tr>
+<tr><td>Name in the game</td><td>Shown to other players</td></tr>
+<tr><td>Password</td><td>Stored only as a one-way hash (BCrypt) — we never know the password itself</td></tr>
+<tr><td>Settings — language, text size, keys, volume, hints, banner</td><td>So the game looks the same on any of your devices</td></tr>
+<tr><td>What you create — races, ship designs, build orders, rule sets</td><td>So you can use them</td></tr>
+<tr><td>Games and their history — turns, outcome, place, saves</td><td>The game itself; history is used for titles, rating and matchmaking</td></tr>
+<tr><td>Messages to other players</td><td>Delivering them; a message can be reported to a moderator</td></tr>
+<tr><td>Problem reports and feedback</td><td>Fixing bugs; a short list of errors that happened in the game is attached</td></tr>
+<tr><td>Your path through the game — which screens opened, at which tutorial step you left</td><td>Seeing where newcomers struggle; tied to a random browser number, and for signed-in players to the account</td></tr>
+<tr><td>Blog reading — which post you opened, which site and link tag brought you, device type (computer, phone, tablet), language, time zone, whether you read to the end, clicked Play, and how long you stayed</td><td>Seeing which posts are read and whether they lead into the game; tied to the same random browser number. No IP address is collected; a browser set to "do not track" (Do Not Track, Global Privacy Control) sends nothing</td></tr>
+<tr><td>Browser string (User-Agent) — the name and version of your browser and operating system that the browser itself reports to every site; a sign that the browser is driven by a program; whether there was mouse, touch or keyboard input on the page (what was pressed is not recorded)</td><td>Telling living people from search engines and other robots, so that visit statistics and the path through the game show people; tied to the same random browser number</td></tr>
+<tr><td>Browser notification subscription</td><td>Sending "your turn", if you turned it on</td></tr>
+<tr><td>IP address, page address, request time</td><td>Web server log: protection against password guessing, mass registration and abuse</td></tr>
+<tr><td>Account entitlements — early access, founder pack</td><td>Unlocking what was purchased</td></tr>
+</table>
+<p>We do <b>not</b> collect your real name, phone, address or payment details (payments are handled by a
+payment provider — we keep only a record of the purchase). The game sets <b>no</b> cookies and uses no
+third-party ads, counters or analytics: the blog visitor count is our own and stays on our server. The
+browser keeps only your sign-in pass, settings and a random browser number — clearing the site's data
+removes them.</p>
+<p>You can play as a <b>guest</b> — without email or password: then we know only what the game itself
+needs, and your path through the game.</p>
+
+<h2>3. Who receives the data</h2>
+<p>We do not sell data and do not share it for advertising. It is processed only by services the game
+cannot run without:</p>
+<table>
+<tr><th>Who</th><th>What they receive</th><th>Where</th></tr>
+<tr><td>AdminVPS — server hosting</td><td>Everything the server stores</td><td>Russia</td></tr>
+<tr><td>Google (Gmail) — sending game emails</td><td>Your email address and the email text</td><td>USA and other countries where Google has servers</td></tr>
+<tr><td>Yandex (Yandex Disk) — backup storage</td><td>Encrypted backups only: unreadable without our key</td><td>Russia</td></tr>
+<tr><td>Your browser's notification service (Google, Mozilla, Apple or Microsoft)</td><td>An encrypted "your turn" notification without names</td><td>Your browser vendor</td></tr>
+</table>
+<p>Data may be disclosed on a lawful request of state authorities.</p>
+
+<h2>4. How long we keep it</h2>
+<table>
+<tr><th>What</th><th>For how long</th></tr>
+<tr><td>Account and everything in it</td><td>Until you delete it</td></tr>
+<tr><td>Unconfirmed registration</td><td>7 days</td></tr>
+<tr><td>Guest account</td><td>30 days after it can no longer be entered (its pass expired)</td></tr>
+<tr><td>Path through the game and blog reading of a visitor who never signed in</td><td>180 days</td></tr>
+<tr><td>Browser string</td><td>180 days after the last visit from that browser; deleting an account also deletes the strings of the browsers it signed in from</td></tr>
+<tr><td>Web server log (IP addresses)</td><td>14 days</td></tr>
+<tr><td>Encrypted database backups</td><td>14 days on the server; 30 days on Yandex Disk and with the project owner</td></tr>
+</table>
+<p>After an account is deleted, its data leaves the backups as they expire — within 30 days at most.</p>
+
+<h2>5. Your rights</h2>
+<ul>
+<li><b>Delete your account</b> — Profile → Account → delete (your password is required). Templates,
+subscriptions, path through the game, problem reports, feedback, entitlements and game history go with
+it. Messages you sent to other players stay in their games.</li>
+<li><b>Change your email and password</b> — in the same place.</li>
+<li><b>Learn what we store about you, correct it or get a copy</b> — write to
+<a href="mailto:lordofthessar@yandex.ru">lordofthessar@yandex.ru</a>; we answer within 30 days.</li>
+<li><b>Opt out of emails and notifications</b> — in your profile or via the link in any email.</li>
+<li><b>Withdraw consent</b> — by deleting your account or writing to us.</li>
+</ul>
+
+<h2>6. Security</h2>
+<p>The game is served over HTTPS only. Passwords are stored as hashes. Sign-in passes live 30 days and
+expire when the password changes. The web server log keeps no request headers and no one-time codes from
+links. Backups are encrypted (AES-256) before they leave the server. The server accepts key-based logins
+only.</p>
+
+<h2>7. Children</h2>
+<p>The game is rated <b>6+</b>. Guests play without an email. Registering — that is, giving us an email
+address — is allowed for persons under 14 only with the consent of a parent or legal guardian. If you
+learn that a child created an account without such consent, write to us and we will delete it.</p>
+
+<h2>8. Changes</h2>
+<p>We announce significant changes to this policy in the game — in the "What's new" window on your first
+visit after the change.</p>
+</section>
+</main>
+</body>
+</html>

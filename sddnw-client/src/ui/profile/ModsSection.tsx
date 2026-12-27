@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { gameApi, GameApiError } from '../../api/client';
 import type { ModSet } from '../../api/types';
 import { readAccount } from '../../state/session';
+import { hasEverything } from '../../state/access';
 import { t, useT, type Key } from '../../i18n';
 import { ActionError } from '../feedback/ActionError';
 
@@ -16,10 +17,13 @@ import { ActionError } from '../feedback/ActionError';
  * игры, одиночная и в историю не идёт.
  */
 
-/** Может ли запись заводить наборы: основатель или администратор (как и на сервере). */
+/**
+ * Может ли запись заводить наборы: ступени «всё, кроме администрирования» — отец-основатель (и администратор),
+ * сооснователь, альфа-тестер (ролевая модель, 25.10.2026; как и на сервере).
+ */
 export const canMod = (): boolean => {
   const account = readAccount()?.account;
-  return !!account && (account.role === 'ADMIN' || (account.entitlements ?? []).includes('FOUNDER'));
+  return !!account && (account.role === 'ADMIN' || hasEverything());
 };
 
 type Part = 'buildings' | 'ships' | 'technologies' | 'leaders';

@@ -10,6 +10,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import jakarta.persistence.Version;
 
 import java.util.UUID;
@@ -17,13 +18,13 @@ import java.util.UUID;
 /**
  * Рейс с жителями между колониями — п. 4.1.1.
  * <p>
- * Пока жители в пути, грузовики заняты именно ими: <b>по грузовику на единицу
- * населения</b>. Занятые грузовики не возят еду — у империи их столько, сколько она
- * построила, и делить их между рейсом и подвозом нельзя.
- * <p>
- * Рейс идёт один ход: жители садятся в этот ход и сходят на планету в конце следующего.
- * Расстояний игра пока не считает — время в пути одинаковое; когда появятся скорости,
- * они встанут сюда, а правило резерва не изменится.
+ * Рейс идёт по расстоянию и скорости двигателей империи — той же механикой, что перелёты
+ * флотов (21.12.2026, п. 17, требование хозяина проекта): жители садятся сразу, а ход
+ * прибытия считает {@code FlightRules.travelTurns} от лучшего доступного привода. Ближним
+ * колониям — один ход (как было прежде), дальним — столько, сколько идти. Пока жители в
+ * пути, грузовики заняты именно ими: <b>по грузовику на единицу населения</b>. Занятые
+ * грузовики не возят еду — у империи их столько, сколько она построила, и делить их между
+ * рейсом и подвозом нельзя.
  */
 /*
  * Индексы и уникальности объявлены ЗДЕСЬ, а не только в миграции.
@@ -69,6 +70,14 @@ public class PopulationTransferEntity {
 
     @Column(name = "departed_turn", nullable = false)
     private Integer departedTurn;
+
+    /**
+     * Ход, в конце которого рейс приходит (миграция 171, п. 17): считается по расстоянию и
+     * скорости двигателей. Пусто у строк, отправленных до этого поля: они прибывают как
+     * прежде — концом текущего хода.
+     */
+    @Column(name = "arrival_turn")
+    private Integer arrivalTurn;
 
     /**
      * На какое дело жители встанут по прибытии (миграция 081): с ним их и взяли. Пусто — рейс
@@ -136,6 +145,20 @@ public class PopulationTransferEntity {
 
     public void setDepartedTurn(Integer departedTurn) {
         this.departedTurn = departedTurn;
+    }
+
+    public Integer getArrivalTurn() {
+        return arrivalTurn;
+    }
+
+    public void setArrivalTurn(Integer arrivalTurn) {
+        this.arrivalTurn = arrivalTurn;
+    }
+
+    /** Приходит ли рейс концом этого хода: без срока — как прежде, немедленно (п. 17). */
+    @Transient
+    public boolean arrivesBy(Integer turn) {
+        return arrivalTurn == null || arrivalTurn <= turn;
     }
 
     public ColonistJob getJob() {

@@ -150,7 +150,8 @@ public class BalanceController {
     /** Забыть связку — догадка не оправдалась или оказалась той же, что соседняя. */
     @DeleteMapping("/combinations/{id}")
     public void forget(@PathVariable UUID id, @AccountToken String accountToken) {
-        accountService.requireAdmin(accountToken);
+        // Удаление — только у роли администратора, не у отца-основателя (25.10.2026).
+        accountService.requireOwner(accountToken);
         balanceRunService.forget(id);
     }
 

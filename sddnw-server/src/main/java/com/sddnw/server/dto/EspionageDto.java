@@ -9,9 +9,8 @@ import java.util.List;
  * @param pointsPerTurn сколько прибавляется за ход
  * @param racePoints    расовая поправка к очкам за ход
  * @param spies         шпионы империи: их строят колонии, каждый приносит очко за ход
- * @param counterStrength сила контрразведки: столько очков империя отнимает у каждого
- *                        чужого агента за ход — п. 13
- * @param agents        сами агенты: у каждого своё задание и свои накопленные очки
+ * @param counterStrength бонус защиты от чужих шпионов в бросках MOO II ({@code EspionageRules#defence}) — п. 13
+ * @param agents        сами агенты: у каждого своё задание и удача операции за ход
  */
 public record EspionageDto(
         Integer points,

@@ -75,6 +75,14 @@ public class AccountEntity {
     @Column(name = "password_hash", nullable = false)
     private String passwordHash;
 
+    /**
+     * Выдать новый пароль при следующем запуске — миграция 152, только у администратора: отметку ставит
+     * миграция, а снимает {@code AdminAccountInitializer}, выдав пароль и разослав его письмом. Другого пути
+     * сменить пароль администратора мимо него самого нет — запись не удаляется.
+     */
+    @Column(name = "password_renew", nullable = false)
+    private Boolean passwordRenew = Boolean.FALSE;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "role", nullable = false)
     private AccountRole role = AccountRole.PLAYER;
@@ -150,6 +158,24 @@ public class AccountEntity {
 
     public void setNoticesSeenAt(OffsetDateTime noticesSeenAt) {
         this.noticesSeenAt = noticesSeenAt;
+    }
+
+    /**
+     * Когда запись в последний раз была онлайн в меню — соцблок входной сцены
+     * (22.12.2026): живой пульс держится в памяти сервера (каждый запрос соцблока —
+     * «действие», окно три минуты), а сюда его сбрасывает фоновый тик — чтобы
+     * «был онлайн N назад» не терялся при рестарте. Пусто — в меню ещё не случалось,
+     * и тогда давность считается от заведения записи.
+     */
+    @Column(name = "last_seen")
+    private OffsetDateTime lastSeen;
+
+    public OffsetDateTime getLastSeen() {
+        return lastSeen;
+    }
+
+    public void setLastSeen(OffsetDateTime lastSeen) {
+        this.lastSeen = lastSeen;
     }
 
     /**
@@ -248,6 +274,21 @@ public class AccountEntity {
 
     public void setNotifyToken(String notifyToken) {
         this.notifyToken = notifyToken;
+    }
+
+    /**
+     * Когда дано согласие с политикой конфиденциальности (миграция 154): регистрация без него не
+     * проходит, а согласие обязано быть доказуемым. У записей, заведённых раньше, — пусто.
+     */
+    @Column(name = "privacy_accepted_at")
+    private OffsetDateTime privacyAcceptedAt;
+
+    public OffsetDateTime getPrivacyAcceptedAt() {
+        return privacyAcceptedAt;
+    }
+
+    public void setPrivacyAcceptedAt(OffsetDateTime privacyAcceptedAt) {
+        this.privacyAcceptedAt = privacyAcceptedAt;
     }
 
     /** Сцены, увиденные целиком (пункт 163): JSON-список ключей; что они значат, знает клиент. */
@@ -431,6 +472,14 @@ public class AccountEntity {
 
     public void setPasswordHash(String passwordHash) {
         this.passwordHash = passwordHash;
+    }
+
+    public Boolean getPasswordRenew() {
+        return passwordRenew;
+    }
+
+    public void setPasswordRenew(Boolean passwordRenew) {
+        this.passwordRenew = passwordRenew;
     }
 
     public AccountRole getRole() {

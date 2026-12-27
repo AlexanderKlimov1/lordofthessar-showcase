@@ -11,6 +11,7 @@ import { GALAXY_FEATURES, featureNameKey, featureNoteKey } from './galaxyFeature
 import { AI_SKILLS, SkillLines, skillNameKey } from './aiSkills';
 import type { ModSet } from '../../api/types';
 import { canMod } from '../profile/ModsSection';
+import { galaxyAllowed, isNovice } from '../../state/access';
 import { chooseMod, chosenMod } from '../../state/chosenMod';
 
 /**
@@ -50,7 +51,7 @@ interface NewGameScreenProps {
   /** Закрытая партия — пункт 67: только по ссылке-приглашению. */
   inviteOnly: boolean;
   onInviteOnly: (value: boolean) => void;
-  /** Ход итога по могуществу — пункт 24: 100, 200 или 300. */
+  /** Ход итога по могуществу — пункт 24: 100, 200, 300 или 500. */
   mightTurn: number;
   onMightTurn: (value: number) => void;
   /** Тихая галактика — пункт 186: ИИ войну первым не начинает. */
@@ -155,7 +156,16 @@ export function NewGameScreen({
     if (galaxySizes.length === 0) {
       return;
     }
-    onGalaxySize(galaxySizes[(index + 1) % galaxySizes.length].code);
+    // Новичку — только малая и средняя (ролевая модель, 25.10.2026): закрытые размеры круг пропускает.
+    const open = galaxySizes.filter((size) => galaxyAllowed(size.code) || size.code === galaxySize);
+    const at = open.findIndex((size) => size.code === galaxySize);
+    const next = open[(at + 1) % open.length];
+    onGalaxySize(next.code);
+    // Империй не больше, чем помещается в галактику (GalaxySize.getMaxEmpires на сервере): у
+    // каждой свой узор соседних звёзд, и восьмерым на малой карте места нет.
+    if (totalPlayers > next.maxEmpires) {
+      onTotalPlayers(next.maxEmpires);
+    }
   };
 
   const cycleFeature = () => {
@@ -174,8 +184,9 @@ export function NewGameScreen({
   };
 
   const cyclePlayers = () => {
-    const at = PLAYER_COUNTS.indexOf(totalPlayers);
-    onTotalPlayers(PLAYER_COUNTS[(at + 1) % PLAYER_COUNTS.length]);
+    const allowed = PLAYER_COUNTS.filter((count) => count <= (selected?.maxEmpires ?? 8));
+    const at = allowed.indexOf(totalPlayers);
+    onTotalPlayers(allowed[(at + 1) % allowed.length]);
   };
 
   return (
@@ -210,13 +221,13 @@ export function NewGameScreen({
           <Option
             title={t('menu.galaxySize')}
             value={galaxySizeName(galaxySize, selected?.label)}
-            note={selected
+            note={(selected
               ? t('menu.galaxy.summary', {
                 w: selected.widthParsecs,
                 h: selected.heightParsecs,
                 stars: selected.totalStarCount,
               })
-              : ''}
+              : '') + (isNovice() ? ' ' + t('access.novice.galaxies') : '')}
             pressed={pressed === 'size'}
             onCycle={() => {
               setPressed('size');
@@ -277,7 +288,7 @@ export function NewGameScreen({
               onToggle={() => onMightVictory(!mightVictory)}
             />
             {/*
-              Срок итога (пункт 24) — по кругу: 100, 200, 300. Сотый — «партия под вечер»; итог
+              Срок итога (пункт 24) — по кругу: 100, 200, 300, 500. Сотый — «партия под вечер»; итог
               спрашивает согласия людей, и при огромном отрыве может прийти раньше (пункт 80).
             */}
             {mightVictory ? (
@@ -427,7 +438,7 @@ export function NewGameScreen({
 export const MIGHT_VICTORY_TURN = 300;
 
 /** Сроки итога по могуществу — те же, что на сервере (`MightVictoryRules.ALLOWED_TURNS`). */
-const MIGHT_TURNS = [100, 200, 300];
+const MIGHT_TURNS = [100, 200, 300, 500];
 
 /**
  * Сроки хода по кругу — те же, что принимает сервер (`TurnClockRules.ALLOWED_SECONDS`),

@@ -158,4 +158,75 @@ public class DiplomacyRelationEntity {
     public void setMetTurn(Integer metTurn) {
         this.metTurn = metTurn;
     }
+
+    /**
+     * Память о последнем предложении ДОГОВОРА этой империи-человеку — п. 15 ({@link
+     * com.sddnw.server.service.ProposalMemoryRules}, миграция 158): ход, доверие в тот миг и ответ (пусто — не ответил).
+     */
+    @Column(name = "treaty_asked_turn")
+    private Integer treatyAskedTurn;
+
+    @Column(name = "treaty_asked_trust")
+    private Integer treatyAskedTrust;
+
+    @Column(name = "treaty_asked_accepted")
+    private Boolean treatyAskedAccepted;
+
+    /** То же для обмена технологиями. */
+    @Column(name = "exchange_asked_turn")
+    private Integer exchangeAskedTurn;
+
+    @Column(name = "exchange_asked_trust")
+    private Integer exchangeAskedTrust;
+
+    @Column(name = "exchange_asked_accepted")
+    private Boolean exchangeAskedAccepted;
+
+    public Integer getTreatyAskedTurn() {
+        return treatyAskedTurn;
+    }
+
+    public void setTreatyAskedTurn(Integer treatyAskedTurn) {
+        this.treatyAskedTurn = treatyAskedTurn;
+    }
+
+    public Integer getTreatyAskedTrust() {
+        return treatyAskedTrust;
+    }
+
+    public void setTreatyAskedTrust(Integer treatyAskedTrust) {
+        this.treatyAskedTrust = treatyAskedTrust;
+    }
+
+    public Boolean getTreatyAskedAccepted() {
+        return treatyAskedAccepted;
+    }
+
+    public void setTreatyAskedAccepted(Boolean treatyAskedAccepted) {
+        this.treatyAskedAccepted = treatyAskedAccepted;
+    }
+
+    public Integer getExchangeAskedTurn() {
+        return exchangeAskedTurn;
+    }
+
+    public void setExchangeAskedTurn(Integer exchangeAskedTurn) {
+        this.exchangeAskedTurn = exchangeAskedTurn;
+    }
+
+    public Integer getExchangeAskedTrust() {
+        return exchangeAskedTrust;
+    }
+
+    public void setExchangeAskedTrust(Integer exchangeAskedTrust) {
+        this.exchangeAskedTrust = exchangeAskedTrust;
+    }
+
+    public Boolean getExchangeAskedAccepted() {
+        return exchangeAskedAccepted;
+    }
+
+    public void setExchangeAskedAccepted(Boolean exchangeAskedAccepted) {
+        this.exchangeAskedAccepted = exchangeAskedAccepted;
+    }
 }

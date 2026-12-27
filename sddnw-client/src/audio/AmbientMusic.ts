@@ -11,6 +11,8 @@ import { LEITMOTIF, MOTIF_BARS } from './leitmotif';
 import { bridgeBars, type BridgeBar } from './bridge';
 import { EVENING_BREATH_BARS, eveningForm, journeyForm, type FormBar, type FormNote, type FormPartKind } from './menuForm';
 import { loadPianoSamples, type PianoSamples } from './pianoSamples';
+import { loadGuitarSamples, type GuitarSamples } from './guitarSamples';
+import { loadBassSamples, type BassSamples } from './bassSamples';
 
 /** Насколько вперёд расписываются ноты, секунд. */
 const LOOKAHEAD_SECONDS = 0.4;
@@ -54,6 +56,8 @@ const PHASER_RATE_HZ = 0.35;
 const GUITAR_WIDTH_SECONDS = 0.012;
 /** Выход рояля — подобран замером под уровень части, где он звучит. */
 const PIANO_OUTPUT = 0.3;
+/** Выход записанной гитары: без перегруза, который сжимал синтез, — уровень чуть выше. */
+const CLEAN_GUITAR_OUTPUT = 0.5;
 /** Громкость риффа под темой и в кульминации — доля обычного уровня гитары. */
 const RIFF_UNDER_THEME = 0.6;
 const RIFF_IN_CLIMAX = 0.75;
@@ -141,6 +145,12 @@ export class AmbientMusic {
   /** Тракт рояля и его сэмплы (загружаются перед первым тактом сценария). */
   private pianoIn: GainNode | null = null;
   private piano: PianoSamples | null = null;
+  /** Записанные гитара и бас (`guitarSamples.ts`, `bassSamples.ts`); нет — играет синтез. */
+  private guitarNotes: GuitarSamples | null = null;
+  private bassNotes: BassSamples | null = null;
+  /** Тракт записанной гитары — чистый, без перегруза. */
+  private cleanGuitarIn: GainNode | null = null;
+  private cleanGuitarOut: GainNode | null = null;
   /** Запуск ждёт сэмплы; остановленный за это время движок так и не начнёт играть. */
   private starting = false;
   private disposed = false;
@@ -296,9 +306,10 @@ export class AmbientMusic {
     if (this.timer !== null || this.starting) {
       return;
     }
-    // Сценарий заставки начинается роялем: без загруженных сэмплов первые такты прозвучали бы
-    // пустыми. Поэтому сперва — загрузка, потом первый такт.
-    if (this.mood.form && !this.piano) {
+    // Сценарий заставки начинается роялем, а гитара и бас — записанные: без загруженных
+    // сэмплов первые такты прозвучали бы пустыми или синтезатором. Поэтому сперва — загрузка,
+    // потом первый такт.
+    if ((this.mood.form && !this.piano) || this.needsBand()) {
       this.starting = true;
       void this.ready().then(() => {
         this.starting = false;
@@ -351,13 +362,27 @@ export class AmbientMusic {
   }
 
   /**
-   * Готовность к игре: загружены сэмплы рояля, если сценарий их требует. Отрисовке трека
-   * офлайн нужно дождаться этого явно — она расписывает ноты сама, мимо `start`.
+   * Готовность к игре: загружены сэмплы рояля, гитары и баса, если сцена их требует.
+   * Отрисовке трека офлайн нужно дождаться этого явно — она расписывает ноты сама, мимо
+   * `start`. Нет файла — сэмплы остаются пустыми, и нота играет синтезом.
    */
   async ready(): Promise<void> {
     if (this.mood.form && !this.piano) {
       this.piano = await loadPianoSamples(this.ctx);
     }
+    if ((this.mood.guitar || this.mood.form) && !this.guitarNotes) {
+      this.guitarNotes = await loadGuitarSamples(this.ctx);
+    }
+    if ((this.mood.bassPulse || this.mood.form) && !this.bassNotes) {
+      this.bassNotes = await loadBassSamples(this.ctx);
+    }
+  }
+
+  /** Не загружены ли ещё сэмплы, без которых сцена зазвучала бы синтезатором. */
+  private needsBand(): boolean {
+    const guitar = !!(this.mood.guitar || this.mood.form);
+    const bass = !!(this.mood.bassPulse || this.mood.form);
+    return (guitar && !this.guitarNotes) || (bass && !this.bassNotes);
   }
 
   /** Остановка насовсем: мастерская заводит новый движок на каждый вариант. */
@@ -426,7 +451,9 @@ export class AmbientMusic {
     }
     // Громкость ставится к началу ноты, а не к «сейчас»: ноты расписаны вперёд, и глушёная
     // очередь не должна унаследовать тихий уровень аккорда под темой раньше времени.
-    this.guitarOut.gain.setTargetAtTime((this.mood.guitar ?? 0) * GUITAR_OUTPUT * scale, time, 0.03);
+    const level = (this.mood.guitar ?? 0) * scale;
+    this.guitarOut.gain.setTargetAtTime(level * GUITAR_OUTPUT, time, 0.03);
+    this.cleanGuitarOut?.gain.setTargetAtTime(level * CLEAN_GUITAR_OUTPUT, time, 0.03);
   }
 
   /**
@@ -650,9 +677,17 @@ export class AmbientMusic {
    * Квинтаккорд: основа, квинта и октава, по паре расстроенных пил на голос — двойная
    * дорожка, как пишут гитару в роке. Глушёный («palm mute») — короткий и тёмный: ладонь
    * гасит струны у подставки, и верх уходит раньше звука.
+   *
+   * Есть сэмплы (`guitarSamples.ts`) — квинтаккорд играет записанная гитара, чистым трактом
+   * без перегруза (решение хозяина проекта 19.12.2026: «тема с гитарами должна звучать чисто
+   * и инструментально», пилы с вейвшейпером слышались компьютером). Синтез остаётся запасом
+   * на случай, когда сэмплы не загрузились.
    */
   private powerChord(root: number, time: number, length: number, palm: boolean, scale = 1): void {
     this.tuneGuitar(time, scale);
+    if (this.powerChordSampled(root, time, length, palm)) {
+      return;
+    }
     const tone = this.ctx.createBiquadFilter();
     tone.type = 'lowpass';
     tone.frequency.value = palm ? 800 : 5000;
@@ -683,6 +718,89 @@ export class AmbientMusic {
       tone.disconnect();
       gain.disconnect();
     }, (end - this.ctx.currentTime + 0.5) * 1000);
+  }
+
+  /**
+   * Тракт записанной гитары: чистый, без перегруза. Emily звучит корпусом и струной сама,
+   * поэтому из обработки — только гул срезан снизу, лёгкая компрессия для плотности и зал.
+   * Вейвшейпера и фейзера здесь нет: они делали «компьютерной» именно гитару.
+   */
+  private cleanGuitarChain(): GainNode {
+    if (!this.cleanGuitarIn) {
+      this.cleanGuitarIn = this.ctx.createGain();
+      const tight = this.ctx.createBiquadFilter();
+      tight.type = 'highpass';
+      tight.frequency.value = 82;
+      const press = this.ctx.createDynamicsCompressor();
+      press.threshold.value = -22;
+      press.ratio.value = 3;
+      press.attack.value = 0.006;
+      press.release.value = 0.2;
+      press.knee.value = 9;
+      this.cleanGuitarOut = this.ctx.createGain();
+      this.cleanGuitarOut.gain.value = 0;
+      const room = this.ctx.createGain();
+      room.gain.value = 0.35;
+      this.cleanGuitarIn.connect(tight);
+      tight.connect(press);
+      press.connect(this.cleanGuitarOut);
+      this.cleanGuitarOut.connect(this.master);
+      this.cleanGuitarOut.connect(room);
+      room.connect(this.reverb);
+    }
+    return this.cleanGuitarIn;
+  }
+
+  /**
+   * Квинтаккорд записанной гитарой: три ноты Emily — основа, квинта и октава, чуть
+   * вразнобой, как соседние струны, и разнесены по панораме. Глушёный — короче и темнее:
+   * верх гасит фильтр, как ладонь у подставки, а не перегруз. Нет сэмплов — false, и
+   * квинтаккорд играет синтезом.
+   */
+  private powerChordSampled(root: number, time: number, length: number, palm: boolean): boolean {
+    const base = this.guitarNotes?.pick(root);
+    if (!base || !this.guitarNotes) {
+      return false;
+    }
+    const input = this.cleanGuitarChain();
+    const tone = this.ctx.createBiquadFilter();
+    tone.type = 'lowpass';
+    tone.frequency.value = palm ? 1600 : 5200;
+    const gain = this.ctx.createGain();
+    const level = palm ? 0.4 : 0.55;
+    const end = time + length + (palm ? 0.02 : 0.18);
+    gain.gain.setValueAtTime(0, time);
+    gain.gain.linearRampToValueAtTime(level, time + 0.003);
+    if (palm) {
+      gain.gain.exponentialRampToValueAtTime(0.001, time + length);
+    } else {
+      gain.gain.setValueAtTime(level, Math.max(time + 0.003, time + length - 0.05));
+      gain.gain.linearRampToValueAtTime(0, time + length + 0.15);
+    }
+    tone.connect(gain);
+    gain.connect(input);
+    const chain: AudioNode[] = [tone, gain];
+    for (const [interval, pan] of [[0, -0.25], [7, 0], [12, 0.25]] as [number, number][]) {
+      const sample = interval === 0 ? base : this.guitarNotes.pick(root + interval);
+      if (!sample) {
+        continue;
+      }
+      const source = this.ctx.createBufferSource();
+      source.buffer = sample.buffer;
+      source.playbackRate.value = sample.rate * (0.999 + this.random() * 0.002);
+      const spread = this.ctx.createStereoPanner();
+      spread.pan.value = pan;
+      source.connect(spread);
+      spread.connect(tone);
+      this.run(source, time, end + 0.01);
+      chain.push(spread);
+    }
+    window.setTimeout(() => {
+      for (const node of chain) {
+        node.disconnect();
+      }
+    }, (end - this.ctx.currentTime + 0.6) * 1000);
+    return true;
   }
 
   /**
@@ -1609,8 +1727,31 @@ export class AmbientMusic {
     this.run(osc, time, time + 1.3, [tone, gain]);
   }
 
-  /** Пульс баса: короткая восьмая, приглушённая пила — мотор, на котором держится гимн. */
+  /**
+   * Пульс баса: короткая приглушённая восьмая — мотор, на котором держится гимн. Есть
+   * сэмплы (`bassSamples.ts`) — играет записанная струна Growlybass, верх срезан, как у
+   * приглушённой струны; нет — прежняя приглушённая пила.
+   */
   private bassNote(note: number, time: number, level: number): void {
+    const sample = this.bassNotes?.pick(note);
+    if (sample) {
+      const source = this.ctx.createBufferSource();
+      source.buffer = sample.buffer;
+      source.playbackRate.value = sample.rate;
+      const tone = this.ctx.createBiquadFilter();
+      tone.type = 'lowpass';
+      tone.frequency.value = 900;
+      const gain = this.ctx.createGain();
+      const length = this.stepSeconds() * 0.9;
+      gain.gain.setValueAtTime(0, time);
+      gain.gain.linearRampToValueAtTime(level * 0.5, time + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, time + length);
+      source.connect(tone);
+      tone.connect(gain);
+      gain.connect(this.master);
+      this.run(source, time, time + length + 0.02, [tone, gain]);
+      return;
+    }
     const osc = this.ctx.createOscillator();
     osc.type = 'sawtooth';
     osc.frequency.value = frequency(note);

@@ -31,6 +31,7 @@ import {
   type LeitmotifSettings,
   type MotifMode,
 } from '../../audio/leitmotif';
+import { BachTrance, BACH_TRANCE_SECONDS } from '../../audio/bachTrance';
 
 /**
  * Звуковая мастерская — подбор музыки сцен и звуков боя на слух (только администратору).
@@ -49,7 +50,14 @@ import {
  * той же таблице, что и игра, — в этой вкладке их услышит и сама партия, до перезагрузки.
  */
 
-type Tab = 'music' | 'motif' | 'sfx';
+type Tab = 'music' | 'motif' | 'sfx' | 'bach';
+
+const TAB_LABELS: Record<Tab, Key> = {
+  music: 'soundlab.tab.music',
+  motif: 'soundlab.tab.motif',
+  sfx: 'soundlab.tab.sfx',
+  bach: 'soundlab.tab.bach',
+};
 
 const MOOD_NAMES: MusicMood[] = ['menu', 'galaxy', 'battle', 'council'];
 const MOOD_LABELS: Record<MusicMood, Key> = {
@@ -157,14 +165,14 @@ export function SoundLabScreen({ onClose }: { onClose: () => void }) {
           <p className="mt-2 text-13 text-ink-soft">{t('soundlab.what')}</p>
 
           <div className="mt-4 flex flex-wrap items-center gap-4 text-13">
-            {(['music', 'motif', 'sfx'] as Tab[]).map((value) => (
+            {(['music', 'motif', 'sfx', 'bach'] as Tab[]).map((value) => (
               <button
                 key={value}
                 type="button"
                 className={`link uppercase tracking-widest ${tab === value ? 'link-active text-accent' : 'text-ink-dim'}`}
                 onClick={() => setTab(value)}
               >
-                {t(value === 'music' ? 'soundlab.tab.music' : value === 'motif' ? 'soundlab.tab.motif' : 'soundlab.tab.sfx')}
+                {t(TAB_LABELS[value])}
               </button>
             ))}
             <label className="ml-auto flex items-center gap-2 text-ink-dim">
@@ -174,9 +182,56 @@ export function SoundLabScreen({ onClose }: { onClose: () => void }) {
             </label>
           </div>
 
-          {tab === 'music' ? <MusicLab bus={bus} /> : tab === 'motif' ? <MotifLab bus={bus} /> : <SfxLab bus={bus} />}
+          {tab === 'music' ? <MusicLab bus={bus} />
+            : tab === 'motif' ? <MotifLab bus={bus} />
+              : tab === 'bach' ? <BachLab bus={bus} /> : <SfxLab bus={bus} />}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Опыт «фуга ре минор в трансе» (`audio/bachTrance.ts`): пьеса играет один раз, от начала до конца. */
+function BachLab({ bus }: { bus: () => GainNode | null }) {
+  const [playing, setPlaying] = useState(false);
+  const engine = useRef<BachTrance | null>(null);
+  const timer = useRef<number | null>(null);
+
+  const stop = () => {
+    engine.current?.stop();
+    engine.current = null;
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+    setPlaying(false);
+  };
+  const start = () => {
+    stop();
+    const out = audioOutput();
+    const node = bus();
+    if (!out || !node) {
+      return;
+    }
+    const piece = new BachTrance(out.ctx, node);
+    engine.current = piece;
+    setPlaying(true);
+    // Рояль играет сэмплами: пьеса начинается, когда они загружены.
+    void piece.ready().then(() => {
+      if (engine.current === piece) {
+        piece.start();
+      }
+    });
+    timer.current = window.setTimeout(() => setPlaying(false), (BACH_TRANCE_SECONDS + 4) * 1000);
+  };
+  useEffect(() => () => stop(), []);
+
+  return (
+    <div className="mt-4 text-13">
+      <p className="text-ink-soft">{t('soundlab.bach.what')}</p>
+      <button type="button" className="link mt-3 text-ink-bright" onClick={() => (playing ? stop() : start())}>
+        {playing ? `■ ${t('soundlab.stop')}` : `▶ ${t('soundlab.play')}`}
+      </button>
     </div>
   );
 }

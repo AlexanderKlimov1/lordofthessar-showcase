@@ -133,7 +133,7 @@ export function stolenTechnology(report: TurnReport | null): Theft | null {
  * Картинок у игры нет, а пустой чёрный экран под окном с технологией читался бы как
  * поломка. Луч зелёный — тот же цвет, каким в оригинале светится установка на кадре.
  */
-function Laboratory() {
+export function Laboratory() {
   return (
     <svg
       viewBox="0 0 100 60"

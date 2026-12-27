@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { GameSummary, PlayerResearch } from '../api/types';
+import type { GameSummary, Player, PlayerResearch } from '../api/types';
 import { selectSelf, useGameStore } from '../state/gameStore';
 import { gameApi } from '../api/client';
 import {
@@ -25,6 +25,8 @@ import { clickSound, playTurnSound } from '../audio/uiSfx';
 import { vacationDate } from './invite/VacationChoice';
 import { UndoCard } from './UndoCard';
 import { FirstSeriousNote } from './FirstSeriousNote';
+import { SoundControls } from './SoundControls';
+import { AdminWatchEye } from './AdminWatchEye';
 
 /** Игра начинается с 3000 галактического года, каждый ход — год. */
 const START_YEAR = 3000;
@@ -32,16 +34,20 @@ const START_YEAR = 3000;
 /**
  * Сколько еды увозит один грузовик за ход — п. 4.1.1.
  *
- * Правило серверное (`PopulationCalculator.FOOD_PER_FREIGHTER`), здесь оно повторено
- * ради подписи «до N еды за ход»: считать подвоз клиент не берётся.
+ * Правило серверное (`PopulationCalculator.FOOD_PER_FREIGHTER` — 1), здесь оно повторено
+ * ради подписи «до N еды за ход»: считать подвоз клиент не берётся. Прежде стояла пятёрка
+ * со времён, когда сервер возил пять; правило сменилось, а подпись обещала впятеро больше
+ * (п. 18, 21.12.2026).
  */
-const FOOD_PER_FREIGHTER = 5;
+const FOOD_PER_FREIGHTER = 1;
 
 interface SidePanelProps {
   /** Конец хода игрока — п. 11.1: расчёт делает сервер. */
   onEndTurn: () => void;
   /** Сервер ещё считает ход: кнопка ждёт ответа. */
   endingTurn: boolean;
+  /** Шестерёнка: личный кабинет на настройках (05.11.2026). */
+  onSettings: () => void;
 }
 
 /**
@@ -74,7 +80,7 @@ export function canEndTurn(
  */
 const EMPTY_MARKS: MapMark[] = [];
 
-export function SidePanel({ onEndTurn, endingTurn }: SidePanelProps) {
+export function SidePanel({ onEndTurn, endingTurn, onSettings }: SidePanelProps) {
   const game = useGameStore((state) => state.game);
   const research = useGameStore((state) => state.research);
   const researchTree = useGameStore((state) => state.researchTree);
@@ -84,9 +90,12 @@ export function SidePanel({ onEndTurn, endingTurn }: SidePanelProps) {
   const mentorMarks = useGameStore((state) => state.map?.mentorMarks ?? EMPTY_MARKS);
   const systems = useGameStore((state) => state.map?.systems);
   const systemName = (id: string) => systems?.find((system) => system.id === id)?.name ?? '?';
-  // Еда империи за ход (09.10.2026, решение хозяина проекта): число блока — остаток, выход всех
-  // колоний минус съеденное (подвоз еду лишь перекладывает): по нему и видно, растёт империя или
-  // голодает. Выход и потребление по отдельности — в подсказке.
+  // Еда империи за ход (09.10.2026, решение хозяина проекта; 21.12.2026, п. 11): число блока —
+  // остаток, выход всех колоний минус съеденное ПЛЮС подвоз — тот же счёт, что у сводки сцены
+  // «Колонии» (foodBalance + foodDelivered по колониям). Прежде панель подвоз не считала —
+  // «подвоз лишь перекладывает», — и при доставке еды голодающим два экрана расходились:
+  // «+1» в Колониях против «−2» на карте, на размер доставки (жалоба с хостинга). По числу
+  // видно, голодает империя в целом или нет; выход и потребление по отдельности — в подсказке.
   const foodOutput = useGameStore((state) => (state.map?.systems ?? [])
     .flatMap((system) => system.planets)
     .filter((planet) => planet.colony && planet.ownerPlayerId === state.credentials?.playerId)
@@ -94,13 +103,29 @@ export function SidePanel({ onEndTurn, endingTurn }: SidePanelProps) {
   const foodBalance = useGameStore((state) => (state.map?.systems ?? [])
     .flatMap((system) => system.planets)
     .filter((planet) => planet.colony && planet.ownerPlayerId === state.credentials?.playerId)
-    .reduce((sum, planet) => sum + (planet.colony?.food ?? 0) - (planet.colony?.foodConsumption ?? 0), 0));
+    .reduce((sum, planet) => sum + (planet.colony?.food ?? 0) - (planet.colony?.foodConsumption ?? 0)
+      + (planet.colony?.foodDelivered ?? 0), 0));
   // Доход империи за ход — то же правило, что у бюджета «Инфо» (`EmpireBudget`): сумма чистого
-  // дохода своих колоний, сервер присылает его уже за вычетом содержания построек.
+  // дохода своих колоний, сервер присылает его уже за вычетом содержания построек. Из него же
+  // уходит жалованье лидеров (п. 7, 21.12.2026): казна тратит его каждый ход, и «+N gc» на
+  // карте обязан показывать то, что казна получит на самом деле, — без него игрок с лидерами
+  // видел завышенный доход и удивлялся казне после хода.
+  const selfForIncome = useGameStore(selectSelf);
   const income = useGameStore((state) => (state.map?.systems ?? [])
     .flatMap((system) => system.planets)
     .filter((planet) => planet.colony && planet.ownerPlayerId === state.credentials?.playerId)
-    .reduce((sum, planet) => sum + (planet.colony?.income ?? 0), 0));
+    .reduce((sum, planet) => sum + (planet.colony?.income ?? 0), 0)
+    - (selfForIncome?.leadersSalary ?? 0)
+    // Содержание флота за прошлый ход (п. 14, 21.12.2026): перебор командных очков (10 gc за
+    // очко, как в MOO II) и занятые грузовики — казна платит это каждый ход, и «+N gc» на
+    // карте обязан обещать то, что казна получит на самом деле. Число пишет конец хода.
+    - (selfForIncome?.fleetUpkeep ?? 0));
+  // Производство своих колоний за ход — по нему переключатель налога (20.12.2026) прикидывает,
+  // сколько казна получит со ставки: доля забирается концом хода (`TaxRules` сервера).
+  const made = useGameStore((state) => (state.map?.systems ?? [])
+    .flatMap((system) => system.planets)
+    .filter((planet) => planet.colony && planet.ownerPlayerId === state.credentials?.playerId)
+    .reduce((sum, planet) => sum + (planet.colony?.production ?? 0), 0));
   const setOverlay = useGameStore((state) => state.setOverlay);
   // Кого ждёт партия — п. 11.1: список наполняется, когда игрок закончил ход, и пустеет,
   // как только ход посчитан. Приходит и с ответом на свой ход, и подпиской.
@@ -176,6 +201,12 @@ export function SidePanel({ onEndTurn, endingTurn }: SidePanelProps) {
           }
         />
       ) : null}
+      {/*
+        Налог — переключатель СРАЗУ ПОД казной (20.12.2026, просьба хозяина проекта): как в
+        оригинале, где ставка открывается щелчком по окну казны (HELP.LBX, «Change Tax Rates»).
+        Строка показывает ставку и сколько казна получит за ход; раскрытие — ступени по десять.
+      */}
+      {self ? <TaxRow self={self} made={made} /> : null}
       {/*
         ФЛОТ, ЕДА И ТРАНСПОРТ — ОДНОЙ СТРОКОЙ, как год и казна (08.10.2026, решение хозяина
         проекта): заголовок и значение в одном сегменте, щелчок открывает свой экран. Флот —
@@ -297,6 +328,11 @@ export function SidePanel({ onEndTurn, endingTurn }: SidePanelProps) {
         {!finished ? <MightConsent /> : null}
         {/* Заметки — до трёх строк себе (08.10.2026): отдельным сегментом, правка — окном. */}
         {!finished ? <NotesRow /> : null}
+        {/*
+          Журнал — события игрока по ходам (п. 10, 21.12.2026): под заметками, как просил
+          хозяин проекта. Завершённая партия тоже читается — журнал живёт ещё 3 дня после конца.
+        */}
+        {self ? <LogRow /> : null}
 
         {/* Часы хода — backlog-promo, пункт 11: срок и кто ушёл из-за стола. */}
         {game.turnDeadline && !finished ? <TurnDeadline deadline={game.turnDeadline} /> : null}
@@ -366,11 +402,32 @@ export function SidePanel({ onEndTurn, endingTurn }: SidePanelProps) {
         ширину, на прежнем месте внизу, и номер хода, расчёт или «ждём N» — внутри неё, а не числом
         сбоку. Её нажимают чаще всего остального в игре.
       */}
+      {/*
+        Звук, око наблюдения и шестерёнка настроек — над кнопкой хода (05.11.2026, решение хозяина проекта): прежде
+        звук стоял под «Игрой» в нижней полосе, а там теперь название партии. Шестерёнка открывает личный кабинет на
+        настройках — тот же путь, что «Игра → Личный кабинет», только короче.
+      */}
+      <div className="flex flex-none items-center gap-3 border-t border-space-700 px-3 py-1">
+        {/* Музыка — скрипичным ключом, эффекты — динамиком, у каждого свой ползунок (09.10.2026). */}
+        <SoundControls />
+        <AdminWatchEye inline />
+        <button
+          type="button"
+          className="hit-24 ml-auto flex h-5 w-5 items-center justify-center text-ink-dim hover:text-accent"
+          aria-label={t('side.settings')}
+          title={t('side.settings')}
+          onClick={onSettings}
+        >
+          <GearIcon />
+        </button>
+      </div>
       <div className="flex-none border-t border-space-600 bg-space-900 p-2">
         <button
           type="button"
           style={{ minHeight: TURN_BUTTON_HEIGHT }}
           className="flex w-full flex-col items-center justify-center rounded-md border-2 border-accent/80 bg-gradient-to-b from-space-700 to-space-800 px-3 py-2 text-ink-bright shadow-[0_0_18px_rgba(230,168,74,0.18)] hover:border-accent hover:from-space-600 disabled:cursor-not-allowed disabled:border-space-600 disabled:text-ink-faint disabled:shadow-none"
+          // Указка обучения показывает на неё (26.10.2026).
+          data-tutorial="end-turn"
           disabled={!canEndTurn(game, waitingFor, endingTurn)}
           /*
             Подсказка называет и горячую клавишу — п. 11.1: иначе о ней негде узнать, а
@@ -495,6 +552,63 @@ const gainTone = (n: number) => (n < 0 ? 'danger' as const : 'good' as const);
  * внутри самой подписи. Оба значения выровнены по правому краю, и год стоит там же, где
  * казна: столбик чисел читается одним взглядом.
  */
+/**
+ * Ставка налогов (20.12.2026): строка под казной, раскрывается ступенями 0…50 по десять
+ * (`TaxRules` сервера). Доля производства всех своих колоний уходит в казну один к одному,
+ * концом того же хода; строка прикидывает, сколько это будет gc.
+ */
+function TaxRow({ self, made }: { self: Player; made: number }) {
+  const { t } = useT();
+  const game = useGameStore((state) => state.game);
+  const credentials = useGameStore((state) => state.credentials);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const rate = self.taxRate ?? 0;
+  const gain = Math.floor((made * rate) / 100);
+  const set = async (value: number) => {
+    if (!game || !credentials) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const details = await gameApi.setTaxRate(game.id, credentials.accessToken, value);
+      useGameStore.getState().setLobby(details.game, details.players);
+      setOpen(false);
+    } catch {
+      // Тихо: следующий пересбор состава покажет правду, а строка останется честной.
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex-none border-b border-space-700">
+      <button type="button" style={{ height: SIDE_PANEL_EDGE_HEIGHT }}
+              className="flex w-full items-center justify-between gap-2 px-3 text-left hover:bg-space-800/60"
+              title={t('side.tax.tip')}
+              onClick={() => setOpen(!open)}>
+        <span className={`flex min-w-0 items-center gap-2 uppercase tracking-[0.2em] ${figureLabelClass('note')}`}>
+          <span className="text-lamp"><TreasuryIcon /></span>
+          <span className="truncate">{t('side.tax')}</span>
+        </span>
+        <span className={`shrink-0 ${figureLabelClass('lead')}`}>
+          {rate > 0
+            ? tf('side.tax.value', { n: <Figure accent="lead">{rate}</Figure>, gc: <Figure accent="lead">{gain}</Figure> })
+            : t('side.tax.off')}
+        </span>
+      </button>
+      {open ? (
+        <div className="flex items-center justify-between gap-1 px-3 pb-2 pt-1 text-11">
+          {[0, 10, 20, 30, 40, 50].map((step) => (
+            <button key={step} type="button" className="link disabled:opacity-40"
+                    disabled={busy || step === rate}
+                    onClick={() => set(step)}>{step}%</button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function EdgeSegment({
   icon,
   title,
@@ -582,6 +696,30 @@ function NotesRow() {
 }
 
 /**
+ * Ссылка на журнал — сцена «Журнал» (п. 10, 21.12.2026): одной строкой правой панели, под
+ * заметками. Строкой, а не карточкой: журнал не число на виду, а полная история ходов, и
+ * места в панели под неё не выделяется.
+ */
+function LogRow() {
+  useT();
+  const setOverlay = useGameStore((state) => state.setOverlay);
+  return (
+    <button
+      type="button"
+      style={{ minHeight: SIDE_PANEL_EDGE_HEIGHT }}
+      onClick={() => setOverlay('log')}
+      className="flex flex-none items-center justify-between gap-2 rounded border border-space-700 bg-space-950/40 px-3 text-left hover:bg-space-800/60"
+    >
+      <span className={`flex min-w-0 items-center gap-2 uppercase tracking-[0.2em] ${figureLabelClass('note')}`}>
+        <span className="text-lamp" aria-hidden>▤</span>
+        <span className="truncate">{t('side.log')}</span>
+      </span>
+      <span className="shrink-0 text-ink-faint">›</span>
+    </button>
+  );
+}
+
+/**
  * Карточка правой панели — редизайн главной сцены (07.10.2026): заголовок со значком и «›»,
  * под ним главные числа. Высота — по содержимому: четыре равные доли с картинками и полосой
  * прокрутки в каждой делали панель хаотичной.
@@ -619,7 +757,7 @@ function Card({
     <section className="flex flex-none flex-col rounded border border-space-700 bg-space-950/40 text-left">
       <div className={'flex items-center gap-2 px-3 py-1 '
         + (collapsed ? '' : 'border-b border-space-700')}>
-        <button type="button" className={`flex min-w-0 flex-1 items-center gap-2 text-left uppercase tracking-[0.2em] hover:text-accent ${figureLabelClass('note')}`}
+        <button type="button" data-tutorial={`open-${id}`} className={`flex min-w-0 flex-1 items-center gap-2 text-left uppercase tracking-[0.2em] hover:text-accent ${figureLabelClass('note')}`}
                 aria-expanded={!collapsed} title={collapsed ? t('side.card.expand') : t('side.card.collapse')}
                 onClick={toggle}>
           <span className="text-lamp">{icon}</span>
@@ -669,3 +807,13 @@ function writeCollapsed(ids: string[]): void {
   }
 }
 
+/** Шестерёнка настроек — тем же штрихом, что значки звука рядом (SoundControls). */
+function GearIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={1.8}
+         strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}

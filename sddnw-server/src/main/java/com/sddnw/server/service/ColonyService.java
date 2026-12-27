@@ -35,6 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -85,6 +86,7 @@ public class ColonyService {
     private static final Map<String, Special> SPECIALS = Map.ofEntries(
             Map.entry(ColonyProject.HOUSING, new Special("housing", null)),
             Map.entry(ColonyProject.TRADE_GOODS, new Special("tradeGoods", null)),
+            Map.entry(ColonyProject.STORAGE, new Special("storage", null)),
             Map.entry(ColonyProject.SPY, new Special("spy", ColonyProject.SPY_COST)),
             Map.entry(ColonyProject.FREIGHTER, new Special("freighter", ColonyProject.FREIGHTER_COST)),
             Map.entry(ColonyProject.COLONY_BASE, new Special("colonyBase", ColonyProject.COLONY_BASE_COST)),
@@ -143,6 +145,9 @@ public class ColonyService {
     /** Имена и описания особых проектов и кораблей — на языке запроса. */
     private final Messages messages;
 
+    private final BlockadeService blockadeService;
+
+
     public ColonyService(PlanetRepository planetRepository,
                          PlayerRepository playerRepository,
                          PopulationTransferRepository transferRepository,
@@ -158,7 +163,9 @@ public class ColonyService {
                          AssimilationRules assimilationRules,
                          EmpireActivityService activity,
                          ResearchCatalog researchCatalog,
-                         Messages messages) {
+                         Messages messages,
+                         BlockadeService blockadeService) {
+        this.blockadeService = blockadeService;
         this.activity = activity;
         this.researchCatalog = researchCatalog;
         this.messages = messages;
@@ -195,13 +202,16 @@ public class ColonyService {
             /** Действующие проекты кораблей владельцев колоний — п. 8. */
             Map<UUID, List<ShipDesignService.ShipBuildOption>> shipDesignsByOwner,
             /**
-             * Прибавки колониальных лидеров по звёздным системам — п. 6.
+             * Прибавки колониальных лидеров: хозяин → звёздная система → способность — п. 6.
              *
-             * Лидер служит в системе и помогает всем её колониям сразу, поэтому ключ здесь
-             * система, а не планета. Пустая карта значит «лидеров нет» — так контекст
-             * собирается и там, где лидеры ни при чём (карта галактики до найма).
+             * Лидер служит в системе и помогает всем СВОИМ колониям в ней, поэтому ключ — хозяин
+             * и система, а не планета. Прежде ключом была одна система, а прибавки всех империй
+             * сливались в неё по очереди: лидер одной империи поднимал мораль колониям соседа в
+             * той же системе, а при двух лидерах побеждал тот, кто последним выходил из обхода по
+             * случайному UUID игрока, — партия переставала повторяться (журнал, пункт 33,
+             * 16.10.2026). Пустая карта значит «лидеров нет».
              */
-            Map<UUID, Map<String, Integer>> leaderBonusBySystem,
+            Map<UUID, Map<UUID, Map<String, Integer>>> leaderBonusBySystem,
             /**
              * Все населённые колонии владельцев — п. 10.1: столица одна на империю, и чтобы
              * знать, есть ли она, нужно видеть колонии, а не только переданные планеты.
@@ -214,8 +224,29 @@ public class ColonyService {
              * интеллект, биоморфные грибы). Пары из поля {@code effects} дерева технологий,
              * сложенные {@link ResearchCatalog#effectsOf}.
              */
-            Map<UUID, BuildingEffects> techEffectsByOwner
+            Map<UUID, BuildingEffects> techEffectsByOwner,
+            /**
+             * Блокированные системы хозяев — п. 4.1.1, п. 15 ({@link BlockadeService}, перенос MOO II): хозяин →
+             * системы. Колонии там кормятся и строят вдвое хуже, и грузовой флот к ним не ходит.
+             */
+            Map<UUID, Set<UUID>> blockadedSystemsByOwner
     ) {
+
+        /** Контекст без блокад — так его собирают проверки правил. */
+        public ColonyContext(Map<UUID, Set<String>> technologiesByOwner,
+                             Map<UUID, List<Building>> buildingsByPlanet,
+                             Map<UUID, RaceEffects> raceEffectsByOwner,
+                             Map<UUID, BuildingEffects> treatyEffectsByOwner,
+                             Map<String, Building> catalog,
+                             Map<UUID, Integer> deliveredFoodByPlanet,
+                             Map<UUID, List<ShipDesignService.ShipBuildOption>> shipDesignsByOwner,
+                             Map<UUID, Map<UUID, Map<String, Integer>>> leaderBonusBySystem,
+                             Map<UUID, List<PlanetEntity>> coloniesByOwner,
+                             Map<UUID, BuildingEffects> techEffectsByOwner) {
+            this(technologiesByOwner, buildingsByPlanet, raceEffectsByOwner, treatyEffectsByOwner,
+                    catalog, deliveredFoodByPlanet, shipDesignsByOwner, leaderBonusBySystem,
+                    coloniesByOwner, techEffectsByOwner, Map.of());
+        }
 
         /** Контекст без действий технологий — так его собирают проверки правил столицы. */
         public ColonyContext(Map<UUID, Set<String>> technologiesByOwner,
@@ -225,7 +256,7 @@ public class ColonyService {
                              Map<String, Building> catalog,
                              Map<UUID, Integer> deliveredFoodByPlanet,
                              Map<UUID, List<ShipDesignService.ShipBuildOption>> shipDesignsByOwner,
-                             Map<UUID, Map<String, Integer>> leaderBonusBySystem,
+                             Map<UUID, Map<UUID, Map<String, Integer>>> leaderBonusBySystem,
                              Map<UUID, List<PlanetEntity>> coloniesByOwner) {
             this(technologiesByOwner, buildingsByPlanet, raceEffectsByOwner, treatyEffectsByOwner,
                     catalog, deliveredFoodByPlanet, shipDesignsByOwner, leaderBonusBySystem,
@@ -235,21 +266,20 @@ public class ColonyService {
         /**
          * Действия изученного на ЭТОЙ колонии — п. 9. Биоморфные грибы поднимают еду фермера
          * только там, где климат её не даёт вовсе («from 0 to 1 per farmer» на токсичных,
-         * облучённых и бесплодных мирах), поэтому их эффект переводится в прибавку к фермеру
-         * лишь на таком климате, а на прочих отбрасывается.
+         * облучённых и бесплодных мирах): на таком климате их эффект остаётся (его читает
+         * {@code PopulationCalculator} как климат в единицу, к которому идут прибавки расы и
+         * зданий, 24.10.2026), а на прочих отбрасывается.
          */
         public BuildingEffects technologyEffects(PlanetEntity planet) {
             BuildingEffects owned = techEffectsByOwner.getOrDefault(planet.getOwnerPlayerId(), BuildingEffects.NONE);
-            if (owned.foodOnLifeless() <= 0) {
+            PlanetClimate climate = planet.getClimate();
+            if (owned.foodOnLifeless() <= 0
+                    || (climate != null && Boolean.TRUE.equals(climate.getColonizable()) && climate.getFoodPerFarmer() == 0)) {
                 return owned;
             }
             Map<BuildingEffectType, Integer> amounts = new java.util.EnumMap<>(BuildingEffectType.class);
             amounts.putAll(owned.amounts());
             amounts.remove(BuildingEffectType.FOOD_ON_LIFELESS);
-            PlanetClimate climate = planet.getClimate();
-            if (climate != null && Boolean.TRUE.equals(climate.getColonizable()) && climate.getFoodPerFarmer() == 0) {
-                amounts.merge(BuildingEffectType.FOOD_PER_FARMER, Math.min(1, owned.foodOnLifeless()), Integer::sum);
-            }
             return new BuildingEffects(Map.copyOf(amounts), owned.upkeep());
         }
 
@@ -299,10 +329,12 @@ public class ColonyService {
          * читается только идентификатор).
          */
         public Integer leaderPercent(PlanetEntity planet, String ability) {
-            if (leaderBonusBySystem.isEmpty() || planet.getStarSystem() == null) {
+            if (leaderBonusBySystem.isEmpty() || planet.getStarSystem() == null
+                    || planet.getOwnerPlayerId() == null) {
                 return 0;
             }
             return leaderBonusBySystem
+                    .getOrDefault(planet.getOwnerPlayerId(), Map.of())
                     .getOrDefault(planet.getStarSystem().getId(), Map.of())
                     .getOrDefault(ability, 0);
         }
@@ -388,7 +420,7 @@ public class ColonyService {
         }
 
         public BuildingEffects effects(PlanetEntity planet) {
-            return BuildingEffects.sum(buildings(planet))
+            BuildingEffects all = BuildingEffects.sum(buildings(planet))
                     .plus(raceOfPopulation(planet))
                     .plus(artifacts(planet))
                     .plus(find(planet))
@@ -396,11 +428,59 @@ public class ColonyService {
                     .plus(morale(planet).effects())
                     .plus(treatyEffectsByOwner.getOrDefault(planet.getOwnerPlayerId(), BuildingEffects.NONE))
                     .plus(technologyEffects(planet))
-                    .plus(androids(planet));
+                    .plus(androids(planet))
+                    .plus(leaders(planet));
+            return all.plus(blockade(planet, all));
         }
 
         /**
-         * Андроиды колонии — п. 4.1 (перенос MOO II): каждый даёт 3 единицы своего дела, съедает
+         * Прибавка управляющего системы — п. 6, процентом к выработке жителей, тем же {@code C_total}, что строй и
+         * мораль (MOO II, StrategyWiki «Calculations»: «leader skills adds to C_total»). До 24.10.2026 лидер
+         * умножал уже округлённый итог колонии вместе с твёрдыми прибавками зданий.
+         */
+        private BuildingEffects leaders(PlanetEntity planet) {
+            Integer farming = leaderPercent(planet, "FARMING");
+            Integer labor = leaderPercent(planet, "LABOR");
+            Integer science = leaderPercent(planet, "SCIENCE");
+            if (farming == 0 && labor == 0 && science == 0) {
+                return BuildingEffects.NONE;
+            }
+            return new BuildingEffects(Map.of(BuildingEffectType.FOOD_PERCENT, farming,
+                    BuildingEffectType.PRODUCTION_PERCENT, labor,
+                    BuildingEffectType.RESEARCH_PERCENT, science), 0);
+        }
+
+        /** Стоит ли колония под блокадой — {@link BlockadeService}. */
+        public boolean blockaded(PlanetEntity planet) {
+            return planet.getOwnerPlayerId() != null && planet.getStarSystem() != null
+                    && blockadedSystemsByOwner.getOrDefault(planet.getOwnerPlayerId(), Set.of())
+                            .contains(planet.getStarSystem().getId());
+        }
+
+        /**
+         * Блокада делит еду и производство пополам — правило MOO II («farming and industrial output in the blockaded
+         * system are halved», наука не страдает). Делится выработка фермеров и рабочих ВМЕСТЕ с прочими процентами:
+         * поправка блокады — минус половина от {@code 100 + проценты} колонии, и итог выходит ровно вдвое (журнал,
+         * пункт 46; прежде −50 % складывались с прочими, и колония с +50 % теряла лишь треть). Твёрдые прибавки
+         * (гидропонная ферма, роботизированный завод) блокада не трогает — гидропонная ферма в оригинале от неё и
+         * спасает.
+         */
+        private BuildingEffects blockade(PlanetEntity planet, BuildingEffects others) {
+            if (!blockaded(planet)) {
+                return BuildingEffects.NONE;
+            }
+            return new BuildingEffects(Map.of(
+                    BuildingEffectType.FOOD_PERCENT, -halfOf(others.foodPercent()),
+                    BuildingEffectType.PRODUCTION_PERCENT, -halfOf(others.productionPercent())), 0);
+        }
+
+        /** Половина выработки при этих процентах: {@code (100 + проценты) / 2}, с округлением вверх. */
+        private static int halfOf(Integer percent) {
+            return (100 + percent + 1) / 2;
+        }
+
+        /**
+         * Андроиды колонии — п. 4.1 (перенос MOO II): каждый работает как житель своего дела и ещё на 3 лучше, съедает
          * единицу производства и занимает место жителя ({@code ColonyProject.ANDROID_OUTPUT}) — кроме первых,
          * которых планета держит сверх потолка по своему размеру ({@code ColonyProject.androidsBeyondCap}).
          */
@@ -409,11 +489,13 @@ public class ColonyService {
             if (all <= 0) {
                 return BuildingEffects.NONE;
             }
-            int output = ColonyProject.ANDROID_OUTPUT;
+            // Андроиды считаются работниками своего дела (25.10.2026, MOO II): их выработку ведёт PopulationCalculator
+            // по этим счётам; здесь — только единица производства, которую андроид съедает, и место.
             Map<BuildingEffectType, Integer> amounts = new java.util.EnumMap<>(BuildingEffectType.class);
-            amounts.put(BuildingEffectType.FOOD_FLAT, output * planet.getAndroidFarmers());
-            amounts.put(BuildingEffectType.PRODUCTION_FLAT, output * planet.getAndroidWorkers() - all);
-            amounts.put(BuildingEffectType.RESEARCH_FLAT, output * planet.getAndroidScientists());
+            amounts.put(BuildingEffectType.ANDROID_FARMERS, planet.getAndroidFarmers());
+            amounts.put(BuildingEffectType.ANDROID_WORKERS, planet.getAndroidWorkers());
+            amounts.put(BuildingEffectType.ANDROID_SCIENTISTS, planet.getAndroidScientists());
+            amounts.put(BuildingEffectType.PRODUCTION_FLAT, -all);
             // Первые андроиды встают сверх потолка населения (ColonyProject.androidsBeyondCap).
             amounts.put(BuildingEffectType.MAX_POPULATION,
                     -ColonyProject.androidsTakingRoom(all, planet.getPlanetSize()));
@@ -450,23 +532,27 @@ public class ColonyService {
          */
         public Integer gravityPenaltyPercent(PlanetEntity planet) {
             RaceEffects race = race(planet);
-            return Math.min(0, PlanetGravity.of(planet.getPlanetSize(), planet.getHomeworld())
-                    .productionPercent(race.gravityLow(), race.gravityHigh()));
+            return Math.min(0, PlanetGravity.productionPercent(planet.getPlanetSize(), planet.getMinerals(),
+                    planet.getHomeworld(), race.gravityLow(), race.gravityHigh()));
         }
 
         private BuildingEffects gravity(PlanetEntity planet) {
             RaceEffects race = race(planet);
-            Integer percent = PlanetGravity.of(planet.getPlanetSize(), planet.getHomeworld())
-                    .productionPercent(race.gravityLow(), race.gravityHigh());
+            Integer percent = PlanetGravity.productionPercent(planet.getPlanetSize(), planet.getMinerals(),
+                    planet.getHomeworld(), race.gravityLow(), race.gravityHigh());
             // Гравитационный генератор снимает штраф тяжести целиком — п. 4.1 (перенос MOO II:
             // «eliminates gravity penalties»). Прибавку непривычно лёгкого мира он не трогает.
             if (percent < 0 && buildings(planet).stream()
                     .anyMatch(building -> building.effects().containsKey(BuildingEffectType.GRAVITY_NORMAL))) {
                 percent = 0;
             }
+            // Непривычная тяжесть стоит процента и еды, и производства, и науки — MOO II («25% penalty to
+            // farming/production/research», StrategyWiki, Race design options; 25.10.2026 — прежде только производства).
             return percent == 0
                     ? BuildingEffects.NONE
-                    : new BuildingEffects(Map.of(BuildingEffectType.PRODUCTION_PERCENT, percent), 0);
+                    : new BuildingEffects(Map.of(BuildingEffectType.PRODUCTION_PERCENT, percent,
+                            BuildingEffectType.FOOD_PERCENT, percent,
+                            BuildingEffectType.RESEARCH_PERCENT, percent), 0);
         }
 
         /**
@@ -615,28 +701,33 @@ public class ColonyService {
                                 Collectors.mapping(entry -> catalog.get(entry.getBuildingCode()),
                                         Collectors.toCollection(ArrayList::new))));
 
+        // Действия изученного — п. 9: считаются от уже взятых технологий, без новой выборки.
+        // Поднимаются РАНЬШЕ проектов кораблей: Ship Construction Cost (27.12.2026) снимает
+        // свою поправку с цены проекта при постройке, и список стройки сразу показывает
+        // цену с ней.
+        Map<UUID, BuildingEffects> techEffects = new HashMap<>();
+        technologies.forEach((owner, codes) -> techEffects.put(owner, researchCatalog.effectsOf(codes)));
+
         // Проекты кораблей владельцев — один запрос на весь набор колоний: список стройки
         // собирается для каждой планеты карты, а проекты у империи общие — п. 8.
         Map<UUID, List<ShipDesignService.ShipBuildOption>> shipDesigns =
-                shipDesignService.buildOptions(raceEffects);
+                shipDesignService.buildOptions(raceEffects, techEffects);
 
         // Лидеры владельцев колоний — п. 6: колониальный лидер помогает всем колониям
         // своей системы, и его прибавка нужна выработке, доходу и рождаемости.
-        Map<UUID, Map<String, Integer>> leaderBonus = leaderBonusBySystem(owners);
+        Map<UUID, Map<UUID, Map<String, Integer>>> leaderBonus = leaderBonusBySystem(owners);
 
         // Колонии по владельцам — п. 10.1: столица одна на империю.
         Map<UUID, List<PlanetEntity>> coloniesByOwner = imperial.stream()
                 .collect(Collectors.groupingBy(PlanetEntity::getOwnerPlayerId));
 
-        // Действия изученного — п. 9: считаются от уже взятых технологий, без новой выборки.
-        Map<UUID, BuildingEffects> techEffects = new HashMap<>();
-        technologies.forEach((owner, codes) -> techEffects.put(owner, researchCatalog.effectsOf(codes)));
-
+        // Блокады — п. 15 (перенос MOO II): в мирной галактике это одна выборка отношений.
+        Map<UUID, Set<UUID>> blockades = blockadeService.blockades(imperial, owners);
         ColonyContext context = new ColonyContext(technologies, built, raceEffects, treatyEffects,
-                catalog, Map.of(), shipDesigns, leaderBonus, coloniesByOwner, techEffects);
+                catalog, Map.of(), shipDesigns, leaderBonus, coloniesByOwner, techEffects, blockades);
         return new ColonyContext(technologies, built, raceEffects, treatyEffects, catalog,
                 freightDeliveries(imperial, owners, context), shipDesigns, leaderBonus, coloniesByOwner,
-                techEffects);
+                techEffects, blockades);
     }
 
     /**
@@ -646,13 +737,10 @@ public class ColonyService {
      * сразу. Берётся одной выборкой на всех владельцев: контекст собирается для карты
      * целиком, и запрос «на игрока» здесь стоил бы восьми запросов за ход.
      */
-    private Map<UUID, Map<String, Integer>> leaderBonusBySystem(Set<UUID> owners) {
-        Map<UUID, Map<String, Integer>> merged = new HashMap<>();
-        leaderBonuses.of(owners).values().forEach(bonuses -> bonuses.bySystem()
-                .forEach((systemId, abilities) -> merged
-                        .computeIfAbsent(systemId, id -> new HashMap<>())
-                        .putAll(abilities)));
-        return merged;
+    private Map<UUID, Map<UUID, Map<String, Integer>>> leaderBonusBySystem(Set<UUID> owners) {
+        Map<UUID, Map<UUID, Map<String, Integer>>> byOwner = new HashMap<>();
+        leaderBonuses.of(owners).forEach((owner, bonuses) -> byOwner.put(owner, bonuses.bySystem()));
+        return byOwner;
     }
 
     /**
@@ -691,32 +779,78 @@ public class ColonyService {
             List<PlanetEntity> own = colonies.stream()
                     .filter(colony -> owner.equals(colony.getOwnerPlayerId()))
                     .toList();
+            FoodPool pool = foodPool(own, effectsSource);
 
-            int surplus = 0;
-            List<PlanetEntity> hungry = new ArrayList<>();
-            List<Integer> deficits = new ArrayList<>();
-            for (PlanetEntity colony : own) {
-                int balance = foodBalance(colony, effectsSource.effects(colony), effectsSource.race(colony));
-                if (balance > 0) {
-                    surplus += balance;
-                } else if (balance < 0) {
-                    hungry.add(colony);
-                    deficits.add(-balance);
-                }
-            }
-            if (hungry.isEmpty() || surplus == 0) {
+            if (pool.hungry().isEmpty() || pool.surplus() == 0) {
                 continue;
             }
 
-            Integer pool = Math.min(surplus, populationCalculator.freightCapacity(fleet));
-            List<Integer> shares = populationCalculator.deliverFood(pool, deficits);
-            for (int index = 0; index < hungry.size(); index++) {
+            Integer load = Math.min(pool.surplus(),
+                    populationCalculator.freightCapacity(fleet));
+            List<Integer> shares = populationCalculator.deliverFood(load, pool.deficits());
+            for (int index = 0; index < pool.hungry().size(); index++) {
                 if (shares.get(index) > 0) {
-                    delivered.put(hungry.get(index).getId(), shares.get(index));
+                    delivered.put(pool.hungry().get(index).getId(), shares.get(index));
                 }
             }
         }
         return Map.copyOf(delivered);
+    }
+
+    /**
+     * Еда империи одного хозяина: излишек кормильц и голодные с их нехваткой (п. 18, 21.12.2026).
+     * <p>
+     * Нехватка считается ЗА ВЫЧЕТОМ репликаторов ({@link #replicated}): колония, кормящая
+     * себя сама, в пул не заглядывает — прежде её «голод» брал еду у соседей зря, а игрок
+     * видел плюс на экране и голод в итогах. Числа те же, что у прироста: нехватка здесь —
+     * это {@code foodLack} из роста населения.
+     */
+    private record FoodPool(Integer surplus, List<PlanetEntity> hungry, List<Integer> deficits) {
+    }
+
+    private FoodPool foodPool(List<PlanetEntity> own, ColonyContext context) {
+        int surplus = 0;
+        List<PlanetEntity> hungry = new ArrayList<>();
+        List<Integer> deficits = new ArrayList<>();
+        for (PlanetEntity colony : own) {
+            // Под блокадой грузовики в систему и из неё не ходят — п. 15, правило MOO II.
+            if (context.blockaded(colony)) {
+                continue;
+            }
+            int balance = foodBalance(colony, context.effects(colony), context.race(colony));
+            if (balance > 0) {
+                surplus += balance;
+            } else if (balance < 0) {
+                // Сколько накормят свои репликаторы — столько колонии не нужно везти.
+                Integer made = replicated(colony, context);
+                int lack = Math.max(0, -balance - made);
+                if (lack > 0) {
+                    hungry.add(colony);
+                    deficits.add(lack);
+                }
+            }
+        }
+        return new FoodPool(surplus, hungry, deficits);
+    }
+
+    /**
+     * Сколько грузовиков займёт подвоз еды голодающим колониям этого хода (п. 18, 21.12.2026,
+     * требование хозяина проекта): грузовик везёт одну единицу еды, значит нужда равна
+     * меньшему из излишка кормильц и суммарной нехватки. Это число РЕЗЕРВИРУЕТСЯ за подвозом:
+     * рейсы жителей больше не могут занять все грузовики и оставить колонии голодными при
+     * полном трюме еды («+еда, +флот — а прирост минус», жалоба с хостинга).
+     */
+    @Transactional(readOnly = true)
+    public Integer foodFreightersNeeded(UUID ownerId) {
+        List<PlanetEntity> colonies = planetRepository.findAllByOwnerPlayerId(ownerId).stream()
+                .filter(colony -> colony.getPopulation() > 0)
+                .toList();
+        if (colonies.isEmpty()) {
+            return 0;
+        }
+        FoodPool pool = foodPool(colonies, context(colonies));
+        int deficit = pool.deficits().stream().mapToInt(Integer::intValue).sum();
+        return Math.min(pool.surplus(), deficit);
     }
 
     /** Остаток еды колонии до подвоза: своя выработка минус свои едоки. */
@@ -747,6 +881,104 @@ public class ColonyService {
         }
     }
 
+    /**
+     * Стартовая расстановка жителей родного мира — п. 4.1 (20.10.2026, решение хозяина проекта): к грядкам
+     * ровно столько, чтобы еды хватало впритык (остаток ноль или чуть больше), к станку — наибольшее число, при
+     * котором грязи ещё нет (на одного меньше первой бочки, но не меньше одного; 24.10.2026 — с недрами MOO II
+     * «до первой бочки» оставляло обычному родному миру одного учёного вместо двух), остальные — в лабораторию.
+     * Обычный родной мир (средний, средние недра, восемь жителей) встаёт 4 / 2 / 2. Прежде фермеров считал один климат, без расы и зданий, а остаток делился пополам, и
+     * родной мир с первого хода то голодал, то пачкал.
+     * <p>
+     * Числа берутся у тех же правил, что считают колонию (еда — {@link #applyAutoJobs}, грязь —
+     * {@link #pollution(PlanetEntity, ColonyContext)}), с постройками родного мира (столица, база, казармы):
+     * зовётся после того, как они легли.
+     */
+    public void startingJobs(PlanetEntity planet) {
+        minimalJobs(planet, context(planet), false, true);
+    }
+
+    /**
+     * Кнопка «Расстановка по умолчанию» сцен «Колония» и «Колонии» (решение хозяина проекта 22.10.2026): то же
+     * правило, что у стартовой расстановки ({@link #startingJobs}), для любой своей колонии и в любой ход —
+     * фермеров ровно на остаток еды ноль или чуть больше, рабочих — до первой бочки грязи, остальные учёные.
+     * Еда, которую колонии привозят грузовики, из потребности вычитается: колонию, которую кормят соседи,
+     * незачем сажать на грядки.
+     */
+    @Transactional
+    public PlanetEntity minimalJobs(PlayerEntity player, UUID planetId) {
+        PlanetEntity planet = requireOwnPlanet(player, planetId);
+        if (planet.getPopulation() == null || planet.getPopulation() <= 0) {
+            return planet;
+        }
+        minimalJobs(planet, context(planet), true, false);
+        log.info("Колония {} игрока {}: жители — минимум еды и грязи, {}", planet.getName(), player.getName(),
+                planet.getJobs());
+        return planet;
+    }
+
+    /**
+     * «Расстановка по умолчанию» всем колониям разом — групповая кнопка сцены «Колонии» (25.10.2026, решение хозяина
+     * проекта). То же правило, что у кнопки одной колонии, по каждой обитаемой колонии игрока; порядок — по имени
+     * колонии, а не по номеру строки (номера случайны, и партия перестала бы повторяться: подвоз еды одной колонии
+     * зависит от расстановки другой). Безлюдные заставы пропускаются.
+     */
+    @Transactional
+    public List<PlanetEntity> minimalJobsAll(PlayerEntity player) {
+        List<PlanetEntity> colonies = new ArrayList<>(planetRepository.findAllByOwnerPlayerId(player.getId()));
+        colonies.sort(java.util.Comparator.comparing(PlanetEntity::getName,
+                java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
+        List<PlanetEntity> changed = new ArrayList<>();
+        for (PlanetEntity planet : colonies) {
+            if (planet.getPopulation() == null || planet.getPopulation() <= 0) {
+                continue;
+            }
+            minimalJobs(planet, context(planet), true, false);
+            changed.add(planet);
+        }
+        log.info("Игрок {}: расстановка по умолчанию во всех колониях ({})", player.getName(), changed.size());
+        return changed;
+    }
+
+    /**
+     * @param start стартовая расстановка родного мира: рабочих на одного меньше первой бочки — наибольшее число, при
+     *              котором грязи ещё нет (но не меньше одного), остальные — в лабораторию (решение хозяина проекта
+     *              24.10.2026: с недрами MOO II «до первой бочки» оставляло обычному родному миру одного учёного
+     *              вместо двух). Кнопка «Расстановка по умолчанию» ставит рабочих до первой бочки, как решено 22.10.2026.
+     */
+    private void minimalJobs(PlanetEntity planet, ColonyContext context, boolean countDelivered, boolean start) {
+        BuildingEffects effects = context.effects(planet);
+        RaceEffects race = context.race(planet);
+        int population = planet.getPopulation();
+        int need = Math.max(0, populationCalculator.foodConsumption(population, race)
+                - (countDelivered ? context.delivered(planet) : 0));
+        int farmers = 0;
+        if (Boolean.TRUE.equals(canFarm(planet, context))) {
+            farmers = population;
+            for (int count = 0; count <= population; count++) {
+                if (populationCalculator.food(planet.getClimate(), count, effects, race) >= need) {
+                    farmers = count;
+                    break;
+                }
+            }
+        }
+        // Рабочих — наименьшее число, при котором загрязнение становится наименьшим, НО НЕ НУЛЕВЫМ (решение хозяина
+        // проекта 22.10.2026): первая же бочка сверх того, что планета терпит. Прежде рабочих ставилось, «пока грязь
+        // не растёт», — родной мир получал одного рабочего на 4 производства, а второй давал 7 ценой одной бочки.
+        // Планета, которую рабочие не пачкают вовсе (уборка всё съедает), отдаёт станку всех, кто не у грядок.
+        int rest = population - farmers;
+        planet.setJobs(new PopulationJobs(farmers, 0, rest));
+        int floor = pollution(planet, context);
+        int workers = rest;
+        for (int count = 1; count <= rest; count++) {
+            planet.setJobs(new PopulationJobs(farmers, count, rest - count));
+            if (pollution(planet, context) > floor) {
+                workers = start ? Math.max(1, count - 1) : count;
+                break;
+            }
+        }
+        planet.setJobs(new PopulationJobs(farmers, workers, rest - workers));
+    }
+
     /** Занятия жителей планеты, выправленные по её населению. */
     public PopulationJobs jobs(PlanetEntity planet) {
         return populationCalculator.normalize(planet.getClimate(), planet.getPopulation(), planet.getJobs());
@@ -759,8 +991,9 @@ public class ColonyService {
      * поэтому клиент видит то же правило без второго свода.
      */
     public Boolean canFarm(PlanetEntity planet, ColonyContext context) {
-        return populationCalculator.foodPerFarmer(planet.getClimate(), context.race(planet))
-                + context.effects(planet).foodPerFarmer() > 0;
+        // Тем же счётом, что еда колонии (24.10.2026): мир без земледелия не кормит и великих фермеров.
+        return populationCalculator.foodPerFarmerExact(planet.getClimate(), context.effects(planet),
+                context.race(planet)) > 0;
     }
 
     /** Вместимость планеты со зданиями: биосферы её поднимают. */
@@ -806,9 +1039,10 @@ public class ColonyService {
     }
 
     /**
-     * Сколько еды колония сделала пищевыми репликаторами — п. 4.1.1 (перенос MOO II 1.50: «1 food
-     * costs 1 PP»): недостающее после подвоза, но не больше её производства. Столько же
-     * производства уходит со стройки.
+     * Сколько еды колония сделала пищевыми репликаторами — п. 4.1.1, классика MOO II: недостающее после
+     * подвоза, но не больше, чем оплатит её производство. Единица еды стоит
+     * {@link PopulationCalculator#REPLICATOR_PRODUCTION_PER_FOOD} производства (уходит со стройки) и
+     * {@link PopulationCalculator#REPLICATOR_CREDITS_PER_FOOD} кредит (уходит из дохода колонии).
      */
     public Integer replicated(PlanetEntity planet, ColonyContext context) {
         BuildingEffects effects = context.effects(planet);
@@ -819,7 +1053,8 @@ public class ColonyService {
         if (lack <= 0) {
             return 0;
         }
-        return Math.min(lack, net(planet, grossProduction(planet, context), effects, context.race(planet)));
+        return populationCalculator.replicatedFood(lack,
+                net(planet, grossProduction(planet, context), effects, context.race(planet)));
     }
 
     /** Производство колонии за ход со всеми её зданиями. */
@@ -839,7 +1074,8 @@ public class ColonyService {
     public Integer production(PlanetEntity planet, ColonyContext context) {
         BuildingEffects effects = context.effects(planet);
         RaceEffects race = context.race(planet);
-        return net(planet, grossProduction(planet, context), effects, race) - replicated(planet, context);
+        return net(planet, grossProduction(planet, context), effects, race)
+                - replicated(planet, context) * PopulationCalculator.REPLICATOR_PRODUCTION_PER_FOOD;
     }
 
     /**
@@ -859,9 +1095,9 @@ public class ColonyService {
                 planet.getPopulation(), effects);
     }
 
-    /** Та же добыча, но с процентом управляющего системы — п. 6. */
+    /** Та же добыча с эффектами колонии — процент управляющего системы уже среди них (п. 6). */
     public Integer grossProduction(PlanetEntity planet, ColonyContext context) {
-        return context.withLeader(grossProduction(planet, context.effects(planet)), planet, "LABOR");
+        return grossProduction(planet, context.effects(planet));
     }
 
     /**
@@ -993,6 +1229,16 @@ public class ColonyService {
         return populationCalculator.housingBonusPercent(production, planet.getPopulation());
     }
 
+    /**
+     * Прибавка к рождаемости от домов с поправкой технологий на их эффективность —
+     * Supreme Cost Efficiency и Ultimate Work Process (27.12.2026): дома превращают
+     * производство в прирост, и поправка умножает именно его, не трогая прочие источники
+     * рождаемости — медицину, лидеров и расу.
+     */
+    private Integer housingBonus(PlanetEntity planet, Integer production, BuildingEffects effects) {
+        return housingBonusPercent(planet, production) * (100 + Math.max(0, effects.housingPercent())) / 100;
+    }
+
     /** Прирост населения колонии за ход в тысячах жителей. */
     public Integer growthK(PlanetEntity planet, ColonyContext context) {
         BuildingEffects effects = context.effects(planet);
@@ -1003,7 +1249,7 @@ public class ColonyService {
         // рождаемости в MOO II складываются между собой.
         Integer bonus = medicineBonusPercent(planet, context)
                 + context.leaderPercent(planet, "MEDICINE")
-                + housingBonusPercent(planet, production(planet, effects, race))
+                + housingBonus(planet, production(planet, effects, race), effects)
                 + effects.growthPercent();
         return populationCalculator.growthK(
                 planet.getPopulation(),
@@ -1035,8 +1281,12 @@ public class ColonyService {
         Integer food = populationCalculator.food(planet.getClimate(), jobs(planet).farmers(), effects, race);
         Integer consumption = populationCalculator.foodConsumption(planet.getPopulation(), race);
 
+        // Технологи экономики поднимают выход именно ТОВАРОВ (27.12.2026, Supreme Cost
+        // Efficiency и Ultimate Work Process): лишняя еда продаётся своей статьёй, и их
+        // надбавка на продажу еды не действует — как не действует она на налог.
         Integer tradeGoods = ColonyProject.TRADE_GOODS.equals(planet.getProjectCode())
-                ? populationCalculator.creditsFor(production(planet, effects, race))
+                ? withPercent(populationCalculator.creditsFor(production(planet, effects, race)),
+                        effects.tradeGoodsPercent())
                 : 0;
 
         // Прирождённые торговцы (п. 7) продают вдвое дороже — и товары, и лишнюю еду.
@@ -1051,7 +1301,8 @@ public class ColonyService {
         return populationCalculator.taxIncome(planet.getPopulation(), effects.incomePercent())
                 + trade
                 + effects.incomeFlat()
-                - effects.upkeep();
+                - effects.upkeep()
+                - replicated(planet, context) * PopulationCalculator.REPLICATOR_CREDITS_PER_FOOD;
     }
 
     /** Надбавка в процентах к уже посчитанной сумме; ноль процентов ничего не меняет. */
@@ -1073,9 +1324,8 @@ public class ColonyService {
 
         // Земледелец и учёный поднимают выработку своих жителей во всей системе — п. 6.
         // Пищевые репликаторы (п. 4.1.1) делают недостающую еду из производства — она уже в числе еды.
-        Integer food = context.withLeader(
-                populationCalculator.food(planet.getClimate(), jobs.farmers(), effects, race),
-                planet, "FARMING") + replicated(planet, context);
+        Integer food = populationCalculator.food(planet.getClimate(), jobs.farmers(), effects, race)
+                + replicated(planet, context);
         Integer production = production(planet, context);
         Integer consumption = populationCalculator.foodConsumption(planet.getPopulation(), race);
         Building project = context.catalog().get(planet.getProjectCode());
@@ -1092,26 +1342,20 @@ public class ColonyService {
                 jobs.workers(),
                 jobs.scientists(),
 
-                context.withLeader(
-                        populationCalculator.foodPerFarmer(planet.getClimate(), race)
-                                + effects.foodPerFarmer(), planet, "FARMING"),
+                // Выработка одного жителя — без процентов: их (строй, мораль, лидер) несут поля процентов, и
+                // клиент считает итог тем же сложением, что сервер (24.10.2026).
+                populationCalculator.foodPerFarmerExact(planet.getClimate(), effects, race),
                 effects.foodFlat(),
-                context.withLeader(
-                        planet.getMinerals().getProductionPerWorker()
-                                + effects.productionPerWorker(), planet, "LABOR"),
+                planet.getMinerals().getProductionPerWorker() + effects.productionPerWorker(),
                 effects.productionFlat(),
                 effects.productionPerColonist(),
                 effects.roboticFactories() * populationCalculator.roboticFactory(planet.getMinerals()),
-                context.withLeader(
-                        populationCalculator.researchPerScientist()
-                                + effects.researchPerScientist(), planet, "SCIENCE"),
+                populationCalculator.researchPerScientist() + effects.researchPerScientist(),
                 effects.researchFlat(),
 
                 food,
                 production,
-                context.withLeader(
-                        populationCalculator.research(jobs.scientists(), effects),
-                        planet, "SCIENCE"),
+                populationCalculator.research(jobs.scientists(), effects),
                 consumption,
                 food - consumption,
                 context.delivered(planet),
@@ -1149,7 +1393,15 @@ public class ColonyService {
                 effects.productionPercent(),
                 effects.researchPercent(),
                 outputParts(planet, context, race),
-                effects.amount(BuildingEffectType.FOOD_REPLICATOR) > 0);
+                effects.amount(BuildingEffectType.FOOD_REPLICATOR) > 0,
+                planet.getProjectPoints(),
+                // «Другая стройка» — любая РАСХОДУЮЩАЯ запас: доля зависит только от того, уходят ли
+                // из накопления. Дома и товары с 20.12.2026 в механике не участвуют, и представителем
+                // быть не могут — их доля всегда 100, и предупреждение молчало бы впустую.
+                keepPercent(planet, representative(leavingCode(planet)), context),
+                keepPercent(planet, ColonyProject.SPY, context),
+                planet.getProjectSwitchFrom(),
+                context.blockaded(planet) ? Boolean.TRUE : null);
     }
 
     /** Один источник эффектов колонии: род, имя (у постройки) и его эффекты — пункт 40. */
@@ -1172,7 +1424,10 @@ public class ColonyService {
                 populationCalculator.researchPerScientist(), 0, 0, 0));
         for (EffectSource source : context.effectSources(planet)) {
             BuildingEffects e = source.effects();
-            addPart(parts, "FOOD", source, e.foodPerFarmer(), e.foodFlat(), e.foodPercent(), 0);
+            // Биоморфные грибы на мире без земледелия — единица с фермера (климат в единицу, 24.10.2026).
+            addPart(parts, "FOOD", source, e.foodPerFarmer() + (planet.getClimate() != null
+                    && planet.getClimate().getFoodPerFarmer() == 0 ? Math.min(1, e.foodOnLifeless()) : 0),
+                    e.foodFlat(), e.foodPercent(), 0);
             // Роботизированный завод — твёрдая прибавка этого источника, посчитанная по недрам (п. 10).
             addPart(parts, "PRODUCTION", source, e.productionPerWorker(),
                     e.productionFlat() + e.roboticFactories() * populationCalculator.roboticFactory(planet.getMinerals()),
@@ -1256,8 +1511,29 @@ public class ColonyService {
         Map<String, ColonyProjectDto> byCode = buildable(planet, context).stream()
                 .collect(Collectors.toMap(ColonyProjectDto::code, project -> project,
                         (first, second) -> first));
+        Set<String> technologies = context.technologies(planet);
         return planet.getBuildQueue().stream()
-                .map(byCode::get)
+                .map(code -> {
+                    ColonyProjectDto project = byCode.get(code);
+                    if (project != null) {
+                        return project;
+                    }
+                    /*
+                        НЕЭФФЕКТИВНОЕ, НО СТОЯЩЕЕ В ОЧЕРЕДИ (п. 19, 21.12.2026): в список
+                        доступного такое больше не попадает, а очередь могла его держать с
+                        прежних времён. Строку очередь сохраняет и помечает — игроку
+                        видно, за что платит производство, и крестик снимает. Прежний
+                        порядок остаётся прежним: пропавшее по TECHNOLOGY — мёртвая строка,
+                        её очередь не держит.
+                    */
+                    Building building = context.catalog().get(code);
+                    if (building != null && researched(building, technologies)
+                            && uselessOn(planet, context, building)) {
+                        return toProject(building, jobs(planet),
+                                buildingCost(building, context.effects(planet))).withUseless();
+                    }
+                    return null;
+                })
                 .filter(Objects::nonNull)
                 .toList();
     }
@@ -1272,6 +1548,16 @@ public class ColonyService {
         List<ColonyProjectDto> projects = new ArrayList<>();
         projects.add(special(ColonyProject.HOUSING));
         projects.add(special(ColonyProject.TRADE_GOODS));
+        /*
+          Накопление — пока империя им не сыта (21.10.2026): копить колония может что угодно
+          и когда угодно. За 100% суммарной доли (27.12.2026, Improved Marketplaces и старшие
+          технологии накопления) проект исчезает из списка: смена из него ничего не теряет,
+          излишек уходит в следующую постройку очереди — копить впрок больше не нужно.
+        */
+        if (!ProductionSwitchRules.storageSatisfied(
+                context.effects(planet).amount(BuildingEffectType.STORAGE_KEEP_PERCENT))) {
+            projects.add(special(ColonyProject.STORAGE));
+        }
         // Шпион доступен любой колонии с первого хода: разведка технологий не ждёт — п. 13.
         projects.add(special(ColonyProject.SPY));
         /*
@@ -1294,7 +1580,8 @@ public class ColonyService {
         // Грузовой флот — только после своей технологии, как в MOO II: до неё возить еду
         // между колониями нечем — п. 4.1.1.
         if (technologies.contains(ColonyProject.FREIGHTER_TECH)) {
-            projects.add(special(ColonyProject.FREIGHTER));
+            projects.add(special(ColonyProject.FREIGHTER,
+                    shipCost(SPECIALS.get(ColonyProject.FREIGHTER).cost(), context.effects(planet))));
         }
         // База предлагается, пока в системе есть куда селиться. Готовая, но ещё не
         // пристроенная база списку не мешает: колония вправе заложить следующую, а
@@ -1342,19 +1629,25 @@ public class ColonyService {
         */
         if (Boolean.TRUE.equals(shipDesignRules.shipbuildingAvailable(technologies))) {
             if (technologies.contains(ColonyProject.COLONY_SHIP_TECH)) {
-                projects.add(special(ColonyProject.COLONY_SHIP));
+                projects.add(special(ColonyProject.COLONY_SHIP,
+                        shipCost(SPECIALS.get(ColonyProject.COLONY_SHIP).cost(), context.effects(planet))));
             }
             if (technologies.contains(ColonyProject.OUTPOST_SHIP_TECH)) {
-                projects.add(special(ColonyProject.OUTPOST_SHIP));
+                projects.add(special(ColonyProject.OUTPOST_SHIP,
+                        shipCost(SPECIALS.get(ColonyProject.OUTPOST_SHIP).cost(), context.effects(planet))));
             }
             if (technologies.contains(ColonyProject.TRANSPORT_TECH)) {
-                projects.add(special(ColonyProject.TRANSPORT));
+                projects.add(special(ColonyProject.TRANSPORT,
+                        shipCost(SPECIALS.get(ColonyProject.TRANSPORT).cost(), context.effects(planet))));
             }
         }
         for (Building building : context.catalog().values()) {
             if (!built.contains(building.code()) && researched(building, technologies)
+                    // БЕЗ ЭФФЕКТА НА ЭТОЙ КОЛОНИИ — п. 19 (21.12.2026): неэффективное здание
+                    // не предлагается вовсе, а стоящее в очереди подсвечивается (см. queue).
+                    && !uselessOn(planet, context, building)
                     && (!CapitolRules.CODE.equals(building.code()) || capitolBuildable(planet, context))) {
-                projects.add(toProject(building, jobs(planet)));
+                projects.add(toProject(building, jobs(planet), buildingCost(building, context.effects(planet))));
             }
         }
         return projects;
@@ -1422,6 +1715,7 @@ public class ColonyService {
         }
         return populationCalculator.buyCost(cost, planet.getProjectPoints());
     }
+
 
     /**
      * Выкуп стройки за кредиты — п. 10.
@@ -1547,29 +1841,17 @@ public class ColonyService {
         playerRepository.save(player);
 
         /*
-          РАЗОБРАННОЕ ЗДАНИЕ ВОЗВРАЩАЕТ ПОЛОВИНУ ЦЕНЫ В СТРОЙКУ — отступление от MOO II,
-          решение хозяина проекта (29.09.2026).
+          ПРОДАЖА ДАЁТ ТОЛЬКО ДЕНЬГИ — как в MOO II (22.10.2026, решение хозяина проекта).
 
-          В оригинале продажа это только деньги, и снесённая постройка уносит с собой всё
-          вложенное производство. На практике это делало продажу поступком отчаяния: игрок
-          не сносил неудачное здание, потому что терял вдвойне — и здание, и труд.
-
-          Возвращается РОВНО СТОЛЬКО ЖЕ, сколько уходит в казну (`sellValue`, половина
-          цены), и это не совпадение, а сама мера: здание, стоившее 60, отдаёт 30 кредитов
-          и 30 единиц, то есть половина труда всё равно теряется. Отдавать полную цену
-          нельзя — построить дешёвое здание и тут же продать стало бы выгодно, а печатный
-          станок в игре ни к чему.
-
-          Единицы кладутся на КОЛОНИЮ, а не в конкретный проект: накопленное здесь и так
-          принадлежит колонии и переходит в следующую стройку (см. `setProject`). Поэтому
-          возврат работает и тогда, когда колония сейчас не строит ничего.
+          С 29.09.2026 разобранное здание возвращало ещё и половину цены единицами в стройку.
+          Это превращало продажу в печатный станок производства: проданная на первом ходу
+          звёздная база отдавала 200 gc И 200 единиц, и на следующем ходу колония достраивала
+          колониальную базу. Теперь продажа — половина цены в казну, и только.
          */
-        planet.setProjectPoints(planet.getProjectPoints() + paid);
-
         dropImpossibleProjects(planet);
 
-        log.info("Игрок {} продал {} на колонии {} за {} кр. и {} ед. в стройку",
-                player.getName(), building.name(), planet.getName(), paid, paid);
+        log.info("Игрок {} продал {} на колонии {} за {} кр.",
+                player.getName(), building.name(), planet.getName(), paid);
         return planet;
     }
 
@@ -1609,8 +1891,8 @@ public class ColonyService {
                 : planet.getProjectCode();
         if (current != null && !possible.contains(current)) {
             // Пустой стройки у колонии не бывает: то, что строить стало нечем, сменяется
-            // товарами — производство пойдёт в казну, а не пропадёт (п. 10).
-            planet.setProjectCode(ColonyProject.TRADE_GOODS);
+            // накоплением (21.10.2026; прежде товарами) — производство копится, а не пропадает (п. 10).
+            planet.setProjectCode(ColonyProject.STORAGE);
             planet.setProjectDesignId(null);
         }
 
@@ -1639,8 +1921,9 @@ public class ColonyService {
     @Transactional
     public PlanetEntity setProject(PlayerEntity player, UUID planetId, SetProjectRequest request) {
         PlanetEntity planet = requireOwnPlanet(player, planetId);
+        ColonyContext context = context(planet);
 
-        ColonyProjectDto project = buildable(planet, context(planet)).stream()
+        ColonyProjectDto project = buildable(planet, context).stream()
                 .filter(candidate -> candidate.code().equals(request.projectCode()))
                 .findFirst()
                 .orElseThrow(() -> new ConflictException("colony.cannotBuild", planet.getName(),
@@ -1660,6 +1943,20 @@ public class ColonyService {
         String displaced = planet.getProjectDesignId() != null
                 ? ColonyProject.ship(planet.getProjectDesignId())
                 : planet.getProjectCode();
+
+        /*
+          СМЕНА НЕ РЕЖЕТ ЗАПАС НА МЕСТЕ (19.12.2026, жалоба игрока): первая смена хода помнит, с чего
+          ушли (`projectSwitchFrom`), а штраф берёт фаза производства в КОНЦЕ хода — и только если к его
+          концу стройка действительно другая. Прежнее правило «раз за ход» (23.10.2026) срезало запас
+          первым же кликом: уйдя с «Базы колонистов» на «Накопление» и вернувшись тем же ходом, игрок
+          терял 80% запаса, хотя ход и не думал кончаться. Вернувшему прежнюю стройку до конца хода —
+          без потерь; сколько бы раз ни передумали в пределах хода, запас режется один раз и по итогу,
+          так что «раз за ход» выполнилось само. Предупреждение игроку при этом честно: доля считается
+          от стройки начала хода (`keepPercent` ниже).
+         */
+        if (planet.getProjectSwitchFrom() == null && !project.code().equals(displaced)) {
+            planet.setProjectSwitchFrom(displaced);
+        }
 
         UUID designId = ColonyProject.shipDesign(project.code());
         planet.setProjectCode(designId == null ? project.code() : ColonyProject.SHIP);
@@ -1686,6 +1983,72 @@ public class ColonyService {
     }
 
     /**
+     * Потери запаса при смене стройки — 22.10.2026, решение хозяина проекта: правило и доли — в
+     * {@link ProductionSwitchRules}, здесь — откуда взять прибавку Improved Storage и казармы.
+     * Списывает немедленно, поэтому зовут его те, чья смена и есть конец хода: фаза производства,
+     * уводящая колонию из накопления очередью или автостроем ({@code ProductionPhase.leaveStorage}),
+     * и ИИ, решающий внутри посчитанного хода. Смена же руками запаса не режет — она отложена
+     * до конца хода ({@link #resolveSwitch}).
+     *
+     * @param from прежняя стройка тем кодом, каким она стоит в очереди; пусто — стапель был пуст
+     * @param to   новая стройка тем же кодом
+     */
+    public void applySwitch(PlanetEntity planet, String from, String to, ColonyContext context) {
+        planet.setProjectPoints(ProductionSwitchRules.kept(planet.getProjectPoints(), from, to,
+                context.effects(planet).amount(BuildingEffectType.STORAGE_KEEP_PERCENT),
+                barracks(planet, context)));
+    }
+
+    /**
+     * Штраф смены стройки, отложенный до конца хода (19.12.2026, жалоба игрока): первая смена хода
+     * запомнила, с чего колония ушла ({@code PlanetEntity.projectSwitchFrom}), — здесь, в фазе
+     * производства, запас и режется, если стройка к концу хода действительно другая. Вернувшие
+     * прежнюю до конца хода не платят ничего: {@link ProductionSwitchRules#kept} для равных кодов
+     * возвращает запас целиком. Отметка снимается при любом исходе — смена нового хода начнёт с
+     * чистого листа, и «раз за ход» выполнилось само: сколько бы раз ни меняли стройку в пределах
+     * хода, запас режется один раз и по итогу, а не по первому клику.
+     */
+    public void resolveSwitch(PlanetEntity planet, ColonyContext context) {
+        String from = planet.getProjectSwitchFrom();
+        if (from == null) {
+            return;
+        }
+        planet.setProjectSwitchFrom(null);
+        applySwitch(planet, from, currentCode(planet), context);
+    }
+
+    /**
+     * Доля запаса, которая перейдёт в стройку {@code to}, — для предупреждения игроку (ColonyDto).
+     * Считается от стройки НАЧАЛА хода, если смена в этот ход уже начата ({@code projectSwitchFrom},
+     * 19.12.2026): штраф конца хода берётся именно с неё, и предупреждение должно говорить о ней,
+     * а не о той, на которой колония стоит сейчас.
+     */
+    private Integer keepPercent(PlanetEntity planet, String to, ColonyContext context) {
+        return ProductionSwitchRules.keepPercent(leavingCode(planet), to,
+                context.effects(planet).amount(BuildingEffectType.STORAGE_KEEP_PERCENT), barracks(planet, context));
+    }
+
+    /** Стройка, с которой колония уйдёт при следующей смене: начала хода, если смена уже начата. */
+    private static String leavingCode(PlanetEntity planet) {
+        return planet.getProjectSwitchFrom() != null ? planet.getProjectSwitchFrom() : currentCode(planet);
+    }
+
+    /**
+     * Код «любой другой расходящей стройки» для предупреждения о смене (ColonyDto): не равен
+     * нынешней и не домам и товарам. Кораблю подходит всякий, кроме самого корабля — коды
+     * «SHIP:проект» и «SHIP» различны, а правило для них одно.
+     */
+    private static String representative(String from) {
+        return from != null && from.startsWith(ColonyProject.SHIP)
+                ? ColonyProject.COLONY_BASE : ColonyProject.SHIP;
+    }
+
+    private static boolean barracks(PlanetEntity planet, ColonyContext context) {
+        return context.buildings(planet).stream()
+                .anyMatch(building -> ProductionSwitchRules.BARRACKS.equals(building.code()));
+    }
+
+    /**
      * Убирает из очереди первый такой проект — п. 10: поднятый на стапель из очереди
      * стоять в ней же больше не должен.
      * <p>
@@ -1705,72 +2068,191 @@ public class ColonyService {
     /**
      * Заложить колонии шаблон стройки — п. 10, миграция 079.
      * <p>
-     * Из шаблона берётся то, что колония МОЖЕТ построить сейчас, и в том порядке, в каком
-     * это записано; остальное молча пропускается. Так и задумано: шаблон пишут ДО партии,
-     * где ни изученного, ни построенного ещё нет, и требовать от него сбыточности значило
-     * бы требовать от игрока знать будущее. Отказывать целиком тем более нельзя — один
-     * неизученный завод отменил бы весь набор.
+     * <b>Шаблон встаёт ВПЕРЕДИ, а не в хвост</b> (21.10.2026, решение хозяина проекта): первая
+     * сбыточная строка шаблона становится текущей стройкой, следующие — первыми строками
+     * очереди, а прежняя стройка и вся прежняя очередь сдвигаются вниз и не теряются. Порядок
+     * затем и выбирают, чтобы колония начала с него; в хвосте очереди он ждал бы десятки ходов.
      * <p>
-     * Кладётся ровно столько, сколько ВЛЕЗЕТ в очередь: предел тот же, что и у руки
-     * ({@link ColonyProject#QUEUE_LIMIT}). Ничего не влезло — отказ словами, потому что
-     * молчаливое «ничего не произошло» игрок прочтёт как поломку.
+     * Из шаблона берётся то, что колония МОЖЕТ построить сейчас, и в том порядке, в каком
+     * это записано; уже построенное здание пропускается, и на его место встаёт следующее. Так и
+     * задумано: шаблон пишут ДО партии, где ни изученного, ни построенного ещё нет, и требовать от
+     * него сбыточности значило бы требовать от игрока знать будущее. Отказывать целиком тем более
+     * нельзя — один неизученный завод отменил бы весь набор. Строка шаблона, которая уже стоит в
+     * очереди, не удваивается, а поднимается на своё место в порядке.
+     * <p>
+     * Прежнее не вытесняется НИКОГДА: шаблон кладётся ровно настолько, насколько остаётся места
+     * до предела очереди ({@link ColonyProject#QUEUE_LIMIT}). Бесконечная стройка (дома, товары)
+     * встаёт, только если после неё ничего нет: иначе колония на ней и осталась бы, а остальное
+     * не началось бы никогда.
      *
-     * @return колония с пополненной очередью
+     * @param refuseEmpty ничего не легло — отказ словами (закладка руками: молчаливое «ничего не
+     *                    произошло» игрок прочтёт как поломку); без него — тихо, как у порядка по
+     *                    умолчанию при заселении: отказ там откатил бы саму колонизацию
+     * @return колония с новой стройкой и очередью
      */
     @Transactional
-    public TemplateOutcome enqueueTemplate(PlayerEntity player, UUID planetId, List<String> codes) {
+    public TemplateOutcome enqueueTemplate(PlayerEntity player, UUID planetId, List<String> codes,
+                                           Boolean refuseEmpty) {
         PlanetEntity planet = requireOwnPlanet(player, planetId);
+        // Порядок становится АКТИВНЫМ (22.10.2026): здание из него, которому не хватает технологии,
+        // встанет в очередь сразу после прорыва ({@link #orderResearched}).
+        planet.setBuildOrder(codes);
         ColonyContext context = context(planet);
-        Set<String> possible = available(planet, context).stream()
+        Set<String> possible = buildable(planet, context).stream()
                 .map(ColonyProjectDto::code)
                 .collect(Collectors.toSet());
+        Set<String> built = context.buildings(planet).stream()
+                .map(Building::code)
+                .collect(Collectors.toSet());
 
-        List<String> laid = new ArrayList<>();
         // Пропущенное — с причиной (field-backlog, пункт 97): шаблон пишут до партии, и
         // несбыточное в нём не ошибка, но игроку надо сказать, ЧТО не легло и почему.
         List<Skip> skipped = new ArrayList<>();
+        List<String> picked = new ArrayList<>();
         for (String code : codes) {
-            if (planet.getBuildQueue().size() >= ColonyProject.QUEUE_LIMIT) {
-                skipped.add(new Skip(projectLabel(code), new MessageKey("colony.template.queueFull")));
-                continue;
-            }
-            if (!possible.contains(code)) {
+            if (built.contains(code)) {
+                // Уже стоит в колонии — его место в порядке занимает следующая строка.
+                skipped.add(new Skip(projectLabel(code), new MessageKey("colony.template.built")));
+            } else if (!possible.contains(code)) {
                 skipped.add(new Skip(projectLabel(code), new MessageKey(
                         isKnownProject(code) ? "colony.template.notNow" : "colony.template.gone")));
+            } else if (picked.contains(code) && !Boolean.TRUE.equals(ColonyProject.repeatable(code))) {
+                // Одно здание дважды в шаблоне: второй раз строить его будет нечего.
+                skipped.add(new Skip(projectLabel(code), new MessageKey("colony.template.twice")));
+            } else {
+                picked.add(code);
+            }
+        }
+
+        String current = currentCode(planet);
+        List<String> laid = new ArrayList<>();
+        int after = 0;
+        for (int at = 0; at < picked.size(); at++) {
+            String code = picked.get(at);
+            // Дома и товары — только последними во всём плане колонии: после них ничего не начнётся.
+            boolean nothingAfter = at == picked.size() - 1 && (laid.isEmpty()
+                    ? planet.getBuildQueue().isEmpty() && !displacedGoesToQueue(current, code)
+                    // Накопление в очередь не встаёт вовсе — только на стапель.
+                    : planet.getBuildQueue().size() == after && !ColonyProject.STORAGE.equals(code));
+            if (Boolean.TRUE.equals(ColonyProject.endless(code)) && !nothingAfter) {
+                skipped.add(new Skip(projectLabel(code), new MessageKey("colony.template.endless")));
                 continue;
             }
             try {
-                // Через ту же дорогу, что и рука: у неё свои правила — пустой стапель
-                // забирает проект сразу, неповторяемое дважды не кладётся, колониальная
-                // база считает свободные планеты. Второго свода правил закладки не заводим.
-                enqueue(player, planetId, new SetProjectRequest(player.getAccessToken(), code, null, null));
+                if (ColonyProject.COLONY_BASE.equals(code)) {
+                    // База занимает планету: заказать её сверх числа свободных нельзя (п. 4.1).
+                    requireRoomForBase(planet);
+                }
+                if (laid.isEmpty()) {
+                    // Первая сбыточная строка — на стапель, прежняя стройка — первой строкой очереди.
+                    if (!roomFor(planet, code, displacedGoesToQueue(current, code))) {
+                        skipped.add(new Skip(projectLabel(code), new MessageKey("colony.template.queueFull")));
+                        continue;
+                    }
+                    setProject(player, planetId, new SetProjectRequest(player.getAccessToken(), code, null, true));
+                } else {
+                    if (!roomFor(planet, code, true)) {
+                        skipped.add(new Skip(projectLabel(code), new MessageKey("colony.template.queueFull")));
+                        continue;
+                    }
+                    // Следом за уже заложенным; стоявшая в очереди та же постройка поднимается, а не удваивается.
+                    List<String> queue = new ArrayList<>(planet.getBuildQueue());
+                    if (!Boolean.TRUE.equals(ColonyProject.repeatable(code))) {
+                        int was = queue.indexOf(code);
+                        if (was >= 0) {
+                            queue.remove(was);
+                        }
+                    }
+                    queue.add(Math.min(after, queue.size()), code);
+                    planet.setBuildQueue(queue);
+                    after++;
+                }
                 laid.add(code);
             } catch (ConflictException refused) {
                 /*
                   Отказ на ОДНОМ проекте шаблон не отменяет: шаблон пишут до партии, и
-                  наткнуться на «это уже строится» или «селить больше некуда» он обязан
-                  спокойно. Пропускаем и идём дальше — ровно так же, как пропускаем
-                  неизученное.
+                  наткнуться на «селить больше некуда» он обязан спокойно.
 
-                  Ловить отказ тут безопасно: `enqueue` зовётся СВОИМ же методом, мимо
+                  Ловить отказ тут безопасно: `setProject` зовётся СВОИМ же методом, мимо
                   прокси Spring, — значит, транзакция не помечается rollback-only, и
                   положенное до отказа остаётся положенным. (Та же особенность
                   самовызова, на которой этот проект однажды обжёгся в `turn/advance`.)
                  */
-                log.info("Шаблон: {} колонии {} пропущен — {}", code, planet.getName(),
-                        refused.getMessage());
+                log.info("Шаблон: {} колонии {} пропущен — {}", code, planet.getName(), refused.getMessage());
                 skipped.add(new Skip(projectLabel(code), refused));
-            }
-            // Повторяемое можно класть снова, а здание из списка уходит: обновляем.
-            if (!Boolean.TRUE.equals(ColonyProject.repeatable(code))) {
-                possible.remove(code);
             }
         }
         if (laid.isEmpty()) {
-            throw new ConflictException("colony.templateEmpty", planet.getName());
+            if (Boolean.TRUE.equals(refuseEmpty)) {
+                throw new ConflictException("colony.templateEmpty", planet.getName());
+            }
+            return new TemplateOutcome(planet, skipped);
         }
-        log.info("Колонии {} заложен шаблон: {}, пропущено {}", planet.getName(), laid, skipped.size());
+        log.info("Колонии {} заложен шаблон впереди очереди: {}, пропущено {}", planet.getName(), laid, skipped.size());
         return new TemplateOutcome(planet, skipped);
+    }
+
+    /**
+     * Прорыв технологии и активный порядок стройки — 22.10.2026, решение хозяина проекта.
+     * <p>
+     * Здание из активного порядка колонии ({@code PlanetEntity.buildOrder}), которое открыла одна из
+     * новых технологий, а колония его не построила и не заложила, встаёт в очередь сразу: на то
+     * место, где ему следовало быть по порядку, — сразу за последней ещё не сделанной строкой
+     * порядка, что стоит перед ним. Если все они уже сделаны (место пропущено), — сразу за текущей
+     * стройкой. Очередь полна — здание не встаёт: прежнее не вытесняется никогда.
+     * <p>
+     * Зовётся фазой исследований изнутри посчитанного хода, поэтому всё нужное приходит готовым:
+     * справочник и постройки — из контекста хода, в базу не ходят.
+     *
+     * @param researched коды технологий, изученных этим ходом
+     * @param built      постройки колонии
+     * @return коды зданий, вставших в очередь
+     */
+    public List<String> orderResearched(PlanetEntity planet, Set<String> researched, Map<String, Building> catalog,
+                                        Set<String> built) {
+        List<String> order = planet.getBuildOrder();
+        if (order.isEmpty()) {
+            return List.of();
+        }
+        // Строимым прорыв делает здание своей технологии, если оно ещё не стоит на колонии;
+        // столица — не по технологии, а взамен утраченной, и её сюда не берут.
+        Set<String> opened = order.stream()
+                .filter(code -> catalog.containsKey(code) && catalog.get(code).requiredTechCode() != null
+                        && researched.contains(catalog.get(code).requiredTechCode())
+                        && !CapitolRules.CODE.equals(code) && !built.contains(code))
+                .collect(Collectors.toSet());
+        if (opened.isEmpty()) {
+            return List.of();
+        }
+        BuildOrderRules.Placed placed = BuildOrderRules.place(order, currentCode(planet), planet.getBuildQueue(), opened);
+        if (!placed.laid().isEmpty()) {
+            planet.setBuildQueue(placed.queue());
+        }
+        return placed.laid();
+    }
+
+    /** Текущая стройка тем кодом, каким она стоит в очереди (у корабля «SHIP:проект»). */
+    private static String currentCode(PlanetEntity planet) {
+        return planet.getProjectDesignId() != null
+                ? ColonyProject.ship(planet.getProjectDesignId())
+                : planet.getProjectCode();
+    }
+
+    /** Уйдёт ли прежняя стройка в очередь, когда её место займёт {@code code} (правило {@code setProject}). */
+    private static boolean displacedGoesToQueue(String current, String code) {
+        return current != null && !Boolean.TRUE.equals(ColonyProject.endless(current)) && !current.equals(code);
+    }
+
+    /**
+     * Хватит ли очереди места, чтобы положить {@code code} и ничего не вытеснить: строка, которая уже
+     * стоит в очереди и лишь меняет место, лишнего места не просит.
+     */
+    private static boolean roomFor(PlanetEntity planet, String code, boolean grows) {
+        if (!grows) {
+            return true;
+        }
+        boolean moves = !Boolean.TRUE.equals(ColonyProject.repeatable(code)) && planet.getBuildQueue().contains(code);
+        return moves || planet.getBuildQueue().size() < ColonyProject.QUEUE_LIMIT;
     }
 
     /**
@@ -1793,14 +2275,61 @@ public class ColonyService {
     }
 
     /**
+     * Что возьмёт колония автостроем — п. 10: самое быстроокупаемое из доступного, без зданий, бесполезных
+     * при её строе ({@link AutoBuildRules}, то же правило, по которому выбирает ИИ); {@code null} — брать
+     * нечего. Одно правило на фазу хода и на включение кнопки.
+     */
+    public String autoBuildChoice(PlanetEntity planet, ColonyContext context) {
+        RaceEffects government = context.race(planet);
+        List<ColonyProjectDto> available = available(planet, context).stream()
+                .filter(project -> !MoraleRules.useless(buildingCatalog.byCode().get(project.code()), government))
+                .toList();
+        return AutoBuildRules.next(buildingCatalog.byCode(), planet.getJobs(), available,
+                building -> reliefGain(planet, context, building));
+    }
+
+    /**
+     * Автострой, включённый игроком, выбирает сразу — п. 10. Колония без дела (накопление, товары, пусто)
+     * и с пустой очередью берёт выбранное текущей стройкой — с той же платой за уход из накопления, что и
+     * в конце хода; колония, которая что-то строит, ставит его в очередь следующим, чтобы игрок видел,
+     * что будет за текущей стройкой. Очередь, заданная игроком, не трогается.
+     */
+    private void autoBuildNow(PlanetEntity planet) {
+        if (!planet.getBuildQueue().isEmpty()) {
+            return;
+        }
+        ColonyContext context = context(planet);
+        String chosen = autoBuildChoice(planet, context);
+        if (chosen == null) {
+            return;
+        }
+        boolean idle = Boolean.TRUE.equals(ColonyProject.idle(planet.getProjectCode()))
+                || ColonyProject.TRADE_GOODS.equals(planet.getProjectCode());
+        if (idle) {
+            if (ColonyProject.STORAGE.equals(planet.getProjectCode())) {
+                // Уход из накопления стоит запаса — но и это действие середины хода (19.12.2026):
+                // включённый автострой поднимает колонию сейчас, а платит она в конце хода, как при
+                // смене руками. До тех пор можно передумать и вернуться без потерь.
+                if (planet.getProjectSwitchFrom() == null) {
+                    planet.setProjectSwitchFrom(ColonyProject.STORAGE);
+                }
+            }
+            planet.setProjectCode(chosen);
+            planet.setProjectDesignId(null);
+        } else if (!chosen.equals(planet.getProjectCode())) {
+            planet.getBuildQueue().add(chosen);
+        }
+    }
+
+    /**
      * Как колония ведёт очередь — п. 10, кнопки {@code REPEAT BUILD} и {@code AUTO BUILD}.
      * <p>
      * Признаки переключаются по одному: пустое поле значит «оставить как было», а не
      * «выключить». Иначе окно, знающее об одной кнопке, гасило бы вторую.
      * <p>
-     * Ничего, кроме признаков, здесь не происходит: круг очереди и выбор автостроя — дело
-     * фазы производства ({@code ProductionPhase.advanceQueue}), и происходит оно в конце
-     * хода, а не в миг нажатия.
+     * Круг очереди — дело фазы производства ({@code ProductionPhase.advanceQueue}). Но включённый
+     * автострой выбирает сразу (решение хозяина проекта 22.10.2026): игрок должен видеть, что колония
+     * будет строить, ещё до конца хода, — иначе кнопка ничего не показывает и ей не веришь.
      */
     @Transactional
     public PlanetEntity setBuildMode(PlayerEntity player, UUID planetId, BuildModeRequest request) {
@@ -1809,7 +2338,11 @@ public class ColonyService {
             planet.setRepeatBuild(request.repeatBuild());
         }
         if (request.autoBuild() != null) {
+            boolean switchedOn = Boolean.TRUE.equals(request.autoBuild()) && !Boolean.TRUE.equals(planet.getAutoBuild());
             planet.setAutoBuild(request.autoBuild());
+            if (switchedOn) {
+                autoBuildNow(planet);
+            }
         }
         if (request.autoJobs() != null) {
             planet.setAutoJobs(request.autoJobs());
@@ -1838,6 +2371,13 @@ public class ColonyService {
     @Transactional
     public PlanetEntity enqueue(PlayerEntity player, UUID planetId, SetProjectRequest request) {
         PlanetEntity planet = requireOwnPlanet(player, planetId);
+        // Накопление в очередь не встаёт (21.10.2026): дойдя до него, колония тут же взяла бы следующее —
+        // оно лишь то, на чём колония стоит без дела. Выбранное из любого списка, оно сразу становится
+        // стройкой: копить игрок хочет сейчас, а вложенное в прежнюю стройку остаётся в запасе.
+        if (ColonyProject.STORAGE.equals(request.projectCode())) {
+            return setProject(player, planetId, new SetProjectRequest(request.accessToken(), request.projectCode(),
+                    null, null));
+        }
         // Про базу отказываем своими словами: общий отказ списка стройки назвал бы причиной
         // технологию, а дело в том, что селить больше некуда — п. 4.1.
         if (ColonyProject.COLONY_BASE.equals(request.projectCode())) {
@@ -1919,6 +2459,37 @@ public class ColonyService {
     }
 
     /**
+     * Поставить проект на стапель всем колониям империи, которым он по силам, — п. 10 (20.10.2026, решение
+     * хозяина проекта): галочка «К постройке» в сцене прорыва в науке. Изученное здание встаёт ТЕКУЩЕЙ стройкой,
+     * а прежняя сдвигается первой строкой очереди ({@code keepCurrent}) — ничего из плана колонии не теряется.
+     * <p>
+     * Колонии, которым проект не по силам (уже построен, нет условия), пропускаются молча: приказ касается всей
+     * империи, и отказ одной не должен отменять его у остальных. Колония, которая этот проект уже строит, тоже.
+     *
+     * @return колонии, у которых стройка сменилась
+     */
+    @Transactional
+    public List<PlanetEntity> buildNowEverywhere(PlayerEntity player, String projectCode) {
+        List<PlanetEntity> changed = new ArrayList<>();
+        List<PlanetEntity> colonies = planetRepository.findAllByOwnerPlayerId(player.getId()).stream()
+                .filter(planet -> planet.getPopulation() != null && planet.getPopulation() > 0)
+                .sorted(Comparator.comparing(PlanetEntity::getName))
+                .toList();
+        for (PlanetEntity planet : colonies) {
+            if (projectCode.equals(planet.getProjectCode())) {
+                continue;
+            }
+            boolean possible = buildable(planet, context(planet)).stream()
+                    .anyMatch(candidate -> candidate.code().equals(projectCode));
+            if (possible) {
+                changed.add(setProject(player, planet.getId(),
+                        new SetProjectRequest(null, projectCode, null, Boolean.TRUE)));
+            }
+        }
+        return changed;
+    }
+
+    /**
      * Убрать проект из очереди — п. 10.
      * <p>
      * Вложенного производства при этом не теряется: единицы лежат на самой колонии, а не
@@ -1992,9 +2563,11 @@ public class ColonyService {
         }
 
         target.setOwnerPlayerId(player.getId());
+        target.setCapturedTurn(null);
         target.setPopulation(1);
         target.setJobs(populationCalculator.defaultJobs(target.getClimate(), target.getPopulation()));
-        target.setProjectCode(ColonyProject.TRADE_GOODS);
+        // Новой колонии ничего не выбрано — она копит (21.10.2026), пока игрок или порядок не решат.
+        target.setProjectCode(ColonyProject.STORAGE);
         target.setProjectPoints(0);
         base.setColonyBaseReady(Boolean.FALSE);
         planetRepository.saveAll(List.of(base, target));
@@ -2107,6 +2680,25 @@ public class ColonyService {
         return building != null ? building.name() : new MessageKey("colony.thisProject");
     }
 
+    /**
+     * Название стройки по коду на языке читателя — для зрителя (field-backlog, пункт 59): у него
+     * нет контекста колонии, только код из кадра и имя проекта корабля, как оно хранится.
+     */
+    public String projectTitle(String projectCode, String designName) {
+        if (projectCode == null) {
+            return null;
+        }
+        if (ColonyProject.isShip(projectCode)) {
+            return messages.get("colony.project.ship.name", designName == null
+                    ? messages.get("colony.project.ship.withdrawn") : messages.shown(designName));
+        }
+        if (SPECIALS.containsKey(projectCode)) {
+            return messages.get("colony.project." + SPECIALS.get(projectCode).key() + ".name");
+        }
+        Building building = buildingCatalog.byCode().get(projectCode);
+        return building == null ? null : building.name();
+    }
+
     private String projectName(PlanetEntity planet, Building building, ColonyContext context) {
         String projectCode = planet.getProjectCode();
         if (ColonyProject.isShip(projectCode)) {
@@ -2118,6 +2710,15 @@ public class ColonyService {
             return special(projectCode).name();
         }
         return building == null ? null : building.name();
+    }
+
+    /**
+     * Цена гражданского корабля с поправкой технологий — Ship Construction Cost и его
+     * старшие родичи (27.12.2026): дешевле единицы корабль не становится. Боевые проекты
+     * идут той же поправкой в {@code ShipDesignService.buildOptions}.
+     */
+    private Integer shipCost(Integer cost, BuildingEffects effects) {
+        return Math.max(1, cost * (100 + effects.shipCostPercent()) / 100);
     }
 
     /**
@@ -2140,16 +2741,16 @@ public class ColonyService {
             return ColonyProject.SPY_COST;
         }
         if (ColonyProject.FREIGHTER.equals(projectCode)) {
-            return ColonyProject.FREIGHTER_COST;
+            return shipCost(ColonyProject.FREIGHTER_COST, context.effects(planet));
         }
         if (ColonyProject.COLONY_SHIP.equals(projectCode)) {
-            return ColonyProject.COLONY_SHIP_COST;
+            return shipCost(ColonyProject.COLONY_SHIP_COST, context.effects(planet));
         }
         if (ColonyProject.OUTPOST_SHIP.equals(projectCode)) {
-            return ColonyProject.OUTPOST_SHIP_COST;
+            return shipCost(ColonyProject.OUTPOST_SHIP_COST, context.effects(planet));
         }
         if (ColonyProject.TRANSPORT.equals(projectCode)) {
-            return ColonyProject.TRANSPORT_COST;
+            return shipCost(ColonyProject.TRANSPORT_COST, context.effects(planet));
         }
         if (ColonyProject.isReshape(projectCode)) {
             return reshapeCost(planet);
@@ -2157,7 +2758,7 @@ public class ColonyService {
         if (ColonyProject.isAndroid(projectCode)) {
             return ColonyProject.ANDROID_COST;
         }
-        return building == null ? null : building.cost();
+        return building == null ? null : buildingCost(building, context.effects(planet));
     }
 
     /**
@@ -2174,7 +2775,7 @@ public class ColonyService {
                 messages.get("colony.project.ship.description", design.hullName(),
                         String.valueOf(design.attack()), String.valueOf(design.defense())),
                 design.cost(), 0, Boolean.TRUE, null,
-                ColonyProject.repeatable(ColonyProject.SHIP), null, null);
+                ColonyProject.repeatable(ColonyProject.SHIP), null, null, null);
     }
 
     /**
@@ -2197,7 +2798,7 @@ public class ColonyService {
                 messages.get("colony.project." + special.key() + ".name"),
                 messages.get("colony.project." + special.key() + ".description"),
                 cost, 0, Boolean.TRUE, null,
-                ColonyProject.repeatable(code), null, null);
+                ColonyProject.repeatable(code), null, null, null);
     }
 
     /** Цена переделки планеты, которую она строит сейчас, — п. 4.1.2.1. */
@@ -2254,8 +2855,9 @@ public class ColonyService {
                 : TerraformRules.terraformed(planet.getClimate(),
                         TerraformRules.tundraRoll(gameSeed, planet.getName()));
         return next.map(climate -> {
+            planet.setMaxPopulation(populationCalculator.reclimated(planet.getMaxPopulation(), planet.getPlanetSize(),
+                    planet.getClimate(), climate));
             planet.setClimate(climate);
-            planet.setMaxPopulation(populationCalculator.maxPopulation(planet.getPlanetSize(), climate));
             if (ColonyProject.TERRAFORM.equals(code)) {
                 planet.setTerraformCount(planet.getTerraformCount() + 1);
             }
@@ -2282,7 +2884,17 @@ public class ColonyService {
      * сервере ({@code PopulationCalculator.sellValue}).
      */
     private ColonyProjectDto toProject(Building building) {
-        return toProject(building, null);
+        return toProject(building, null, building.cost());
+    }
+
+    /**
+     * Цена здания на этой колонии — 22.10.2026: Construction Cost Efficiency (действие
+     * {@code BUILDING_COST_PERCENT}, −5) удешевляет здания. Не дешевле единицы. Продают здание
+     * по прежней цене справочника: скидка — на стройку, а не на сделку.
+     */
+    public static Integer buildingCost(Building building, BuildingEffects effects) {
+        int percent = effects.amount(BuildingEffectType.BUILDING_COST_PERCENT);
+        return Math.max(1, building.cost() * (100 + percent) / 100);
     }
 
     /**
@@ -2290,13 +2902,13 @@ public class ColonyService {
      * Число то же, по которому выбирают ИИ и автострой: второго расчёта нет. Построенным
      * зданиям ({@code jobs == null}) окупаемость не считается — выбирать там нечего.
      */
-    private ColonyProjectDto toProject(Building building, PopulationJobs jobs) {
+    private ColonyProjectDto toProject(Building building, PopulationJobs jobs, Integer cost) {
         Integer payback = jobs == null ? null : AiEmpireService.paybackTurns(building, jobs);
         return new ColonyProjectDto(
                 building.code(),
                 building.name(),
                 building.description(),
-                building.cost(),
+                cost,
                 building.upkeep(),
                 Boolean.FALSE,
                 populationCalculator.sellValue(building.cost()),
@@ -2304,7 +2916,8 @@ public class ColonyService {
                 // раз оно не встаёт.
                 Boolean.FALSE,
                 payback,
-                jobs == null || payback != null ? null : purpose(building));
+                jobs == null || payback != null ? null : purpose(building),
+                null);
     }
 
     /**
@@ -2341,5 +2954,59 @@ public class ColonyService {
             return "GOVERNANCE";
         }
         return "OTHER";
+    }
+
+    /**
+     * Даёт ли здание ЭФФЕКТ этой колонии — п. 19 (21.12.2026, требование хозяина проекта):
+     * «если здание не даёт эффекта для конкретной колонии, его не должно быть в списке
+     * доступных зданий для постройки».
+     * <p>
+     * Большинство эффектов действует везде: еда без фермера (гидропоника), производство,
+     * наука, жильё, прирост, деньги, мораль. Условны три, и условие у каждого своё:
+     * <ul>
+     * <li><b>FOOD_PER_FARMER</b> (обогащение почвы, погодный контроллер) — нечего
+     * прибавлять там, где еда с фермера нуль: TOXIC, RADIATED и BARREN не прокормят
+     * фермера ничем ({@link #canFarm}); на такой планете богатейший фермерский проект —
+     * пустое место в списке. Раса со своей едой с фермера спасает и здесь — условие
+     * честно спрашивает {@code canFarm}, а не климат;
+     * <li><b>RADIATION_SHIELD</b> (планетарный радиационный щит) — переделывает в BARREN
+     * только RADIATED-мир ({@code ProductionPhase}); на всяком другом от него ни холодно
+     * ни жарко. Щиты-платформы (flux, barrier) этим правилом НЕ тронуты: они бьются в
+     * бою правилом, а радиационная закалка у них — побочная польза
+     * ({@link OrbitalDefenceRules#ruleActing});
+     * <li><b>GRAVITY_NORMAL</b> (гравитационный генератор) — снимает штраф непривычно
+     * тяжёлого мира ({@code ColonyContext.gravityPenaltyPercent}); на мире привычной
+     * тяжести снимать нечего.
+     * </ul>
+     * Здания без эффектов — оборона, действующая правилами; помечать их бесполезными
+     * нельзя. Частично условные (астроуниверситет: фермерская часть плюс наука и
+     * производство) остаются в списке: остальное в них работает.
+     */
+    private boolean uselessOn(PlanetEntity planet, ColonyContext context, Building building) {
+        if (building.effects().isEmpty() || Boolean.TRUE.equals(OrbitalDefenceRules.ruleActing(building.code()))) {
+            return false;
+        }
+        boolean anyEffect = false;
+        for (BuildingEffectType type : building.effects().keySet()) {
+            switch (type) {
+                case FOOD_PER_FARMER -> {
+                    if (Boolean.TRUE.equals(canFarm(planet, context))) {
+                        anyEffect = true;
+                    }
+                }
+                case RADIATION_SHIELD -> {
+                    if (planet.getClimate() == com.sddnw.server.domain.enums.PlanetClimate.RADIATED) {
+                        anyEffect = true;
+                    }
+                }
+                case GRAVITY_NORMAL -> {
+                    if (context.gravityPenaltyPercent(planet) < 0) {
+                        anyEffect = true;
+                    }
+                }
+                default -> anyEffect = true;
+            }
+        }
+        return !anyEffect;
     }
 }
