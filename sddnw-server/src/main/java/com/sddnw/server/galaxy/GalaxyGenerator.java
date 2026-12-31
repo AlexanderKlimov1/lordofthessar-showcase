@@ -7,6 +7,7 @@ import com.sddnw.server.domain.entity.PlanetEntity;
 import com.sddnw.server.domain.entity.StarSystemEntity;
 import com.sddnw.server.domain.enums.PlanetClimate;
 import com.sddnw.server.domain.enums.StarColor;
+import com.sddnw.server.service.PopulationCalculator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -109,12 +110,17 @@ public class GalaxyGenerator {
     private final StarNameCatalog starNameCatalog;
     private final PlanetGenerator planetGenerator;
 
+    /** Считает вместимость приводимой к минимуму планеты-логова ({@link LairRules#ensureGuarded}). */
+    private final PopulationCalculator populationCalculator;
+
     public GalaxyGenerator(GameProperties gameProperties,
                            StarNameCatalog starNameCatalog,
-                           PlanetGenerator planetGenerator) {
+                           PlanetGenerator planetGenerator,
+                           PopulationCalculator populationCalculator) {
         this.gameProperties = gameProperties;
         this.starNameCatalog = starNameCatalog;
         this.planetGenerator = planetGenerator;
+        this.populationCalculator = populationCalculator;
     }
 
     /**
@@ -137,7 +143,7 @@ public class GalaxyGenerator {
         Layout layout = placeStars(game, empires, Boolean.TRUE.equals(game.getCloseStart()), random);
         List<Point> positions = layout.points();
         List<StarSystemEntity> systems = new ArrayList<>(positions.size());
-        List<StarSystemEntity> lairCandidates = new ArrayList<>();
+        List<StarSystemEntity> splinterCandidates = new ArrayList<>();
 
         // Особая звезда занимает первую позицию — она выбрана в центральной области галактики,
         // за ней родные звёзды по местам.
@@ -170,8 +176,10 @@ public class GalaxyGenerator {
                 settleMonster(system, orion, random,
                         GalaxyFeature.is(feature, GalaxyFeature.LAIRS) ? GalaxyFeature.LAIRS_MONSTER_PERCENT
                                 : MONSTER_SHARE_PERCENT);
+                // Осколкам — те же границы, что чудищам: подальше от стартов, не особая звезда
+                // (SplinterRules ниже), и годная планета им нужна не меньше, чем сторожам.
                 if (!orion && !system.getPlanets().isEmpty()) {
-                    lairCandidates.add(system);
+                    splinterCandidates.add(system);
                 }
             }
             // Связь ставим напрямую: коллекция game.starSystems ленивая, а добавление
@@ -180,15 +188,18 @@ public class GalaxyGenerator {
             systems.add(system);
         }
 
-        // Чудища стерегут только ценное (п. 11.1, 22.10.2026): выпавшее бедной системе уходит в
-        // богатую. Жребий свой, от зерна: розыгрыш галактики выше он не трогает.
-        LairRules.relocate(lairCandidates, new Random(game.getSeed() ^ LAIR_SEED_SALT));
+        // Осколки колоний (правило хозяина 30.12.2026): счётом от размера галактики, каждый
+        // под охраной не слабее угря. Жребий свой, от зерна: раскладка осколков не сдвигает
+        // розыгрыш, что был до неё, — галактика того же зерна без осколков была той же.
+        SplinterRules.place(splinterCandidates, SplinterRules.count(game.getGalaxySize()),
+                new Random(game.getSeed() ^ SPLINTER_SEED_SALT));
 
         log.debug("Сгенерирована галактика {}×{} парсеков: {} систем, {} планет",
                 game.getWidthParsecs(), game.getHeightParsecs(), systems.size(),
                 systems.stream().mapToInt(s -> s.getPlanets().size()).sum());
         return systems;
     }
+
 
 
     /**
@@ -200,8 +211,8 @@ public class GalaxyGenerator {
      */
     private static final int MONSTER_SHARE_PERCENT = 20;
 
-    /** Соль жребия переселения чудищ ({@link LairRules#relocate}): свой поток чисел, от того же зерна. */
-    private static final long LAIR_SEED_SALT = 0x4C414952L;
+    /** Соль жребия осколков колоний ({@link SplinterRules#place}): свой поток чисел, от того же зерна. */
+    private static final long SPLINTER_SEED_SALT = 0x53504C4EL;
 
     /**
      * Ставит в систему чудище — п. 11.1.
@@ -264,7 +275,7 @@ public class GalaxyGenerator {
         }
     }
 
-    private void settleMonster(StarSystemEntity system, boolean special, Random random, int sharePercent) {
+    void settleMonster(StarSystemEntity system, boolean special, Random random, int sharePercent) {
         if (special) {
             system.setMonster(SpaceMonster.GUARDIAN);
             system.setMonsterStrength(SpaceMonster.GUARDIAN.getStrength());
@@ -274,7 +285,18 @@ public class GalaxyGenerator {
                 || random.nextInt(100) >= sharePercent) {
             return;
         }
-        List<SpaceMonster> kinds = SpaceMonster.all();
+        // Охраняется только достойное охраны (правило хозяина 30.12.2026, вслед за багом: угорь
+        // стерёг большую земную бедную): системе нужно ЧТО сторожить — планету не меньше
+        // «большой, от болота до Гайи, богатую, с золотой жилой» либо с туземцами, и лучшая
+        // пригодная планета при необходимости поднимается до этой планки. Негде — чудище не
+        // садится вовсе. Проверка жребия не ест: розыгрыш галактики после неё не сдвигается
+        // больше, чем само новое правило того заслуживает.
+        if (!LairRules.ensureGuarded(system, populationCalculator)) {
+            return;
+        }
+        // Жребий берёт только бродяг: Стража сажает на особую звезду ветка special выше,
+        // и выпадать ему ещё и случайным системам он не должен (30.12.2026, баг-репорт хозяина).
+        List<SpaceMonster> kinds = SpaceMonster.roamers();
         int total = kinds.stream().mapToInt(SpaceMonster::getWeight).sum();
         int roll = random.nextInt(total);
         for (SpaceMonster kind : kinds) {

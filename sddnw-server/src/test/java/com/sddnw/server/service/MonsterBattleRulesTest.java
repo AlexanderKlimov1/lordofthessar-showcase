@@ -143,6 +143,15 @@ class MonsterBattleRulesTest {
         assertEquals(2, countOf(SpaceMonster.GUARDIAN, "death-ray"));
         assertEquals(10, countOf(SpaceMonster.GUARDIAN, "particle-beam"));
         assertEquals(2, countOf(SpaceMonster.GUARDIAN, "plasma-torpedo"));
+        // Моды и счёт — строка «Orion's Guardian design» патча 1.50 (сверено 30.12.2026):
+        // смерть-рей тяжёлый БЕЗ непрерывного, лучи ближней обороны БЕЗ щитопробития,
+        // торпеды обволакивающие, сжимальник пространства вдвойне («hv», «pd»,
+        // «env,eccm,ovr», weapon_5 amount 2).
+        assertEquals(java.util.List.of("heavy-mount"), modsOf(SpaceMonster.GUARDIAN, "death-ray"));
+        assertEquals(java.util.List.of("point-defense"), modsOf(SpaceMonster.GUARDIAN, "particle-beam"));
+        assertEquals(java.util.List.of("enveloping", "eccm", "overloaded"),
+                modsOf(SpaceMonster.GUARDIAN, "plasma-torpedo"));
+        assertEquals(2, countOf(SpaceMonster.GUARDIAN, "spatial-compressor"));
     }
 
     @Test
@@ -203,5 +212,15 @@ class MonsterBattleRulesTest {
                 .filter(item -> item.component().code().equals(code))
                 .mapToInt(ShipDesignRules.Item::count)
                 .sum();
+    }
+
+    /** Коды модов одного ствола чудища — в том порядке, в каком они записаны в составе. */
+    private java.util.List<String> modsOf(SpaceMonster kind, String code) {
+        return rules.items(kind).stream()
+                .filter(item -> item.component().code().equals(code))
+                .findFirst().orElseThrow()
+                .modifications().stream()
+                .map(mod -> mod.code())
+                .toList();
     }
 }

@@ -8,7 +8,9 @@ import com.sddnw.server.domain.entity.PlanetBuildingEntity;
 import com.sddnw.server.domain.entity.PlanetEntity;
 import com.sddnw.server.domain.entity.PlayerEntity;
 import com.sddnw.server.domain.entity.ShipDesignEntity;
+import com.sddnw.server.domain.enums.PlanetFind;
 import com.sddnw.server.domain.enums.ShipRole;
+import com.sddnw.server.galaxy.SplinterRules;
 import com.sddnw.server.repository.PlanetBuildingRepository;
 import com.sddnw.server.repository.PlanetRepository;
 import com.sddnw.server.repository.PlayerRepository;
@@ -145,6 +147,14 @@ public class ExpeditionService {
                 "fleet.noColonyShip");
         Integer settlers = Math.max(ColonyProject.COLONY_SHIP_SETTLERS,
                 row.getColonists() / Math.max(1, row.getShips()));
+
+        // Осколок колонии (30.12.2026) вливается в новую колонию: в оригинале поселенцы
+        // «join your empire», и колония начинается сразу на четверых жителей больше. Жители
+        // осколка становятся своими — находка погашена, следующий колонист её не увидит.
+        if (target.getFind() == PlanetFind.SPLINTER_COLONY) {
+            settlers += SplinterRules.JOINING_COLONISTS;
+            target.setFind(null);
+        }
 
         target.setOwnerPlayerId(player.getId());
         target.setCapturedTurn(null);

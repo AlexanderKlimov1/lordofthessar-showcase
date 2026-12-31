@@ -747,7 +747,7 @@ public class GalacticEventService {
         if (colony == null) {
             return null;
         }
-        List<SpaceMonster> raiders = SpaceMonster.all().stream().filter(kind -> kind != SpaceMonster.GUARDIAN).toList();
+        List<SpaceMonster> raiders = SpaceMonster.roamers();
         int total = raiders.stream().mapToInt(SpaceMonster::getWeight).sum();
         int roll = random.nextInt(total);
         SpaceMonster monster = raiders.get(raiders.size() - 1);

@@ -3,68 +3,121 @@ package com.sddnw.server.galaxy;
 import com.sddnw.server.domain.entity.PlanetEntity;
 import com.sddnw.server.domain.entity.StarSystemEntity;
 import com.sddnw.server.domain.enums.MineralRichness;
+import com.sddnw.server.domain.enums.PlanetClimate;
 import com.sddnw.server.domain.enums.PlanetFind;
-import com.sddnw.server.domain.enums.SpaceMonster;
+import com.sddnw.server.domain.enums.PlanetSize;
+import com.sddnw.server.service.PopulationCalculator;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
-import java.util.Random;
+import static org.assertj.core.api.Assertions.assertThat;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
-/** Что стережёт чудище — п. 11.1: только систему ценнее средней. */
+/**
+ * Что стерегёт чудище — правило хозяина проекта 30.12.2026 (баг той же партии: угорь стерёг
+ * большую земную бедную планету): охраняемое — планета не меньше «большой, от болота до
+ * Гайи, богатой, с золотой либо самоцветной жилой», а туземцы годятся сами по себе. Нет
+ * такой — лучшая пригодная планета поднимается до планки; привести негде — сторожа не будет.
+ */
 class LairRulesTest {
 
+    private final PopulationCalculator population = new PopulationCalculator();
+
     @Test
-    @DisplayName("Ценность планеты — жители, их выработка и находка")
-    void planetValue() {
-        assertEquals(10 * (5 + 2), LairRules.planetValue(planet(10, MineralRichness.RICH, null)));
-        assertEquals(LairRules.FIND_VALUE, LairRules.planetValue(planet(0, MineralRichness.POOR, PlanetFind.GOLD_DEPOSITS)));
+    @DisplayName("Большая богатая планета с жилой проходит минимум охраняемого")
+    void richGuardedPlanetPasses() {
+        assertThat(LairRules.guarded(planet(PlanetSize.LARGE, PlanetClimate.TERRAN,
+                MineralRichness.RICH, PlanetFind.GOLD_DEPOSITS))).isTrue();
+        assertThat(LairRules.guarded(planet(PlanetSize.HUGE, PlanetClimate.GAIA,
+                MineralRichness.ULTRA_RICH, PlanetFind.GEM_DEPOSITS))).isTrue();
+        assertThat(LairRules.guarded(planet(PlanetSize.MEDIUM, PlanetClimate.SWAMP,
+                MineralRichness.RICH, PlanetFind.NATIVES))).isTrue();
     }
 
     @Test
-    @DisplayName("Чудище бедной системы уходит в богатую свободную, а без такой — снимается")
-    void monstersMoveToRichSystems() {
-        StarSystemEntity poor = system("Poor", 2, SpaceMonster.DRAGON);
-        StarSystemEntity rich = system("Rich", 20, null);
-        StarSystemEntity middle = system("Middle", 8, null);
-        StarSystemEntity alsoPoor = system("AlsoPoor", 1, SpaceMonster.AMOEBA);
-
-        LairRules.relocate(List.of(poor, rich, middle, alsoPoor), new Random(1));
-
-        assertNull(poor.getMonster(), "бедную систему никто не сторожит");
-        assertNull(alsoPoor.getMonster());
-        // Средняя ценность (2 + 20 + 8 + 1) / 4 × 5 ≈ 39: «Middle» (40) и «Rich» (100) богаче её.
-        assertEquals(java.util.Set.of(SpaceMonster.DRAGON, SpaceMonster.AMOEBA),
-                java.util.Set.of(rich.getMonster(), middle.getMonster()), "чудища ушли к ценным мирам");
-        assertEquals(rich.getMonster().getStrength(), rich.getMonsterStrength(), "сила переезжает вместе с чудищем");
+    @DisplayName("Бедные, мелкие, без жилы и без туземцев — не охраняются")
+    void poorPlanetIsNotGuarded() {
+        // Тот самый угорь: большая земная, но бедная и без жилы — сторожить нечего.
+        assertThat(LairRules.guarded(planet(PlanetSize.LARGE, PlanetClimate.TERRAN,
+                MineralRichness.POOR, null))).isFalse();
+        assertThat(LairRules.guarded(planet(PlanetSize.LARGE, PlanetClimate.TERRAN,
+                MineralRichness.RICH, null))).isFalse();
+        assertThat(LairRules.guarded(planet(PlanetSize.MEDIUM, PlanetClimate.TERRAN,
+                MineralRichness.RICH, PlanetFind.GOLD_DEPOSITS))).isFalse();
+        assertThat(LairRules.guarded(planet(PlanetSize.LARGE, PlanetClimate.TUNDRA,
+                MineralRichness.RICH, PlanetFind.GOLD_DEPOSITS))).isFalse();
     }
 
     @Test
-    @DisplayName("Чудище, уже сидящее у ценного мира, остаётся на месте")
-    void richLairStays() {
-        StarSystemEntity rich = system("Rich", 20, SpaceMonster.HYDRA);
-        StarSystemEntity poor = system("Poor", 2, null);
-        LairRules.relocate(List.of(rich, poor), new Random(1));
-        assertEquals(SpaceMonster.HYDRA, rich.getMonster());
-        assertTrue(poor.getMonster() == null);
+    @DisplayName("Недостойная система при возможности приводится к планке: размер, климат, недра, жила")
+    void systemIsUpgradedToTheStandard() {
+        PlanetEntity poor = planet(PlanetSize.MEDIUM, PlanetClimate.TUNDRA, MineralRichness.POOR, null);
+        StarSystemEntity system = system(poor);
+
+        assertThat(LairRules.ensureGuarded(system, population)).isTrue();
+
+        assertThat(poor.getPlanetSize()).isEqualTo(PlanetSize.LARGE);
+        assertThat(poor.getClimate()).isEqualTo(PlanetClimate.TERRAN);
+        assertThat(poor.getMinerals()).isEqualTo(MineralRichness.RICH);
+        assertThat(poor.getFind()).isEqualTo(PlanetFind.GOLD_DEPOSITS);
+        assertThat(poor.getMaxPopulation())
+                .isEqualTo(population.maxPopulation(PlanetSize.LARGE, PlanetClimate.TERRAN));
     }
 
-    private static StarSystemEntity system(String name, int population, SpaceMonster monster) {
+    @Test
+    @DisplayName("Уже проходящая планета не перекрашивается, туземцы не трогаются вовсе")
+    void guardedPlanetIsLeftAlone() {
+        PlanetEntity natives = planet(PlanetSize.MEDIUM, PlanetClimate.TUNDRA, MineralRichness.POOR,
+                PlanetFind.NATIVES);
+        assertThat(LairRules.ensureGuarded(system(natives), population)).isTrue();
+        assertThat(natives.getClimate()).isEqualTo(PlanetClimate.TUNDRA);
+        assertThat(natives.getPlanetSize()).isEqualTo(PlanetSize.MEDIUM);
+
+        PlanetEntity rich = planet(PlanetSize.LARGE, PlanetClimate.ARID, MineralRichness.ULTRA_RICH,
+                PlanetFind.GEM_DEPOSITS);
+        assertThat(LairRules.ensureGuarded(system(rich), population)).isTrue();
+        assertThat(rich.getClimate()).isEqualTo(PlanetClimate.ARID);
+        assertThat(rich.getMinerals()).isEqualTo(MineralRichness.ULTRA_RICH);
+    }
+
+    @Test
+    @DisplayName("Приводить негде — одни газовые гиганты не становятся логовом")
+    void uninhabitableSystemGetsNoLair() {
+        PlanetEntity gasGiant = planet(PlanetSize.HUGE, PlanetClimate.GAS_GIANT, MineralRichness.RICH, null);
+        assertThat(LairRules.ensureGuarded(system(gasGiant), population)).isFalse();
+    }
+
+    @Test
+    @DisplayName("У красной звезды логово не заводится: «богатых недр нет вовсе» — примета цвета")
+    void redStarGetsNoManufacturedLair() {
+        // Правило п. 132: у красной звезды богатых недр не бывает вовсе, и сторож не должен
+        // их заводить — иначе первая же охраняемая система сломала бы примету цвета (30.12.2026,
+        // поймал регресс: четыре «богатых» у красных подняли наши логовища).
+        PlanetEntity poor = planet(PlanetSize.MEDIUM, PlanetClimate.TUNDRA, MineralRichness.POOR, null);
+        StarSystemEntity red = system(poor);
+        red.setStarColor(com.sddnw.server.domain.enums.StarColor.RED);
+        assertThat(LairRules.ensureGuarded(red, population)).isFalse();
+        assertThat(poor.getMinerals()).isEqualTo(MineralRichness.POOR);
+
+        // Туземцы у красной бывают — находка цвету не подчиняется, их охраняют как есть.
+        PlanetEntity natives = planet(PlanetSize.MEDIUM, PlanetClimate.TUNDRA, MineralRichness.POOR,
+                PlanetFind.NATIVES);
+        StarSystemEntity redWithNatives = system(natives);
+        redWithNatives.setStarColor(com.sddnw.server.domain.enums.StarColor.RED);
+        assertThat(LairRules.ensureGuarded(redWithNatives, population)).isTrue();
+    }
+
+    private static StarSystemEntity system(PlanetEntity planet) {
         StarSystemEntity system = new StarSystemEntity();
-        system.setName(name);
-        system.getPlanets().add(planet(population, MineralRichness.RICH, null));
-        system.setMonster(monster);
-        system.setMonsterStrength(monster == null ? null : monster.getStrength());
+        system.setName("Rotanev");
+        system.addPlanet(planet);
         return system;
     }
 
-    private static PlanetEntity planet(int population, MineralRichness minerals, PlanetFind find) {
+    private static PlanetEntity planet(PlanetSize size, PlanetClimate climate, MineralRichness minerals,
+                                       PlanetFind find) {
         PlanetEntity planet = new PlanetEntity();
-        planet.setMaxPopulation(population);
+        planet.setPlanetSize(size);
+        planet.setClimate(climate);
         planet.setMinerals(minerals);
         planet.setFind(find);
         return planet;

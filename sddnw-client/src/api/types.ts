@@ -946,7 +946,7 @@ export interface Planet {
    * Находка на планете — п. 4.1: золотые жилы, самоцветы, туземцы или наследие ушедшей
    * цивилизации. Пусто — планета обыкновенная, и таких подавляющее большинство.
    */
-  find?: 'GOLD_DEPOSITS' | 'GEM_DEPOSITS' | 'ARTIFACTS' | 'NATIVES';
+  find?: 'GOLD_DEPOSITS' | 'GEM_DEPOSITS' | 'ARTIFACTS' | 'NATIVES' | 'SPLINTER_COLONY';
   /** Имя находки на языке игрока — сервер уже перевёл. */
   findLabel?: string;
   /** Что находка даёт и при каком условии — теми же словами, что и в оригинале. */

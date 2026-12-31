@@ -149,6 +149,19 @@ export function isBlocked(design: RaceDesign | null, traits: string[], option: R
   );
 }
 
+/**
+ * Процентная прибавка стороны к базовому показателю — подпись в конструкторе расы
+ * (29.12.2026, требование хозяина проекта: «все эффекты — как прибавка в % к базовому
+ * показателю», например медленный рост — «(−50%) −4»). Цифра честна только при РОВНО
+ * ОДНОМ процентном эффекте: у правительств и военачальника процентов два-три к разным
+ * базам, и одна цифра лгала бы — таким сторонам цифры не будет, как и не имеющим общей
+ * базы вовсе (Lucky, Omniscient, Telepathic-флаги).
+ */
+export function effectPercent(option: RaceTrait): number | null {
+  const percents = option.effects.filter((effect) => effect.type.endsWith('_PERCENT'));
+  return percents.length === 1 ? percents[0].amount : null;
+}
+
 /** Что сдвинулось у собранной расы между двумя справочниками — field-backlog, пункт 97. */
 export interface PriceDrift {
   /** Стороны, чья цена изменилась: имя, было, стало. */

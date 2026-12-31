@@ -1,5 +1,5 @@
 import type { RaceDesign, RaceTraitGroup } from '../../api/types';
-import { combinationOf, isBlocked } from './racePicks';
+import { combinationOf, effectPercent, isBlocked } from './racePicks';
 import { t } from '../../i18n';
 import { Figure } from '../Figure';
 import { ACCENTS } from '../accent';
@@ -66,6 +66,7 @@ export function RaceGroup({
           // Связка, собравшаяся в наборе: обе её стороны получают кружок ОДНОГО цвета и
           // цену удорожания рядом — иначе связь между строками пришлось бы искать глазами.
           const pair = active ? combinationOf(design, traits, option.code) : null;
+          const percent = effectPercent(option);
           const saved = active ? savedPrices?.[option.code] : undefined;
           const moved = saved === undefined || saved === option.picks ? null
             : option.picks < saved ? 'cheaper' : 'pricier';
@@ -88,6 +89,16 @@ export function RaceGroup({
               >
                 <Marker active={active} />
                 <span className="min-w-0 shrink truncate">{option.name}</span>
+                {/*
+                  Процентная прибавка к базовому показателю — рядом с именем, до линейки
+                  (29.12.2026, требование хозяина): «медленный рост (−50%) −4». Приглушена:
+                  цифра сопутствует имени, а очки справа — те, что считаются.
+                */}
+                {percent !== null ? (
+                  <span className="flex-none text-[0.85em] text-ink-faint">
+                    ({percent > 0 ? '+' : ''}{percent}%)
+                  </span>
+                ) : null}
                 {pair ? <CombinationMark index={pair.index} picks={pair.picks} names={pair.names} /> : null}
                 {/* Точечная линейка до цены — она же в оригинале ведёт взгляд к числу. */}
                 <span

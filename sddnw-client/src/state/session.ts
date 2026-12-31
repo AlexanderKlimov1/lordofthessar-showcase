@@ -122,11 +122,11 @@ export const clearView = (): void => window.localStorage.removeItem(VIEW_KEY);
 export type MenuScreen =
   | 'balance' | 'costs' | 'accounts' | 'milkyway' | 'saves' | 'newgame'
   | 'orionometer' | 'preferences' | 'soundlab' | 'problems' | 'founders' | 'requests' | 'spectate' | 'weekly'
-  | 'openBalance' | 'visitors' | null;
+  | 'openBalance' | 'visitors' | 'console' | null;
 
 const MENU_SCREENS: MenuScreen[] =
   ['balance', 'costs', 'accounts', 'milkyway', 'saves', 'newgame', 'orionometer',
-   'preferences', 'soundlab', 'problems', 'founders', 'requests', 'spectate', 'weekly', 'openBalance', 'visitors'];
+   'preferences', 'soundlab', 'problems', 'founders', 'requests', 'spectate', 'weekly', 'openBalance', 'visitors', 'console'];
 
 export const readMenuScreen = (): MenuScreen => {
   const raw = window.localStorage.getItem(MENU_KEY);

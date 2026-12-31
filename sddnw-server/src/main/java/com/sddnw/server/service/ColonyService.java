@@ -20,6 +20,7 @@ import com.sddnw.server.dto.ColonyProjectDto;
 import com.sddnw.server.dto.SetPopulationRequest;
 import com.sddnw.server.dto.ColonizeRequest;
 import com.sddnw.server.dto.SetProjectRequest;
+import com.sddnw.server.galaxy.SplinterRules;
 import com.sddnw.server.repository.PlanetBuildingRepository;
 import com.sddnw.server.repository.PlanetRepository;
 import com.sddnw.server.repository.PlayerRepository;
@@ -2564,7 +2565,15 @@ public class ColonyService {
 
         target.setOwnerPlayerId(player.getId());
         target.setCapturedTurn(null);
-        target.setPopulation(1);
+        // Осколок колонии (30.12.2026) вливается и в колонию от базы, как в колонию от
+        // корабля (ExpeditionService): поселенцы «join your empire», и колония начинается
+        // сразу на четверых жителей больше — находка погашена.
+        Integer joining = target.getFind() == PlanetFind.SPLINTER_COLONY
+                ? SplinterRules.JOINING_COLONISTS : 0;
+        if (joining > 0) {
+            target.setFind(null);
+        }
+        target.setPopulation(1 + joining);
         target.setJobs(populationCalculator.defaultJobs(target.getClimate(), target.getPopulation()));
         // Новой колонии ничего не выбрано — она копит (21.10.2026), пока игрок или порядок не решат.
         target.setProjectCode(ColonyProject.STORAGE);

@@ -4,6 +4,7 @@ import com.sddnw.server.config.GameProperties;
 import com.sddnw.server.domain.entity.GameEntity;
 import com.sddnw.server.domain.enums.GalaxySize;
 import com.sddnw.server.service.FlightRules;
+import com.sddnw.server.service.PopulationCalculator;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -23,7 +24,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class HomeNeighbourhoodTest {
 
     private final GalaxyGenerator generator = new GalaxyGenerator(
-            new GameProperties(8, 4, 1.5, "star-names.txt", null, null, null, null, null), null, null);
+            new GameProperties(8, 4, 1.5, "star-names.txt", null, null, null, null, null), null, null, new PopulationCalculator());
     private final FlightRules flight = new FlightRules();
 
     private GameEntity game(GalaxySize size, long seed, boolean closeStart) {

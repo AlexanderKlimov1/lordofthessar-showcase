@@ -1,6 +1,6 @@
 {
   "notes": "«Что нового» и объявления об изменениях — field-backlog, пункты 159 и 161: изменения, которые касаются игрока, не происходят молча. version — номер текущей версии игры: он стоит в главном меню и уходит с каждым сообщением о проблеме; поднимают его вместе с выкладкой, о которой есть что сказать игроку. Каждая запись — дата выкладки, версия, раздел (kind) и текст на двух языках. Разделы: loss — что потеряно или сдвинулось и что делать (пункт 161, обязательно при всякой потере данных или настроек), changed — изменилось в правилах, prices — сдвинулись цены сторон рас (и почему — из журнала цен balance-metrics-works.txt), new — новое, fixed — исправлено. Учётная запись видит запись один раз, при первом входе после её даты; записи, заведённые позже, её не видят — у них ничего не отняли. Весь список открывается по ссылке с номером версии в меню. Текст — правилом игры и словами игрока, а не «в коде поменяли».",
-  "version": "0.1.62",
+  "version": "0.1.64",
   "notices": [
     {
       "id": "2026-10-05-thessar",
@@ -1490,6 +1490,36 @@
       "text": {
         "en": "The empire's economy grows a ladder of its own. Seven new technologies: Ship Construction Cost (-5% to every ship) and Military Storage in Military Tactics; Supreme Cost Efficiency (-10% to buildings and ships, +10% trade goods and housing) in Macro Economics; Improved Marketplaces (+20% storage) in Teaching Methods; Ultimate Work Process (-20%, +20%, +20%) and Ultimate Storage Logistics (+50%) in Advanced Government; Galactic Logistics (+100%) in Galactic Economics. The storage share now adds up past 100% (up to 200%): the excess of the banked production flows into the next build, and past 100% the Storage project leaves the build menu. Advanced Government now shows each empire only its own government upgrade. Assimilation runs at the original's pace: 8 turns per colonist, 20 for Unification. Cybernetic crews repair knocked-out systems in battle (5% a round), and Warlord's barracks hold twice the troops.",
         "ru": "Экономика империи отращивает свою лестницу. Семь новых технологий: «Стоимость кораблестроения» (−5% на любой корабль) и «Военное накопление» в Военной тактике; «Высшая экономичность» (−10% на здания и корабли, +10% товары и дома) в Макроэкономике; «Улучшенные рынки» (+20% к накоплению) в Методах обучения; «Совершенный производственный процесс» (−20%, +20%, +20%) и «Совершенная логистика накопления» (+50%) в Развитом правлении; «Галактическая логистика» (+100%) в Галактической экономике. Доля накопления теперь складывается и за 100% (до 200%): излишек накопленного уходит в следующую постройку, а за 100% «Накопление» исчезает из списка стройки. «Развитое правление» показывает империи только её собственный апгрейд строя. Ассимиляция идёт в темпе оригинала: 8 ходов на подданного, объединению — 20. Кибернетические команды чинят выбитые системы прямо в бою (5% за круг), а казармы военачальника держат вдвое больше бойцов."
+      }
+    },
+    {
+      "id": "2026-12-29-race-picks-percent",
+      "date": "2026-12-29T00:00:00+03:00",
+      "version": "0.1.63",
+      "kind": "changed",
+      "text": {
+        "en": "The race constructor now names the percentage a trait adds to the base it touches: slow growth reads \"(-50%) -4\". Traits changing several different bases at once, or having no common base at all, stay without a number — a single figure would lie.",
+        "ru": "Конструктор расы называет процентом то, что особенность прибавляет к базе, которой касается: медленный рост читается «(−50%) −4». Особенности, меняющие сразу несколько разных баз или не имеющие общей базы вовсе, остаются без цифры — одна цифра лгала бы."
+      }
+    },
+    {
+      "id": "2026-12-30-monsters-guard-the-worthy",
+      "date": "2026-12-30T00:00:00+03:00",
+      "version": "0.1.64",
+      "kind": "changed",
+      "text": {
+        "en": "Wandering monsters now guard only what is worth guarding, as in the original: their lair planet is at least Large, of a climate from Swamp to Terran, Rich or better, with a gold or gem deposit on it — or natives. The Guardian stands at Thessar alone: the random draw can no longer drop it at another star. Its weaponry now follows the original design exactly.",
+        "ru": "Бродячие чудища теперь охраняют только то, что стоит охраны, как в оригинале: планета-логово не меньше большой, климат от болота до земного, недра богатые либо сверхбогатые, при них золотая или самоцветная жила — либо туземцы. Страж остался у Тессара один: жребий больше не ставит его у случайной звезды. Его вооружение приведено к таблице оригинала; по-русски имена чудищ отныне пишутся со строчной буквы."
+      }
+    },
+    {
+      "id": "2026-12-30-splinter-colonies",
+      "date": "2026-12-30T00:00:00+03:00",
+      "version": "0.1.64",
+      "kind": "new",
+      "text": {
+        "en": "Splinter colonies: small settlements of their own now live on a few planets — one per small galaxy, two per medium, three per large, four per huge. When you found a colony on their planet, they join your empire: the colony starts with 4 extra settlers. A monster no weaker than a space eel keeps watch over every splinter's system.",
+        "ru": "Осколки колоний: на нескольких планетах галактики теперь живут малые поселения сами по себе — по одному на маленькую галактику, два на среднюю, три на большую, четыре на огромную. При основании колонии на их планете они присоединяются к империи: колония начинается на четверых жителей больше. Систему каждого осколка стережёт чудище не слабее космического угря."
       }
     }
   ]

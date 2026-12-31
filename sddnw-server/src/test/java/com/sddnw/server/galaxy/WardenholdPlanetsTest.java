@@ -18,7 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class WardenholdPlanetsTest {
 
     private final PlanetGenerator planets = new PlanetGenerator(new PopulationCalculator());
-    private final GalaxyGenerator generator = new GalaxyGenerator(null, null, planets);
+    private final GalaxyGenerator generator = new GalaxyGenerator(null, null, planets, new PopulationCalculator());
 
     private StarSystemEntity system(PlanetClimate... climates) {
         StarSystemEntity system = new StarSystemEntity();

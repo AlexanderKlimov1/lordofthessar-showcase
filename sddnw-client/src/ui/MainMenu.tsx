@@ -35,7 +35,7 @@ import { QuickStartScreen, QUICK_START_RACE } from './race/QuickStartScreen';
 import { VeteranQuestion } from './preferences/VeteranQuestion';
 import { noviceHintsAnswer, useHints } from '../state/hints';
 import { ProfileScreen } from './profile/ProfileScreen';
-import { locale, tf, useT, type Key } from '../i18n';
+import { tf, useT, type Key } from '../i18n';
 import { Figure } from './Figure';
 import { figureLabelClass } from './accent';
 import { galaxySizeName } from './planetLabels';
@@ -48,6 +48,7 @@ import { InstallButton } from './InstallButton';
 import { AboutScreen } from './about/AboutScreen';
 import { markQuietCorner } from '../state/hudPresence';
 import { TierMark } from './TierMark';
+import { AdminConsoleScreen } from './admin/AdminConsoleScreen';
 
 interface MainMenuProps {
   /** «Сыграть с людьми» — field-backlog, пункт 65: стол подбора под именем учётной записи. */
@@ -257,12 +258,6 @@ export function MainMenu({
   const costsOpen = screen === 'costs';
   const accountsOpen = screen === 'accounts';
   const requestsOpen = screen === 'requests';
-  /**
-   * Раскрытая группа меню администратора — «Модерация» или «Инструменты администратора»
-   * (07.10.2026, решение хозяина проекта): всё, что видит только администратор, собрано в две
-   * группы, и закрытые они занимают две строки, а не полтора десятка.
-   */
-  const [adminGroup, setAdminGroup] = useState<'moderation' | 'tools' | null>(null);
   // Значок звука в углу меню не нужен (07.10.2026): звук правят в личном кабинете.
   useEffect(() => markQuietCorner(), []);
   /**
@@ -577,6 +572,36 @@ export function MainMenu({
         <SoundLabScreen onClose={() => setScreen(null)} />
       ) : null}
       {/*
+        ПУЛЬТ (29.12.2026, макет хозяина «тихий пульт»): все административные пункты одним
+        экраном за тихой ссылкой у имени. Экран заперт и на отрисовке, как прочие:
+        запомненное состояние меню переживает перезагрузки, и спрятанная ссылка дверь не
+        закрывает.
+      */}
+      {screen === 'console' && administers(account) ? (
+        <AdminConsoleScreen
+          onClose={() => setScreen(null)}
+          onOpen={(target) => setScreen(target)}
+          onStartDemo={() => {
+            if (demoBusy) {
+              return;
+            }
+            setDemoBusy(true);
+            gameApi.reference
+              .startDemoBattle()
+              .then(setDemo)
+              .finally(() => setDemoBusy(false));
+          }}
+          onTestGame={() => {
+            setScreen(null);
+            setSetup({ kind: 'create', test: true });
+          }}
+          demoBusy={demoBusy}
+          mailHealth={mailHealth}
+          waitingAccounts={waitingAccounts}
+          waitingProblems={waitingProblems}
+        />
+      ) : null}
+      {/*
         Настройки игрока — п. 11.1: раскладка горячих клавиш. Экран ОДИН на оба входа — из
         меню и из партии: настройка там и там одна и та же, а второй такой же экран
         разъехался бы с первым.
@@ -708,6 +733,20 @@ export function MainMenu({
                 )}
               </div>
               <div className="mt-1 flex justify-end gap-3 text-11 text-ink-dim">
+                {/*
+                  Тихая ссылка пульта (29.12.2026, макет хозяина): административное уведено
+                  из панели «Новая игра» целиком, и вход ему — здесь, у имени. Число в скобках —
+                  сколько заявок и сообщений ждёт решения, чтобы тишина ссылки не прятала
+                  ждущих.
+                */}
+                {administers(account) ? (
+                  <button type="button" className="link text-11 text-accent" onClick={() => setScreen('console')}>
+                    {t('menu.console')}
+                    {waitingAccounts + waitingProblems > 0
+                      ? ` (${waitingAccounts + waitingProblems})`
+                      : ''}
+                  </button>
+                ) : null}
                 <button type="button" className={`link text-11${guestLeaving ? ' text-warn' : ''}`}
                         onClick={signOut}>
                   {guestLeaving ? t('menu.guest.signOut.confirm') : t('menu.signOut')}
@@ -739,9 +778,11 @@ export function MainMenu({
 
         {/*
           Новая игра (07.10.2026, решение хозяина проекта): все пункты ОДНОГО размера, подписи
-          ушли во всплывающие подсказки, а то, что видит только администратор, собрано в две
-          группы — «Модерация» и «Инструменты администратора». «Ваших партий» больше нет:
-          вернуться в партию помогает автосохранение, а история партий живёт в личном кабинете.
+          ушли во всплывающие подсказки. «Ваших партий» больше нет: вернуться в партию помогает
+          автосохранение, а история партий живёт в личном кабинете. Административное УВЕДЕНО из
+          панели целиком (29.12.2026, макет хозяина «тихий пульт»): раньше здесь же жили две
+          раскрывающиеся группы на 13 строк, и игроковое ядро тонуло в хозяйственном — теперь
+          за ним тихая ссылка «Пульт» у имени, а панель у администратора такая же, как у игрока.
         */}
         <section className="panel">
           <div className="panel-title">{t('menu.newGame')}</div>
@@ -826,79 +867,6 @@ export function MainMenu({
               </MenuButton>
             ) : null}
 
-            {administers(account) ? (
-              <>
-                {mailHealth?.status === 'DOWN' ? (
-                  <div className="border border-red-800 bg-red-950/40 px-3 py-2 text-12 text-danger" role="alert">
-                    <div className="font-semibold">
-                      <span aria-hidden className="mr-1">⚠</span>
-                      {t('menu.mailDown', { since: new Date(mailHealth.since).toLocaleString(locale()) })}
-                    </div>
-                    {mailHealth.reason ? <div className="mt-1 break-words text-ink-soft">{mailHealth.reason}</div> : null}
-                    <div className="mt-1 text-ink-soft">{t('menu.mailDown.fix')}</div>
-                  </div>
-                ) : null}
-                {/*
-                  Модерация — п. 3.1 и пункт 157: учётные записи с поиском, заявки на регистрацию,
-                  ждущие ручного подтверждения, и сообщения о проблемах. Число у группы — сколько
-                  всего ждёт решения: закрытая группа не должна прятать то, что ждёт.
-                */}
-                <MenuGroup
-                  label={t('menu.moderation')}
-                  badge={waitingAccounts + waitingProblems}
-                  open={adminGroup === 'moderation'}
-                  onToggle={() => setAdminGroup(adminGroup === 'moderation' ? null : 'moderation')}
-                >
-                  <MenuButton onClick={() => setScreen('accounts')}>{t('menu.accounts')}</MenuButton>
-                  <MenuButton badge={waitingAccounts} onClick={() => setScreen('requests')}>
-                    {t('menu.requests')}
-                  </MenuButton>
-                  <MenuButton badge={waitingProblems} onClick={() => setScreen('problems')}>
-                    {t('menu.problems')}
-                  </MenuButton>
-                  {/* Посетители блога разработчика — backlog-promo, пункт 62: рядом с сообщениями — тоже «кто пришёл и как». */}
-                  <MenuButton onClick={() => setScreen('visitors')}>{t('menu.visitors')}</MenuButton>
-                </MenuGroup>
-
-                {/*
-                  Инструменты администратора: демонстрации, правка справочника и хозяйство машины.
-                  Демонстрационный бой и схема Млечного Пути переехали сюда же (07.10.2026).
-                */}
-                <MenuGroup
-                  label={t('menu.adminTools')}
-                  open={adminGroup === 'tools'}
-                  onToggle={() => setAdminGroup(adminGroup === 'tools' ? null : 'tools')}
-                >
-                  <MenuHeading>{t('menu.admin.demo')}</MenuHeading>
-                  <MenuButton
-                    disabled={demoBusy}
-                    onClick={() => {
-                      setDemoBusy(true);
-                      gameApi.reference
-                        .startDemoBattle()
-                        .then(setDemo)
-                        .finally(() => setDemoBusy(false));
-                    }}
-                  >
-                    {demoBusy ? t('menu.demo.busy') : t('menu.demo')}
-                  </MenuButton>
-                  <MenuButton onClick={() => setScreen('milkyway')}>{t('menu.milkyway')}</MenuButton>
-                  {/*
-                    Тестовая партия (25.10.2026, решение хозяина проекта): сверка формул производства и населения с
-                    оригиналом — своя раса, малая галактика без ИИ, у родного мира бесплодный мир и Гайя.
-                  */}
-                  <MenuButton tip={t('menu.testGame.hint')} onClick={() => setSetup({ kind: 'create', test: true })}>
-                    {t('menu.testGame')}
-                  </MenuButton>
-                  <MenuHeading>{t('menu.admin.design')}</MenuHeading>
-                  <MenuButton onClick={() => setScreen('costs')}>{t('menu.costs')}</MenuButton>
-                  <MenuHeading>{t('menu.admin.balance')}</MenuHeading>
-                  <MenuButton onClick={() => setScreen('balance')}>{t('menu.balance')}</MenuButton>
-                  <MenuButton onClick={() => setScreen('orionometer')}>{t('menu.orionometer')}</MenuButton>
-                  <MenuButton onClick={() => setScreen('soundlab')}>{t('menu.soundlab')}</MenuButton>
-                </MenuGroup>
-              </>
-            ) : null}
           </div>
         </section>
 
@@ -1037,33 +1005,6 @@ function MenuButton({ children, onClick, tip, tone = 'text-ink', badge, disabled
       {badge ? <Figure accent="note" tone="warn">{badge}</Figure> : null}
     </button>
   );
-}
-
-/** Группа пунктов: раскрывается на месте, вложенные пункты того же размера, с отступом. */
-function MenuGroup({ label, badge, open, onToggle, children }: {
-  label: string;
-  badge?: number;
-  open: boolean;
-  onToggle: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <div>
-      <button type="button" aria-expanded={open} className={`${MENU_BUTTON_CLASS} ${open ? 'text-accent' : 'text-ink'}`} onClick={onToggle}>
-        <span>{label}</span>
-        <span className="flex items-center gap-3">
-          {badge ? <Figure accent="note" tone="warn">{badge}</Figure> : null}
-          <span aria-hidden className={`inline-block transition-transform ${open ? 'rotate-90' : ''}`}>›</span>
-        </span>
-      </button>
-      {open ? <div className="mt-2 space-y-2 border-l border-space-700 pl-4">{children}</div> : null}
-    </div>
-  );
-}
-
-/** Подраздел внутри группы — подпись, а не пункт. */
-function MenuHeading({ children }: { children: ReactNode }) {
-  return <div className="pt-1 text-11 uppercase tracking-[0.25em] text-ink-faint">{children}</div>;
 }
 
 /** Строка-сводка партии в списке открытых игр: числа — сопутствующей ступенью, фраза — одна строка словаря. */
